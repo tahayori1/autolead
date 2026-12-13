@@ -28,7 +28,7 @@ import { PlusIcon } from '../components/icons/PlusIcon';
 import { ExportIcon } from '../components/icons/ExportIcon';
 import { CopyIcon } from '../components/icons/CopyIcon';
 import { ClipboardListIcon } from '../components/icons/ClipboardListIcon'; // Reused for list icon
-import { FileSpreadsheet, PhoneCall, Crown, Flame } from 'lucide-react';
+import { FileSpreadsheet, PhoneCall } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import FailReasonModal from '../components/FailReasonModal';
 import {
@@ -159,7 +159,6 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     }));
     const [loadingPhone10Set, setLoadingPhone10Set] = useState<Set<string>>(new Set());
     const [showCallAnalyticsPanel, setShowCallAnalyticsPanel] = useState<boolean>(false);
-    const [callAnalyticsViewMode, setCallAnalyticsViewMode] = useState<'customers' | 'responders' | 'hot_numbers'>('responders');
     const [isBatchAnalyticsLoading, setIsBatchAnalyticsLoading] = useState<boolean>(false);
     const [batchAnalyticsProgress, setBatchAnalyticsProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
     const [aliasRevision, setAliasRevision] = useState<number>(0);
@@ -1707,56 +1706,14 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             <button
                                 type="button"
                                 onClick={() => {
-                                    if (showCallAnalyticsPanel && callAnalyticsViewMode === 'responders') {
-                                        setShowCallAnalyticsPanel(false);
-                                    } else {
-                                        setCallAnalyticsViewMode('responders');
-                                        setShowCallAnalyticsPanel(true);
-                                        ensureStaffUsersLoaded();
-                                    }
+                                    setShowCallAnalyticsPanel((prev) => {
+                                        const next = !prev;
+                                        if (next) ensureStaffUsersLoaded();
+                                        return next;
+                                    });
                                 }}
                                 className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
-                                    showCallAnalyticsPanel && callAnalyticsViewMode === 'responders'
-                                        ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
-                                        : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
-                                }`}
-                            >
-                                <Crown className="w-4 h-4" />
-                                <span>قهرمان و سهم پاسخ‌دهندگان</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (showCallAnalyticsPanel && callAnalyticsViewMode === 'hot_numbers') {
-                                        setShowCallAnalyticsPanel(false);
-                                    } else {
-                                        setCallAnalyticsViewMode('hot_numbers');
-                                        setShowCallAnalyticsPanel(true);
-                                        ensureStaffUsersLoaded();
-                                    }
-                                }}
-                                className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
-                                    showCallAnalyticsPanel && callAnalyticsViewMode === 'hot_numbers'
-                                        ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
-                                        : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
-                                }`}
-                            >
-                                <Flame className="w-4 h-4" />
-                                <span>شماره‌های داغ</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (showCallAnalyticsPanel && callAnalyticsViewMode === 'customers') {
-                                        setShowCallAnalyticsPanel(false);
-                                    } else {
-                                        setCallAnalyticsViewMode('customers');
-                                        setShowCallAnalyticsPanel(true);
-                                        ensureStaffUsersLoaded();
-                                    }
-                                }}
-                                className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
-                                    showCallAnalyticsPanel && callAnalyticsViewMode === 'customers'
+                                    showCallAnalyticsPanel
                                         ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
                                         : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800 hover:bg-sky-100'
                                 }`}
@@ -1857,7 +1814,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                                 activeDateRangeLabel={activeDateRange?.label}
                                 onDateFilterChange={(patch) => setFilters(prev => ({ ...prev, ...patch }))}
                                 onAliasesChanged={() => setAliasRevision((v) => v + 1)}
-                                initialViewMode={callAnalyticsViewMode}
+                                initialViewMode="responders"
                             />
                         )}
                         <UserTable 

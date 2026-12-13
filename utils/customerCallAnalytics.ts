@@ -1968,5 +1968,698 @@ export const analyzePeriodRespondersTrend = (
     };
 };
 
+export interface HourlyBucketStat {
+    hour: number;
+    hourLabel: string;
+    rangeLabel: string;
+    answeredCalls: number;
+    totalTalkSeconds: number;
+    totalTalkMinutes: number;
+    totalTalkFormatted: string;
+    uniqueCustomersCount: number;
+    isOffHoursBucket: boolean;
+    offHoursCalls: number;
+    offHoursTalkSeconds: number;
+}
+
+export interface DailyPeakHourItem {
+    dateKey: string;
+    timestampMs: number;
+    fullDateLabel: string;
+    weekdayLabel: string;
+    totalAnsweredCalls: number;
+    totalTalkSeconds: number;
+    totalTalkFormatted: string;
+    peakHour: number | null;
+    peakHourRangeLabel: string;
+    peakHourCalls: number;
+    peakHourTalkSeconds: number;
+    peakHourTalkFormatted: string;
+    offHoursCalls: number;
+    offHoursTalkSeconds: number;
+    offHoursTalkFormatted: string;
+    topResponderAtPeak: string | null;
+}
+
+export interface ResponderHourlyProfile {
+    key: string;
+    mergeKey: string;
+    seriesId: string;
+    name: string;
+    rawIdentifier: string;
+    rawFormatted: string;
+    isNameResolved: boolean;
+    color: string;
+    totalAnsweredCalls: number;
+    totalTalkSeconds: number;
+    totalTalkFormatted: string;
+    peakHourByCalls: number | null;
+    peakHourByCallsLabel: string;
+    peakHourByCallsCount: number;
+    peakHourByTalk: number | null;
+    peakHourByTalkLabel: string;
+    peakHourByTalkFormatted: string;
+    topHours: Array<{
+        hour: number;
+        rangeLabel: string;
+        calls: number;
+        talkSeconds: number;
+        talkFormatted: string;
+        sharePercent: number;
+    }>;
+    hourly: HourlyBucketStat[];
+    offHoursCallsCount: number;
+    offHoursTalkSeconds: number;
+    offHoursTalkFormatted: string;
+    offHoursCallsShareOfOwnPercent: number;
+    offHoursShareOfTeamCallsPercent: number;
+    offHoursShareOfTeamTalkPercent: number;
+    beforeWorkCallsCount: number;
+    beforeWorkTalkSeconds: number;
+    beforeWorkTalkFormatted: string;
+    afterWorkCallsCount: number;
+    afterWorkTalkSeconds: number;
+    afterWorkTalkFormatted: string;
+    latestOffHoursCallTime: string | null;
+}
+
+export interface OffHoursCallEvent {
+    id: string;
+    timestampMs: number;
+    responderKey: string;
+    responderName: string;
+    customerName: string;
+    customerPhone: string;
+    callTime: string;
+    fullDateLabel: string;
+    timeLabel: string;
+    durationSeconds: number;
+    durationFormatted: string;
+    periodType: 'before_work' | 'after_work';
+}
+
+export interface PeriodHourlyAndOffHoursSummary {
+    periodLabel: string;
+    totalAnsweredCallsWithTime: number;
+    totalTalkSecondsWithTime: number;
+    totalTalkFormatted: string;
+    periodPeakHourByCalls: HourlyBucketStat | null;
+    periodPeakHourByTalk: HourlyBucketStat | null;
+    topPeriodHours: HourlyBucketStat[];
+    hourlyDistribution: HourlyBucketStat[];
+    dailyPeakHours: DailyPeakHourItem[];
+    responders: ResponderHourlyProfile[];
+    offHoursTotalCalls: number;
+    offHoursTotalTalkSeconds: number;
+    offHoursTotalTalkFormatted: string;
+    offHoursCallsPercent: number;
+    offHoursBeforeWorkCalls: number;
+    offHoursBeforeWorkTalkSeconds: number;
+    offHoursBeforeWorkTalkFormatted: string;
+    offHoursAfterWorkCalls: number;
+    offHoursAfterWorkTalkSeconds: number;
+    offHoursAfterWorkTalkFormatted: string;
+    topOffHoursCallsResponder: ResponderHourlyProfile | null;
+    topOffHoursTalkResponder: ResponderHourlyProfile | null;
+    offHoursRespondersRanking: ResponderHourlyProfile[];
+    recentOffHoursCalls: OffHoursCallEvent[];
+}
+
+const toFaTwoDigits = (n: number): string => {
+    const padded = String(Math.max(0, Math.floor(n))).padStart(2, '0');
+    return padded.replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+};
+
+export const formatHourShortFa = (hour: number): string => `${toFaTwoDigits(hour)}:۰۰`;
+
+export const formatHourRangeFa = (hour: number): string => {
+    const nextHour = (hour + 1) % 24;
+    return `${toFaTwoDigits(hour)}:۰۰ تا ${toFaTwoDigits(nextHour)}:۰۰`;
+};
+
+const hasExplicitTimeComponent = (input?: string | Date | number | null): boolean => {
+    if (input === null || input === undefined || input === '') return false;
+    if (input instanceof Date || typeof input === 'number') return true;
+    const raw = toEnglishDigits(String(input)).trim();
+    return /\d{1,2}:\d{2}/.test(raw);
+};
+
+export const classifyOffHoursLocalTime = (
+    hour: number,
+    minute: number
+): 'before_work' | 'after_work' | null => {
+    const totalMinutes = hour * 60 + minute;
+    // Before 08:30 (510 min) or at/after 20:00 (1200 min)
+    if (totalMinutes < 8 * 60 + 30) return 'before_work';
+    if (totalMinutes >= 20 * 60) return 'after_work';
+    return null;
+};
+
+export const analyzeHourlyAndOffHoursCalls = (
+    users: Array<Pick<User, 'id' | 'FullName' | 'Number'>>,
+    telephonyLogsByPhone10: Record<string, TelephonyCallLog[]>,
+    staffUsers: StaffUser[] = [],
+    customAliases?: Record<string, string>,
+    crmCallLogs: CrmCallLog[] = [],
+    dateRange?: DateRangeMs | null
+): PeriodHourlyAndOffHoursSummary => {
+    const aliases = customAliases ?? getResponderAliases();
+    const hasActiveDateRange = Boolean(dateRange && (dateRange.startMs !== null || dateRange.endMs !== null));
+    const periodLabel = (hasActiveDateRange && dateRange?.label) || 'همه زمان‌ها';
+
+    // Deduplicate customers by 10-digit normalized phone number
+    const distinctPhonesMap = new Map<string, { name: string; rawPhone: string }>();
+    users.forEach((u) => {
+        const p10 = normalizePhone10(u.Number);
+        if (!p10) return;
+        const existing = distinctPhonesMap.get(p10);
+        if (!existing) {
+            distinctPhonesMap.set(p10, {
+                name: (u.FullName || '').trim() || formatPhoneDisplay(u.Number),
+                rawPhone: u.Number,
+            });
+        } else if ((!existing.name || existing.name.startsWith('0')) && u.FullName && u.FullName.trim()) {
+            existing.name = u.FullName.trim();
+        }
+    });
+
+    // Index CRM fallback logs by phone10 once
+    const crmCallsByPhone10 = new Map<string, CrmCallLog[]>();
+    if (Array.isArray(crmCallLogs) && crmCallLogs.length > 0) {
+        crmCallLogs.forEach((c) => {
+            if (!c) return;
+            const c10 = normalizePhone10(
+                c.customerNumber || (c as any).callerNumber || (c as any).calleeNumber
+            );
+            if (!c10) return;
+            if (hasActiveDateRange && !isTimestampInDateRange(c.timestamp, dateRange)) return;
+            const dur = Number(c.duration ?? (c as any).callDuration) || 0;
+            const notes = String(c.notes || '');
+            if (
+                dur <= 0 &&
+                (notes.includes('تغییر اطلاعات') ||
+                    notes.includes('به‌روزرسانی مشخصات') ||
+                    notes.includes('ایجاد سرنخ'))
+            ) {
+                return;
+            }
+            const arr = crmCallsByPhone10.get(c10);
+            if (arr) arr.push(c);
+            else crmCallsByPhone10.set(c10, [c]);
+        });
+    }
+
+    type InternalHourAcc = {
+        calls: number;
+        talkSeconds: number;
+        uniquePhones: Set<string>;
+        offHoursCalls: number;
+        offHoursTalkSeconds: number;
+    };
+
+    const create24HourArray = (): InternalHourAcc[] =>
+        Array.from({ length: 24 }, () => ({
+            calls: 0,
+            talkSeconds: 0,
+            uniquePhones: new Set<string>(),
+            offHoursCalls: 0,
+            offHoursTalkSeconds: 0,
+        }));
+
+    const globalHours = create24HourArray();
+
+    // Daily accumulator: dayKey -> { timestampMs, totalCalls, totalTalkSeconds, offHoursCalls, offHoursTalkSeconds, hours: [24], hourResponders }
+    const dayAccMap = new Map<
+        string,
+        {
+            timestampMs: number;
+            totalCalls: number;
+            totalTalkSeconds: number;
+            offHoursCalls: number;
+            offHoursTalkSeconds: number;
+            hours: Array<{
+                calls: number;
+                talkSeconds: number;
+                responderCounts: Map<string, { name: string; calls: number; talkSeconds: number }>;
+            }>;
+        }
+    >();
+
+    // Responder accumulator
+    const responderAccMap = new Map<
+        string,
+        {
+            key: string;
+            mergeKey: string;
+            name: string;
+            rawIdentifier: string;
+            rawFormatted: string;
+            isNameResolved: boolean;
+            totalCalls: number;
+            totalTalkSeconds: number;
+            hours: InternalHourAcc[];
+            offHoursCallsCount: number;
+            offHoursTalkSeconds: number;
+            beforeWorkCallsCount: number;
+            beforeWorkTalkSeconds: number;
+            afterWorkCallsCount: number;
+            afterWorkTalkSeconds: number;
+            latestOffHoursMs: number;
+            latestOffHoursCallTime: string | null;
+        }
+    >();
+
+    let totalAnsweredCallsWithTime = 0;
+    let totalTalkSecondsWithTime = 0;
+    let offHoursTotalCalls = 0;
+    let offHoursTotalTalkSeconds = 0;
+    let offHoursBeforeWorkCalls = 0;
+    let offHoursBeforeWorkTalkSeconds = 0;
+    let offHoursAfterWorkCalls = 0;
+    let offHoursAfterWorkTalkSeconds = 0;
+    const recentOffHoursCalls: OffHoursCallEvent[] = [];
+    const seenLegSignatures = new Set<string>();
+
+    const recordEvent = (
+        eventId: string,
+        rawCallTime: string,
+        phone10: string,
+        customerInfo: { name: string; rawPhone: string },
+        dur: number,
+        resolved: ResolvedResponderInfo
+    ) => {
+        if (!hasExplicitTimeComponent(rawCallTime)) return;
+        const tsMs = parseFlexibleDateMs(rawCallTime);
+        if (tsMs === null) return;
+
+        const dt = new Date(tsMs);
+        const hour = dt.getHours();
+        const minute = dt.getMinutes();
+        const offType = classifyOffHoursLocalTime(hour, minute);
+        const mergeKey = getResponderMergeKey(resolved);
+
+        totalAnsweredCallsWithTime += 1;
+        totalTalkSecondsWithTime += dur;
+
+        // Global hourly bucket
+        const gBucket = globalHours[hour];
+        gBucket.calls += 1;
+        gBucket.talkSeconds += dur;
+        gBucket.uniquePhones.add(phone10);
+        if (offType) {
+            gBucket.offHoursCalls += 1;
+            gBucket.offHoursTalkSeconds += dur;
+        }
+
+        // Daily peak accumulator
+        const dayStartMs = startOfLocalDayMs(dt);
+        const dayKey = toLocalDayKey(dayStartMs);
+        let dayAcc = dayAccMap.get(dayKey);
+        if (!dayAcc) {
+            dayAcc = {
+                timestampMs: dayStartMs,
+                totalCalls: 0,
+                totalTalkSeconds: 0,
+                offHoursCalls: 0,
+                offHoursTalkSeconds: 0,
+                hours: Array.from({ length: 24 }, () => ({
+                    calls: 0,
+                    talkSeconds: 0,
+                    responderCounts: new Map(),
+                })),
+            };
+            dayAccMap.set(dayKey, dayAcc);
+        }
+        dayAcc.totalCalls += 1;
+        dayAcc.totalTalkSeconds += dur;
+        if (offType) {
+            dayAcc.offHoursCalls += 1;
+            dayAcc.offHoursTalkSeconds += dur;
+        }
+        const dayHourAcc = dayAcc.hours[hour];
+        dayHourAcc.calls += 1;
+        dayHourAcc.talkSeconds += dur;
+        const existingDayResp = dayHourAcc.responderCounts.get(mergeKey);
+        if (existingDayResp) {
+            existingDayResp.calls += 1;
+            existingDayResp.talkSeconds += dur;
+        } else {
+            dayHourAcc.responderCounts.set(mergeKey, {
+                name: resolved.name,
+                calls: 1,
+                talkSeconds: dur,
+            });
+        }
+
+        // Responder hourly accumulator
+        let rAcc = responderAccMap.get(mergeKey);
+        if (!rAcc) {
+            rAcc = {
+                key: resolved.normalizedKey,
+                mergeKey,
+                name: resolved.name,
+                rawIdentifier: resolved.rawIdentifier,
+                rawFormatted: resolved.rawFormatted,
+                isNameResolved: resolved.isNameResolved,
+                totalCalls: 0,
+                totalTalkSeconds: 0,
+                hours: create24HourArray(),
+                offHoursCallsCount: 0,
+                offHoursTalkSeconds: 0,
+                beforeWorkCallsCount: 0,
+                beforeWorkTalkSeconds: 0,
+                afterWorkCallsCount: 0,
+                afterWorkTalkSeconds: 0,
+                latestOffHoursMs: 0,
+                latestOffHoursCallTime: null,
+            };
+            responderAccMap.set(mergeKey, rAcc);
+        }
+
+        rAcc.totalCalls += 1;
+        rAcc.totalTalkSeconds += dur;
+        const rBucket = rAcc.hours[hour];
+        rBucket.calls += 1;
+        rBucket.talkSeconds += dur;
+        rBucket.uniquePhones.add(phone10);
+        if (offType) {
+            rBucket.offHoursCalls += 1;
+            rBucket.offHoursTalkSeconds += dur;
+
+            offHoursTotalCalls += 1;
+            offHoursTotalTalkSeconds += dur;
+            rAcc.offHoursCallsCount += 1;
+            rAcc.offHoursTalkSeconds += dur;
+
+            if (offType === 'before_work') {
+                offHoursBeforeWorkCalls += 1;
+                offHoursBeforeWorkTalkSeconds += dur;
+                rAcc.beforeWorkCallsCount += 1;
+                rAcc.beforeWorkTalkSeconds += dur;
+            } else {
+                offHoursAfterWorkCalls += 1;
+                offHoursAfterWorkTalkSeconds += dur;
+                rAcc.afterWorkCallsCount += 1;
+                rAcc.afterWorkTalkSeconds += dur;
+            }
+
+            if (tsMs >= rAcc.latestOffHoursMs) {
+                rAcc.latestOffHoursMs = tsMs;
+                rAcc.latestOffHoursCallTime = rawCallTime;
+            }
+
+            recentOffHoursCalls.push({
+                id: eventId,
+                timestampMs: tsMs,
+                responderKey: resolved.normalizedKey,
+                responderName: resolved.name,
+                customerName: customerInfo.name,
+                customerPhone: formatPhoneDisplay(customerInfo.rawPhone),
+                callTime: rawCallTime,
+                fullDateLabel: formatDateFaShort(tsMs),
+                timeLabel: `${toFaTwoDigits(hour)}:${toFaTwoDigits(minute)}`,
+                durationSeconds: dur,
+                durationFormatted: formatMinutesSeconds(dur),
+                periodType: offType,
+            });
+        }
+    };
+
+    distinctPhonesMap.forEach((customerInfo, phone10) => {
+        const rawLogs = telephonyLogsByPhone10[phone10];
+        const isLoaded = Array.isArray(rawLogs);
+
+        const phoneMatchedVoip = isLoaded
+            ? rawLogs.filter((log) => {
+                  const op10 = normalizePhone10(log.operator);
+                  const dest10 = normalizePhone10(log.destination);
+                  const caller10 = normalizePhone10((log as any).callerNumber);
+                  const callee10 = normalizePhone10((log as any).calleeNumber);
+                  const custField10 = normalizePhone10((log as any).customerNumber);
+                  const hasAny = Boolean(op10 || dest10 || caller10 || callee10 || custField10);
+                  if (!hasAny) return true;
+                  return (
+                      op10 === phone10 ||
+                      dest10 === phone10 ||
+                      caller10 === phone10 ||
+                      callee10 === phone10 ||
+                      custField10 === phone10
+                  );
+              })
+            : [];
+
+        const filteredVoip = hasActiveDateRange
+            ? phoneMatchedVoip.filter((log) =>
+                  isTimestampInDateRange(log.callTime || log.created_at, dateRange)
+              )
+            : phoneMatchedVoip;
+
+        const groups = groupTelephonyCallsByCid(filteredVoip);
+
+        if (groups.length > 0) {
+            groups.forEach((group) => {
+                group.answeredLegs.forEach((leg, legIdx) => {
+                    const dur = getTelephonyDurationSeconds(leg);
+                    const callTime = leg.callTime || leg.created_at || '';
+                    const rawResponder = extractResponderIdentifier(leg, customerInfo.rawPhone);
+                    const resolved = resolveTelephonyResponderName(rawResponder, staffUsers, aliases);
+                    const mergeKey = getResponderMergeKey(resolved);
+                    const sig = `${phone10}|${group.cidKey}|${mergeKey}|${dur}|${callTime}`;
+                    if (seenLegSignatures.has(sig)) return;
+                    seenLegSignatures.add(sig);
+
+                    recordEvent(
+                        `${phone10}_${group.cidKey}_${leg.id || legIdx}`,
+                        callTime,
+                        phone10,
+                        customerInfo,
+                        dur,
+                        resolved
+                    );
+                });
+            });
+        } else if (isLoaded) {
+            const matchingCrm = crmCallsByPhone10.get(phone10) || [];
+            matchingCrm.forEach((c, idx) => {
+                const dur = Number(c.duration ?? (c as any).callDuration) || 0;
+                const isAns =
+                    dur > ANSWERED_CALL_MIN_SECONDS || (c.callStatus === 'SUCCESSFUL' && dur > 0);
+                if (!isAns) return;
+                const rawAgent = c.agentName || (c as any).destination || c.followUpPhone || 'نامشخص';
+                const resolved = resolveTelephonyResponderName(rawAgent, staffUsers, aliases);
+                recordEvent(
+                    `crm_${phone10}_${c.id || idx}`,
+                    c.timestamp || '',
+                    phone10,
+                    customerInfo,
+                    dur,
+                    resolved
+                );
+            });
+        }
+    });
+
+    const mapHoursToStats = (hoursArr: InternalHourAcc[]): HourlyBucketStat[] =>
+        hoursArr.map((h, hour) => ({
+            hour,
+            hourLabel: formatHourShortFa(hour),
+            rangeLabel: formatHourRangeFa(hour),
+            answeredCalls: h.calls,
+            totalTalkSeconds: h.talkSeconds,
+            totalTalkMinutes: Math.round((h.talkSeconds / 60) * 10) / 10,
+            totalTalkFormatted: formatMinutesSeconds(h.talkSeconds),
+            uniqueCustomersCount: h.uniquePhones.size,
+            isOffHoursBucket: hour <= 8 || hour >= 20,
+            offHoursCalls: h.offHoursCalls,
+            offHoursTalkSeconds: h.offHoursTalkSeconds,
+        }));
+
+    const hourlyDistribution = mapHoursToStats(globalHours);
+
+    const activeGlobalHours = hourlyDistribution.filter((h) => h.answeredCalls > 0 || h.totalTalkSeconds > 0);
+    const byGlobalCalls = [...activeGlobalHours].sort((a, b) =>
+        b.answeredCalls !== a.answeredCalls
+            ? b.answeredCalls - a.answeredCalls
+            : b.totalTalkSeconds - a.totalTalkSeconds
+    );
+    const byGlobalTalk = [...activeGlobalHours].sort((a, b) =>
+        b.totalTalkSeconds !== a.totalTalkSeconds
+            ? b.totalTalkSeconds - a.totalTalkSeconds
+            : b.answeredCalls - a.answeredCalls
+    );
+
+    const dailyPeakHours: DailyPeakHourItem[] = Array.from(dayAccMap.entries())
+        .sort((a, b) => b[1].timestampMs - a[1].timestampMs)
+        .map(([dateKey, d]) => {
+            let bestHour: number | null = null;
+            let bestCalls = 0;
+            let bestTalk = 0;
+
+            d.hours.forEach((h, hr) => {
+                if (h.calls <= 0 && h.talkSeconds <= 0) return;
+                if (
+                    bestHour === null ||
+                    h.calls > bestCalls ||
+                    (h.calls === bestCalls && h.talkSeconds > bestTalk)
+                ) {
+                    bestHour = hr;
+                    bestCalls = h.calls;
+                    bestTalk = h.talkSeconds;
+                }
+            });
+
+            let topResponderAtPeak: string | null = null;
+            if (bestHour !== null) {
+                const respList = Array.from(d.hours[bestHour].responderCounts.values()).sort((a, b) =>
+                    b.calls !== a.calls ? b.calls - a.calls : b.talkSeconds - a.talkSeconds
+                );
+                topResponderAtPeak = respList[0]?.name || null;
+            }
+
+            return {
+                dateKey,
+                timestampMs: d.timestampMs,
+                fullDateLabel: formatDateFaShort(d.timestampMs),
+                weekdayLabel: formatWeekdayFaShort(d.timestampMs),
+                totalAnsweredCalls: d.totalCalls,
+                totalTalkSeconds: d.totalTalkSeconds,
+                totalTalkFormatted: formatMinutesSeconds(d.totalTalkSeconds),
+                peakHour: bestHour,
+                peakHourRangeLabel: bestHour !== null ? formatHourRangeFa(bestHour) : '-',
+                peakHourCalls: bestCalls,
+                peakHourTalkSeconds: bestTalk,
+                peakHourTalkFormatted: formatMinutesSeconds(bestTalk),
+                offHoursCalls: d.offHoursCalls,
+                offHoursTalkSeconds: d.offHoursTalkSeconds,
+                offHoursTalkFormatted: formatMinutesSeconds(d.offHoursTalkSeconds),
+                topResponderAtPeak,
+            };
+        });
+
+    const sortedResponderAccs = Array.from(responderAccMap.values()).sort((a, b) => {
+        if (b.totalCalls !== a.totalCalls) return b.totalCalls - a.totalCalls;
+        return b.totalTalkSeconds - a.totalTalkSeconds;
+    });
+
+    const responders: ResponderHourlyProfile[] = sortedResponderAccs.map((r, idx) => {
+        const hourly = mapHoursToStats(r.hours);
+        const activeHours = hourly.filter((h) => h.answeredCalls > 0 || h.totalTalkSeconds > 0);
+
+        const sortedByCalls = [...activeHours].sort((a, b) =>
+            b.answeredCalls !== a.answeredCalls
+                ? b.answeredCalls - a.answeredCalls
+                : b.totalTalkSeconds - a.totalTalkSeconds
+        );
+        const sortedByTalk = [...activeHours].sort((a, b) =>
+            b.totalTalkSeconds !== a.totalTalkSeconds
+                ? b.totalTalkSeconds - a.totalTalkSeconds
+                : b.answeredCalls - a.answeredCalls
+        );
+
+        const peakC = sortedByCalls[0] || null;
+        const peakT = sortedByTalk[0] || null;
+
+        const topHours = sortedByCalls.slice(0, 3).map((h) => ({
+            hour: h.hour,
+            rangeLabel: h.rangeLabel,
+            calls: h.answeredCalls,
+            talkSeconds: h.totalTalkSeconds,
+            talkFormatted: h.totalTalkFormatted,
+            sharePercent:
+                r.totalCalls > 0 ? roundPercent((h.answeredCalls / r.totalCalls) * 100) : 0,
+        }));
+
+        return {
+            key: r.key,
+            mergeKey: r.mergeKey,
+            seriesId: `hr_${idx}`,
+            name: r.name,
+            rawIdentifier: r.rawIdentifier,
+            rawFormatted: r.rawFormatted,
+            isNameResolved: r.isNameResolved,
+            color: TREND_SERIES_COLORS[idx % TREND_SERIES_COLORS.length],
+            totalAnsweredCalls: r.totalCalls,
+            totalTalkSeconds: r.totalTalkSeconds,
+            totalTalkFormatted: formatMinutesSeconds(r.totalTalkSeconds),
+            peakHourByCalls: peakC ? peakC.hour : null,
+            peakHourByCallsLabel: peakC ? peakC.rangeLabel : '-',
+            peakHourByCallsCount: peakC ? peakC.answeredCalls : 0,
+            peakHourByTalk: peakT ? peakT.hour : null,
+            peakHourByTalkLabel: peakT ? peakT.rangeLabel : '-',
+            peakHourByTalkFormatted: peakT ? peakT.totalTalkFormatted : '-',
+            topHours,
+            hourly,
+            offHoursCallsCount: r.offHoursCallsCount,
+            offHoursTalkSeconds: r.offHoursTalkSeconds,
+            offHoursTalkFormatted: formatMinutesSeconds(r.offHoursTalkSeconds),
+            offHoursCallsShareOfOwnPercent:
+                r.totalCalls > 0 ? roundPercent((r.offHoursCallsCount / r.totalCalls) * 100) : 0,
+            offHoursShareOfTeamCallsPercent:
+                offHoursTotalCalls > 0
+                    ? roundPercent((r.offHoursCallsCount / offHoursTotalCalls) * 100)
+                    : 0,
+            offHoursShareOfTeamTalkPercent:
+                offHoursTotalTalkSeconds > 0
+                    ? roundPercent((r.offHoursTalkSeconds / offHoursTotalTalkSeconds) * 100)
+                    : 0,
+            beforeWorkCallsCount: r.beforeWorkCallsCount,
+            beforeWorkTalkSeconds: r.beforeWorkTalkSeconds,
+            beforeWorkTalkFormatted: formatMinutesSeconds(r.beforeWorkTalkSeconds),
+            afterWorkCallsCount: r.afterWorkCallsCount,
+            afterWorkTalkSeconds: r.afterWorkTalkSeconds,
+            afterWorkTalkFormatted: formatMinutesSeconds(r.afterWorkTalkSeconds),
+            latestOffHoursCallTime: r.latestOffHoursCallTime,
+        };
+    });
+
+    const offHoursRespondersByCalls = responders
+        .filter((r) => r.offHoursCallsCount > 0 || r.offHoursTalkSeconds > 0)
+        .sort((a, b) =>
+            b.offHoursCallsCount !== a.offHoursCallsCount
+                ? b.offHoursCallsCount - a.offHoursCallsCount
+                : b.offHoursTalkSeconds - a.offHoursTalkSeconds
+        );
+
+    const offHoursRespondersByTalk = responders
+        .filter((r) => r.offHoursCallsCount > 0 || r.offHoursTalkSeconds > 0)
+        .sort((a, b) =>
+            b.offHoursTalkSeconds !== a.offHoursTalkSeconds
+                ? b.offHoursTalkSeconds - a.offHoursTalkSeconds
+                : b.offHoursCallsCount - a.offHoursCallsCount
+        );
+
+    recentOffHoursCalls.sort((a, b) => b.timestampMs - a.timestampMs);
+
+    return {
+        periodLabel,
+        totalAnsweredCallsWithTime,
+        totalTalkSecondsWithTime,
+        totalTalkFormatted: formatMinutesSeconds(totalTalkSecondsWithTime),
+        periodPeakHourByCalls: byGlobalCalls[0] || null,
+        periodPeakHourByTalk: byGlobalTalk[0] || null,
+        topPeriodHours: byGlobalCalls.slice(0, 3),
+        hourlyDistribution,
+        dailyPeakHours,
+        responders,
+        offHoursTotalCalls,
+        offHoursTotalTalkSeconds,
+        offHoursTotalTalkFormatted: formatMinutesSeconds(offHoursTotalTalkSeconds),
+        offHoursCallsPercent:
+            totalAnsweredCallsWithTime > 0
+                ? roundPercent((offHoursTotalCalls / totalAnsweredCallsWithTime) * 100)
+                : 0,
+        offHoursBeforeWorkCalls,
+        offHoursBeforeWorkTalkSeconds,
+        offHoursBeforeWorkTalkFormatted: formatMinutesSeconds(offHoursBeforeWorkTalkSeconds),
+        offHoursAfterWorkCalls,
+        offHoursAfterWorkTalkSeconds,
+        offHoursAfterWorkTalkFormatted: formatMinutesSeconds(offHoursAfterWorkTalkSeconds),
+        topOffHoursCallsResponder: offHoursRespondersByCalls[0] || null,
+        topOffHoursTalkResponder: offHoursRespondersByTalk[0] || null,
+        offHoursRespondersRanking: offHoursRespondersByCalls,
+        recentOffHoursCalls: recentOffHoursCalls.slice(0, 100),
+    };
+};
+
 
 

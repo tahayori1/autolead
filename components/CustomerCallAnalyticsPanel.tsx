@@ -20,10 +20,12 @@ import type { User, StaffUser, TelephonyCallLog, CrmCallLog } from '../types';
 import PersianDatePicker from './PersianDatePicker';
 import PeriodResponderChampionView from './PeriodResponderChampionView';
 import HotNumbersPanelView from './HotNumbersPanelView';
+import PeakHoursAndOffHoursView from './PeakHoursAndOffHoursView';
 import {
     CrmDatePreset,
     CustomerCallAnalyticsSummary,
     analyzeHotCustomerNumbers,
+    analyzeHourlyAndOffHoursCalls,
     analyzePeriodResponders,
     analyzePeriodRespondersTrend,
     formatPercentFa,
@@ -63,7 +65,7 @@ interface CustomerCallAnalyticsPanelProps {
     activeDateRangeLabel?: string;
     onDateFilterChange?: (patch: { datePreset: CrmDatePreset; dateFrom?: string; dateTo?: string }) => void;
     onAliasesChanged?: () => void;
-    initialViewMode?: 'customers' | 'responders' | 'hot_numbers';
+    initialViewMode?: 'customers' | 'responders' | 'hot_numbers' | 'peak_hours';
 }
 
 const DATE_PRESETS: { value: CrmDatePreset; label: string }[] = [
@@ -98,7 +100,7 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
     onAliasesChanged,
     initialViewMode = 'responders',
 }) => {
-    const [viewMode, setViewMode] = useState<'customers' | 'responders' | 'hot_numbers'>(initialViewMode);
+    const [viewMode, setViewMode] = useState<'customers' | 'responders' | 'hot_numbers' | 'peak_hours'>(initialViewMode);
     const [searchQuery, setSearchQuery] = useState('');
     const [onlyWithCalls, setOnlyWithCalls] = useState(false);
     const [sortBy, setSortBy] = useState<AnalyticsPanelSortBy>('default');
@@ -149,6 +151,18 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
         const scopeUsers = allFilteredUsers && allFilteredUsers.length > 0 ? allFilteredUsers : users;
         return analyzeHotCustomerNumbers(scopeUsers, analyticsByPhone10, resolvedDateRange);
     }, [allFilteredUsers, users, analyticsByPhone10, resolvedDateRange]);
+
+    const hourlyAndOffHoursSummary = useMemo(() => {
+        const scopeUsers = allFilteredUsers && allFilteredUsers.length > 0 ? allFilteredUsers : users;
+        return analyzeHourlyAndOffHoursCalls(
+            scopeUsers,
+            telephonyLogsByPhone10,
+            staffUsers,
+            getResponderAliases(),
+            crmCallLogs,
+            resolvedDateRange
+        );
+    }, [allFilteredUsers, users, telephonyLogsByPhone10, staffUsers, crmCallLogs, resolvedDateRange, aliasTick]);
 
     const rows = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
@@ -542,6 +556,27 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
                 </button>
                 <button
                     type="button"
+                    onClick={() => setViewMode('peak_hours')}
+                    className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-black transition-all ${
+                        viewMode === 'peak_hours'
+                            ? 'bg-indigo-600 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                    }`}
+                >
+                    <Clock className="w-4 h-4" />
+                    <span>ساعات شلوغی و خارج از وقت کاری</span>
+                    {hourlyAndOffHoursSummary.offHoursTotalCalls > 0 && (
+                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
+                            viewMode === 'peak_hours'
+                                ? 'bg-white/25 text-white'
+                                : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                        }`}>
+                            {hourlyAndOffHoursSummary.offHoursTotalCalls.toLocaleString('fa-IR')} خارج از وقت
+                        </span>
+                    )}
+                </button>
+                <button
+                    type="button"
                     onClick={() => setViewMode('customers')}
                     className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-black transition-all ${
                         viewMode === 'customers'
@@ -582,6 +617,16 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
                     onLoadAllFilteredAnalytics={onLoadAllFilteredAnalytics}
                     onLoadPageAnalytics={onLoadPageAnalytics}
                     onViewCustomerDetails={onViewCustomerDetails}
+                />
+            ) : viewMode === 'peak_hours' ? (
+                <PeakHoursAndOffHoursView
+                    summary={hourlyAndOffHoursSummary}
+                    totalDistinctPhonesInScope={periodRespondersSummary.totalDistinctPhonesInScope}
+                    loadedDistinctPhonesCount={periodRespondersSummary.loadedDistinctPhonesCount}
+                    isBatchLoading={isBatchLoading}
+                    batchProgress={batchProgress}
+                    onLoadAllFilteredAnalytics={onLoadAllFilteredAnalytics}
+                    onLoadPageAnalytics={onLoadPageAnalytics}
                 />
             ) : (
                 <>
