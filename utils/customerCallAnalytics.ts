@@ -1980,6 +1980,12 @@ export interface HourlyBucketStat {
     isOffHoursBucket: boolean;
     offHoursCalls: number;
     offHoursTalkSeconds: number;
+    isEveningShiftBucket: boolean;
+    eveningShiftCalls: number;
+    eveningShiftTalkSeconds: number;
+    isFinalHourBucket: boolean;
+    finalHourCalls: number;
+    finalHourTalkSeconds: number;
 }
 
 export interface DailyPeakHourItem {
@@ -1998,6 +2004,12 @@ export interface DailyPeakHourItem {
     offHoursCalls: number;
     offHoursTalkSeconds: number;
     offHoursTalkFormatted: string;
+    eveningShiftCalls: number;
+    eveningShiftTalkSeconds: number;
+    eveningShiftTalkFormatted: string;
+    finalHourCalls: number;
+    finalHourTalkSeconds: number;
+    finalHourTalkFormatted: string;
     topResponderAtPeak: string | null;
 }
 
@@ -2041,6 +2053,23 @@ export interface ResponderHourlyProfile {
     afterWorkTalkSeconds: number;
     afterWorkTalkFormatted: string;
     latestOffHoursCallTime: string | null;
+    // Evening shift: 17:30 - 20:00
+    eveningShiftCallsCount: number;
+    eveningShiftTalkSeconds: number;
+    eveningShiftTalkFormatted: string;
+    eveningShiftCallsShareOfOwnPercent: number;
+    eveningShiftShareOfTeamCallsPercent: number;
+    eveningShiftShareOfTeamTalkPercent: number;
+    earlyEveningCallsCount: number; // 17:30 - 19:00
+    earlyEveningTalkSeconds: number;
+    earlyEveningTalkFormatted: string;
+    // Final working hour: 19:00 - 20:00
+    finalHourCallsCount: number;
+    finalHourTalkSeconds: number;
+    finalHourTalkFormatted: string;
+    finalHourCallsShareOfOwnPercent: number;
+    finalHourShareOfTeamCallsPercent: number;
+    finalHourShareOfTeamTalkPercent: number;
 }
 
 export interface OffHoursCallEvent {
@@ -2056,6 +2085,21 @@ export interface OffHoursCallEvent {
     durationSeconds: number;
     durationFormatted: string;
     periodType: 'before_work' | 'after_work';
+}
+
+export interface EveningShiftCallEvent {
+    id: string;
+    timestampMs: number;
+    responderKey: string;
+    responderName: string;
+    customerName: string;
+    customerPhone: string;
+    callTime: string;
+    fullDateLabel: string;
+    timeLabel: string;
+    durationSeconds: number;
+    durationFormatted: string;
+    isFinalHour: boolean; // true if 19:00 - 19:59, false if 17:30 - 18:59
 }
 
 export interface PeriodHourlyAndOffHoursSummary {
@@ -2083,6 +2127,23 @@ export interface PeriodHourlyAndOffHoursSummary {
     topOffHoursTalkResponder: ResponderHourlyProfile | null;
     offHoursRespondersRanking: ResponderHourlyProfile[];
     recentOffHoursCalls: OffHoursCallEvent[];
+    // Evening shift: 17:30 - 20:00
+    eveningShiftTotalCalls: number;
+    eveningShiftTotalTalkSeconds: number;
+    eveningShiftTotalTalkFormatted: string;
+    eveningShiftCallsPercent: number;
+    topEveningShiftCallsResponder: ResponderHourlyProfile | null;
+    topEveningShiftTalkResponder: ResponderHourlyProfile | null;
+    eveningShiftRespondersRanking: ResponderHourlyProfile[];
+    recentEveningShiftCalls: EveningShiftCallEvent[];
+    // Final hour: 19:00 - 20:00
+    finalHourTotalCalls: number;
+    finalHourTotalTalkSeconds: number;
+    finalHourTotalTalkFormatted: string;
+    finalHourCallsPercent: number;
+    topFinalHourCallsResponder: ResponderHourlyProfile | null;
+    topFinalHourTalkResponder: ResponderHourlyProfile | null;
+    finalHourRespondersRanking: ResponderHourlyProfile[];
 }
 
 const toFaTwoDigits = (n: number): string => {
@@ -2113,6 +2174,18 @@ export const classifyOffHoursLocalTime = (
     if (totalMinutes < 8 * 60 + 30) return 'before_work';
     if (totalMinutes >= 20 * 60) return 'after_work';
     return null;
+};
+
+export const classifyEveningShiftLocalTime = (
+    hour: number,
+    minute: number
+): { isEveningShift: boolean; isFinalHour: boolean } => {
+    const totalMinutes = hour * 60 + minute;
+    // Evening shift: 17:30 (1050 min) to 19:59 (< 1200 min)
+    const isEveningShift = totalMinutes >= 17 * 60 + 30 && totalMinutes < 20 * 60;
+    // Final working hour: 19:00 (1140 min) to 19:59 (< 1200 min)
+    const isFinalHour = totalMinutes >= 19 * 60 && totalMinutes < 20 * 60;
+    return { isEveningShift, isFinalHour };
 };
 
 export const analyzeHourlyAndOffHoursCalls = (
@@ -2175,6 +2248,10 @@ export const analyzeHourlyAndOffHoursCalls = (
         uniquePhones: Set<string>;
         offHoursCalls: number;
         offHoursTalkSeconds: number;
+        eveningShiftCalls: number;
+        eveningShiftTalkSeconds: number;
+        finalHourCalls: number;
+        finalHourTalkSeconds: number;
     };
 
     const create24HourArray = (): InternalHourAcc[] =>
@@ -2184,11 +2261,15 @@ export const analyzeHourlyAndOffHoursCalls = (
             uniquePhones: new Set<string>(),
             offHoursCalls: 0,
             offHoursTalkSeconds: 0,
+            eveningShiftCalls: 0,
+            eveningShiftTalkSeconds: 0,
+            finalHourCalls: 0,
+            finalHourTalkSeconds: 0,
         }));
 
     const globalHours = create24HourArray();
 
-    // Daily accumulator: dayKey -> { timestampMs, totalCalls, totalTalkSeconds, offHoursCalls, offHoursTalkSeconds, hours: [24], hourResponders }
+    // Daily accumulator: dayKey -> { timestampMs, totalCalls, totalTalkSeconds, offHoursCalls, offHoursTalkSeconds, eveningShift..., finalHour..., hours: [24] }
     const dayAccMap = new Map<
         string,
         {
@@ -2197,6 +2278,10 @@ export const analyzeHourlyAndOffHoursCalls = (
             totalTalkSeconds: number;
             offHoursCalls: number;
             offHoursTalkSeconds: number;
+            eveningShiftCalls: number;
+            eveningShiftTalkSeconds: number;
+            finalHourCalls: number;
+            finalHourTalkSeconds: number;
             hours: Array<{
                 calls: number;
                 talkSeconds: number;
@@ -2226,6 +2311,12 @@ export const analyzeHourlyAndOffHoursCalls = (
             afterWorkTalkSeconds: number;
             latestOffHoursMs: number;
             latestOffHoursCallTime: string | null;
+            eveningShiftCallsCount: number;
+            eveningShiftTalkSeconds: number;
+            earlyEveningCallsCount: number;
+            earlyEveningTalkSeconds: number;
+            finalHourCallsCount: number;
+            finalHourTalkSeconds: number;
         }
     >();
 
@@ -2237,7 +2328,12 @@ export const analyzeHourlyAndOffHoursCalls = (
     let offHoursBeforeWorkTalkSeconds = 0;
     let offHoursAfterWorkCalls = 0;
     let offHoursAfterWorkTalkSeconds = 0;
+    let eveningShiftTotalCalls = 0;
+    let eveningShiftTotalTalkSeconds = 0;
+    let finalHourTotalCalls = 0;
+    let finalHourTotalTalkSeconds = 0;
     const recentOffHoursCalls: OffHoursCallEvent[] = [];
+    const recentEveningShiftCalls: EveningShiftCallEvent[] = [];
     const seenLegSignatures = new Set<string>();
 
     const recordEvent = (
@@ -2256,6 +2352,7 @@ export const analyzeHourlyAndOffHoursCalls = (
         const hour = dt.getHours();
         const minute = dt.getMinutes();
         const offType = classifyOffHoursLocalTime(hour, minute);
+        const { isEveningShift, isFinalHour } = classifyEveningShiftLocalTime(hour, minute);
         const mergeKey = getResponderMergeKey(resolved);
 
         totalAnsweredCallsWithTime += 1;
@@ -2270,6 +2367,14 @@ export const analyzeHourlyAndOffHoursCalls = (
             gBucket.offHoursCalls += 1;
             gBucket.offHoursTalkSeconds += dur;
         }
+        if (isEveningShift) {
+            gBucket.eveningShiftCalls += 1;
+            gBucket.eveningShiftTalkSeconds += dur;
+        }
+        if (isFinalHour) {
+            gBucket.finalHourCalls += 1;
+            gBucket.finalHourTalkSeconds += dur;
+        }
 
         // Daily peak accumulator
         const dayStartMs = startOfLocalDayMs(dt);
@@ -2282,6 +2387,10 @@ export const analyzeHourlyAndOffHoursCalls = (
                 totalTalkSeconds: 0,
                 offHoursCalls: 0,
                 offHoursTalkSeconds: 0,
+                eveningShiftCalls: 0,
+                eveningShiftTalkSeconds: 0,
+                finalHourCalls: 0,
+                finalHourTalkSeconds: 0,
                 hours: Array.from({ length: 24 }, () => ({
                     calls: 0,
                     talkSeconds: 0,
@@ -2295,6 +2404,14 @@ export const analyzeHourlyAndOffHoursCalls = (
         if (offType) {
             dayAcc.offHoursCalls += 1;
             dayAcc.offHoursTalkSeconds += dur;
+        }
+        if (isEveningShift) {
+            dayAcc.eveningShiftCalls += 1;
+            dayAcc.eveningShiftTalkSeconds += dur;
+        }
+        if (isFinalHour) {
+            dayAcc.finalHourCalls += 1;
+            dayAcc.finalHourTalkSeconds += dur;
         }
         const dayHourAcc = dayAcc.hours[hour];
         dayHourAcc.calls += 1;
@@ -2332,6 +2449,12 @@ export const analyzeHourlyAndOffHoursCalls = (
                 afterWorkTalkSeconds: 0,
                 latestOffHoursMs: 0,
                 latestOffHoursCallTime: null,
+                eveningShiftCallsCount: 0,
+                eveningShiftTalkSeconds: 0,
+                earlyEveningCallsCount: 0,
+                earlyEveningTalkSeconds: 0,
+                finalHourCallsCount: 0,
+                finalHourTalkSeconds: 0,
             };
             responderAccMap.set(mergeKey, rAcc);
         }
@@ -2342,6 +2465,45 @@ export const analyzeHourlyAndOffHoursCalls = (
         rBucket.calls += 1;
         rBucket.talkSeconds += dur;
         rBucket.uniquePhones.add(phone10);
+
+        if (isEveningShift) {
+            rBucket.eveningShiftCalls += 1;
+            rBucket.eveningShiftTalkSeconds += dur;
+
+            eveningShiftTotalCalls += 1;
+            eveningShiftTotalTalkSeconds += dur;
+            rAcc.eveningShiftCallsCount += 1;
+            rAcc.eveningShiftTalkSeconds += dur;
+
+            if (isFinalHour) {
+                rBucket.finalHourCalls += 1;
+                rBucket.finalHourTalkSeconds += dur;
+
+                finalHourTotalCalls += 1;
+                finalHourTotalTalkSeconds += dur;
+                rAcc.finalHourCallsCount += 1;
+                rAcc.finalHourTalkSeconds += dur;
+            } else {
+                rAcc.earlyEveningCallsCount += 1;
+                rAcc.earlyEveningTalkSeconds += dur;
+            }
+
+            recentEveningShiftCalls.push({
+                id: eventId,
+                timestampMs: tsMs,
+                responderKey: resolved.normalizedKey,
+                responderName: resolved.name,
+                customerName: customerInfo.name,
+                customerPhone: formatPhoneDisplay(customerInfo.rawPhone),
+                callTime: rawCallTime,
+                fullDateLabel: formatDateFaShort(tsMs),
+                timeLabel: `${toFaTwoDigits(hour)}:${toFaTwoDigits(minute)}`,
+                durationSeconds: dur,
+                durationFormatted: formatMinutesSeconds(dur),
+                isFinalHour,
+            });
+        }
+
         if (offType) {
             rBucket.offHoursCalls += 1;
             rBucket.offHoursTalkSeconds += dur;
@@ -2472,6 +2634,12 @@ export const analyzeHourlyAndOffHoursCalls = (
             isOffHoursBucket: hour <= 8 || hour >= 20,
             offHoursCalls: h.offHoursCalls,
             offHoursTalkSeconds: h.offHoursTalkSeconds,
+            isEveningShiftBucket: hour >= 17 && hour <= 19,
+            eveningShiftCalls: h.eveningShiftCalls,
+            eveningShiftTalkSeconds: h.eveningShiftTalkSeconds,
+            isFinalHourBucket: hour === 19,
+            finalHourCalls: h.finalHourCalls,
+            finalHourTalkSeconds: h.finalHourTalkSeconds,
         }));
 
     const hourlyDistribution = mapHoursToStats(globalHours);
@@ -2532,6 +2700,12 @@ export const analyzeHourlyAndOffHoursCalls = (
                 offHoursCalls: d.offHoursCalls,
                 offHoursTalkSeconds: d.offHoursTalkSeconds,
                 offHoursTalkFormatted: formatMinutesSeconds(d.offHoursTalkSeconds),
+                eveningShiftCalls: d.eveningShiftCalls,
+                eveningShiftTalkSeconds: d.eveningShiftTalkSeconds,
+                eveningShiftTalkFormatted: formatMinutesSeconds(d.eveningShiftTalkSeconds),
+                finalHourCalls: d.finalHourCalls,
+                finalHourTalkSeconds: d.finalHourTalkSeconds,
+                finalHourTalkFormatted: formatMinutesSeconds(d.finalHourTalkSeconds),
                 topResponderAtPeak,
             };
         });
@@ -2609,6 +2783,35 @@ export const analyzeHourlyAndOffHoursCalls = (
             afterWorkTalkSeconds: r.afterWorkTalkSeconds,
             afterWorkTalkFormatted: formatMinutesSeconds(r.afterWorkTalkSeconds),
             latestOffHoursCallTime: r.latestOffHoursCallTime,
+            eveningShiftCallsCount: r.eveningShiftCallsCount,
+            eveningShiftTalkSeconds: r.eveningShiftTalkSeconds,
+            eveningShiftTalkFormatted: formatMinutesSeconds(r.eveningShiftTalkSeconds),
+            eveningShiftCallsShareOfOwnPercent:
+                r.totalCalls > 0 ? roundPercent((r.eveningShiftCallsCount / r.totalCalls) * 100) : 0,
+            eveningShiftShareOfTeamCallsPercent:
+                eveningShiftTotalCalls > 0
+                    ? roundPercent((r.eveningShiftCallsCount / eveningShiftTotalCalls) * 100)
+                    : 0,
+            eveningShiftShareOfTeamTalkPercent:
+                eveningShiftTotalTalkSeconds > 0
+                    ? roundPercent((r.eveningShiftTalkSeconds / eveningShiftTotalTalkSeconds) * 100)
+                    : 0,
+            earlyEveningCallsCount: r.earlyEveningCallsCount,
+            earlyEveningTalkSeconds: r.earlyEveningTalkSeconds,
+            earlyEveningTalkFormatted: formatMinutesSeconds(r.earlyEveningTalkSeconds),
+            finalHourCallsCount: r.finalHourCallsCount,
+            finalHourTalkSeconds: r.finalHourTalkSeconds,
+            finalHourTalkFormatted: formatMinutesSeconds(r.finalHourTalkSeconds),
+            finalHourCallsShareOfOwnPercent:
+                r.totalCalls > 0 ? roundPercent((r.finalHourCallsCount / r.totalCalls) * 100) : 0,
+            finalHourShareOfTeamCallsPercent:
+                finalHourTotalCalls > 0
+                    ? roundPercent((r.finalHourCallsCount / finalHourTotalCalls) * 100)
+                    : 0,
+            finalHourShareOfTeamTalkPercent:
+                finalHourTotalTalkSeconds > 0
+                    ? roundPercent((r.finalHourTalkSeconds / finalHourTotalTalkSeconds) * 100)
+                    : 0,
         };
     });
 
@@ -2628,7 +2831,40 @@ export const analyzeHourlyAndOffHoursCalls = (
                 : b.offHoursCallsCount - a.offHoursCallsCount
         );
 
+    const eveningShiftRespondersByCalls = responders
+        .filter((r) => r.eveningShiftCallsCount > 0 || r.eveningShiftTalkSeconds > 0)
+        .sort((a, b) =>
+            b.eveningShiftCallsCount !== a.eveningShiftCallsCount
+                ? b.eveningShiftCallsCount - a.eveningShiftCallsCount
+                : b.eveningShiftTalkSeconds - a.eveningShiftTalkSeconds
+        );
+
+    const eveningShiftRespondersByTalk = responders
+        .filter((r) => r.eveningShiftCallsCount > 0 || r.eveningShiftTalkSeconds > 0)
+        .sort((a, b) =>
+            b.eveningShiftTalkSeconds !== a.eveningShiftTalkSeconds
+                ? b.eveningShiftTalkSeconds - a.eveningShiftTalkSeconds
+                : b.eveningShiftCallsCount - a.eveningShiftCallsCount
+        );
+
+    const finalHourRespondersByCalls = responders
+        .filter((r) => r.finalHourCallsCount > 0 || r.finalHourTalkSeconds > 0)
+        .sort((a, b) =>
+            b.finalHourCallsCount !== a.finalHourCallsCount
+                ? b.finalHourCallsCount - a.finalHourCallsCount
+                : b.finalHourTalkSeconds - a.finalHourTalkSeconds
+        );
+
+    const finalHourRespondersByTalk = responders
+        .filter((r) => r.finalHourCallsCount > 0 || r.finalHourTalkSeconds > 0)
+        .sort((a, b) =>
+            b.finalHourTalkSeconds !== a.finalHourTalkSeconds
+                ? b.finalHourTalkSeconds - a.finalHourTalkSeconds
+                : b.finalHourCallsCount - a.finalHourCallsCount
+        );
+
     recentOffHoursCalls.sort((a, b) => b.timestampMs - a.timestampMs);
+    recentEveningShiftCalls.sort((a, b) => b.timestampMs - a.timestampMs);
 
     return {
         periodLabel,
@@ -2658,6 +2894,27 @@ export const analyzeHourlyAndOffHoursCalls = (
         topOffHoursTalkResponder: offHoursRespondersByTalk[0] || null,
         offHoursRespondersRanking: offHoursRespondersByCalls,
         recentOffHoursCalls: recentOffHoursCalls.slice(0, 100),
+        eveningShiftTotalCalls,
+        eveningShiftTotalTalkSeconds,
+        eveningShiftTotalTalkFormatted: formatMinutesSeconds(eveningShiftTotalTalkSeconds),
+        eveningShiftCallsPercent:
+            totalAnsweredCallsWithTime > 0
+                ? roundPercent((eveningShiftTotalCalls / totalAnsweredCallsWithTime) * 100)
+                : 0,
+        topEveningShiftCallsResponder: eveningShiftRespondersByCalls[0] || null,
+        topEveningShiftTalkResponder: eveningShiftRespondersByTalk[0] || null,
+        eveningShiftRespondersRanking: eveningShiftRespondersByCalls,
+        recentEveningShiftCalls: recentEveningShiftCalls.slice(0, 120),
+        finalHourTotalCalls,
+        finalHourTotalTalkSeconds,
+        finalHourTotalTalkFormatted: formatMinutesSeconds(finalHourTotalTalkSeconds),
+        finalHourCallsPercent:
+            totalAnsweredCallsWithTime > 0
+                ? roundPercent((finalHourTotalCalls / totalAnsweredCallsWithTime) * 100)
+                : 0,
+        topFinalHourCallsResponder: finalHourRespondersByCalls[0] || null,
+        topFinalHourTalkResponder: finalHourRespondersByTalk[0] || null,
+        finalHourRespondersRanking: finalHourRespondersByCalls,
     };
 };
 
