@@ -1400,4 +1400,573 @@ export const analyzeHotCustomerNumbers = (
     };
 };
 
+export type ResponderTrendDirection = 'up' | 'down' | 'stable';
+
+export interface ResponderDailyMetric {
+    calls: number;
+    talkSeconds: number;
+    talkMinutes: number;
+    uniqueCustomersCount: number;
+}
+
+export interface ResponderTrendDayPoint {
+    dateKey: string;
+    timestampMs: number;
+    dateLabel: string;
+    fullDateLabel: string;
+    weekdayLabel: string;
+    totalCalls: number;
+    totalTalkSeconds: number;
+    totalTalkMinutes: number;
+    byResponder: Record<string, ResponderDailyMetric>;
+}
+
+export interface ResponderTrendSeriesItem {
+    key: string;
+    mergeKey: string;
+    seriesId: string;
+    name: string;
+    rawIdentifier: string;
+    rawFormatted: string;
+    isNameResolved: boolean;
+    color: string;
+    totalCalls: number;
+    totalTalkSeconds: number;
+    totalTalkMinutes: number;
+    totalTalkFormatted: string;
+    uniqueCustomersCount: number;
+    activeDaysCount: number;
+    firstHalfAvgTalkMinutes: number;
+    secondHalfAvgTalkMinutes: number;
+    talkChangePercent: number;
+    firstHalfAvgCalls: number;
+    secondHalfAvgCalls: number;
+    callsChangePercent: number;
+    trendDirection: ResponderTrendDirection;
+    callsTrendDirection: ResponderTrendDirection;
+    peakDay: {
+        dateKey: string;
+        fullDateLabel: string;
+        calls: number;
+        talkSeconds: number;
+        talkFormatted: string;
+    } | null;
+}
+
+export interface PeriodRespondersTrendSummary {
+    isMultiDayRange: boolean;
+    isSingleCalendarDaySelection: boolean;
+    dayCount: number;
+    periodLabel: string;
+    days: ResponderTrendDayPoint[];
+    responders: ResponderTrendSeriesItem[];
+    topGrowthResponder: ResponderTrendSeriesItem | null;
+    topDeclineResponder: ResponderTrendSeriesItem | null;
+    chartData: Array<Record<string, string | number>>;
+}
+
+const TREND_SERIES_COLORS = [
+    '#0ea5e9', // sky
+    '#10b981', // emerald
+    '#f59e0b', // amber
+    '#8b5cf6', // violet
+    '#f43f5e', // rose
+    '#06b6d4', // cyan
+    '#ec4899', // pink
+    '#6366f1', // indigo
+    '#84cc16', // lime
+    '#ea580c', // orange
+];
+
+const toLocalDayKey = (ms: number): string => {
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
+const formatJalaliMonthDay = (ms: number): string => {
+    try {
+        return new Intl.DateTimeFormat('fa-IR', {
+            month: '2-digit',
+            day: '2-digit',
+        }).format(new Date(ms));
+    } catch {
+        return toLocalDayKey(ms).slice(5);
+    }
+};
+
+const formatWeekdayFaShort = (ms: number): string => {
+    try {
+        return new Intl.DateTimeFormat('fa-IR', {
+            weekday: 'short',
+        }).format(new Date(ms));
+    } catch {
+        return '';
+    }
+};
+
+const calcTrendChangePercent = (firstHalfAvg: number, secondHalfAvg: number): number => {
+    if (firstHalfAvg <= 0 && secondHalfAvg <= 0) return 0;
+    if (firstHalfAvg <= 0 && secondHalfAvg > 0) return 100;
+    return roundPercent(((secondHalfAvg - firstHalfAvg) / firstHalfAvg) * 100);
+};
+
+const resolveTrendDirection = (changePct: number): ResponderTrendDirection => {
+    if (changePct >= 5) return 'up';
+    if (changePct <= -5) return 'down';
+    return 'stable';
+};
+
+export const analyzePeriodRespondersTrend = (
+    users: Array<Pick<User, 'id' | 'FullName' | 'Number'>>,
+    telephonyLogsByPhone10: Record<string, TelephonyCallLog[]>,
+    staffUsers: StaffUser[] = [],
+    customAliases?: Record<string, string>,
+    crmCallLogs: CrmCallLog[] = [],
+    dateRange?: DateRangeMs | null,
+    datePreset: CrmDatePreset = 'all'
+): PeriodRespondersTrendSummary => {
+    const aliases = customAliases ?? getResponderAliases();
+    const hasActiveDateRange = Boolean(dateRange && (dateRange.startMs !== null || dateRange.endMs !== null));
+    const periodLabel = (hasActiveDateRange && dateRange?.label) || 'همه زمان‌ها';
+
+    const isSingleCalendarDaySelection =
+        datePreset === 'today' ||
+        datePreset === 'yesterday' ||
+        Boolean(
+            datePreset === 'custom' &&
+                dateRange?.startMs !== null &&
+                dateRange?.endMs !== null &&
+                toLocalDayKey(dateRange.startMs) === toLocalDayKey(dateRange.endMs)
+        );
+
+    // Deduplicate customers by 10-digit normalized phone number
+    const distinctPhonesMap = new Map<string, { name: string; rawPhone: string }>();
+    users.forEach((u) => {
+        const p10 = normalizePhone10(u.Number);
+        if (!p10) return;
+        if (!distinctPhonesMap.has(p10)) {
+            distinctPhonesMap.set(p10, {
+                name: (u.FullName || '').trim() || formatPhoneDisplay(u.Number),
+                rawPhone: u.Number,
+            });
+        }
+    });
+
+    // Index CRM fallback logs by phone10 once
+    const crmCallsByPhone10 = new Map<string, CrmCallLog[]>();
+    if (Array.isArray(crmCallLogs) && crmCallLogs.length > 0) {
+        crmCallLogs.forEach((c) => {
+            if (!c) return;
+            const c10 = normalizePhone10(
+                c.customerNumber || (c as any).callerNumber || (c as any).calleeNumber
+            );
+            if (!c10) return;
+            if (hasActiveDateRange && !isTimestampInDateRange(c.timestamp, dateRange)) return;
+            const dur = Number(c.duration ?? (c as any).callDuration) || 0;
+            const notes = String(c.notes || '');
+            if (
+                dur <= 0 &&
+                (notes.includes('تغییر اطلاعات') ||
+                    notes.includes('به‌روزرسانی مشخصات') ||
+                    notes.includes('ایجاد سرنخ'))
+            ) {
+                return;
+            }
+            const arr = crmCallsByPhone10.get(c10);
+            if (arr) arr.push(c);
+            else crmCallsByPhone10.set(c10, [c]);
+        });
+    }
+
+    const responderMetaMap = new Map<
+        string,
+        {
+            key: string;
+            mergeKey: string;
+            name: string;
+            rawIdentifier: string;
+            rawFormatted: string;
+            isNameResolved: boolean;
+            totalCalls: number;
+            totalTalkSeconds: number;
+            uniquePhones: Set<string>;
+        }
+    >();
+
+    // dayKey -> mergeKey -> { calls, talkSeconds, uniquePhones }
+    const dayResponderMap = new Map<
+        string,
+        Map<string, { calls: number; talkSeconds: number; uniquePhones: Set<string> }>
+    >();
+    const dayTimestampMap = new Map<string, number>();
+    const seenLegSignatures = new Set<string>();
+
+    const recordDailyEvent = (
+        callTimestampMs: number,
+        phone10: string,
+        dur: number,
+        resolved: ResolvedResponderInfo
+    ) => {
+        const mergeKey = getResponderMergeKey(resolved);
+        const dayStartMs = startOfLocalDayMs(new Date(callTimestampMs));
+        const dayKey = toLocalDayKey(dayStartMs);
+        if (!dayTimestampMap.has(dayKey)) {
+            dayTimestampMap.set(dayKey, dayStartMs);
+        }
+
+        let meta = responderMetaMap.get(mergeKey);
+        if (!meta) {
+            meta = {
+                key: resolved.normalizedKey,
+                mergeKey,
+                name: resolved.name,
+                rawIdentifier: resolved.rawIdentifier,
+                rawFormatted: resolved.rawFormatted,
+                isNameResolved: resolved.isNameResolved,
+                totalCalls: 0,
+                totalTalkSeconds: 0,
+                uniquePhones: new Set<string>(),
+            };
+            responderMetaMap.set(mergeKey, meta);
+        }
+        meta.totalCalls += 1;
+        meta.totalTalkSeconds += dur;
+        meta.uniquePhones.add(phone10);
+
+        let perDay = dayResponderMap.get(dayKey);
+        if (!perDay) {
+            perDay = new Map();
+            dayResponderMap.set(dayKey, perDay);
+        }
+        let cell = perDay.get(mergeKey);
+        if (!cell) {
+            cell = { calls: 0, talkSeconds: 0, uniquePhones: new Set<string>() };
+            perDay.set(mergeKey, cell);
+        }
+        cell.calls += 1;
+        cell.talkSeconds += dur;
+        cell.uniquePhones.add(phone10);
+    };
+
+    distinctPhonesMap.forEach((customerInfo, phone10) => {
+        const rawLogs = telephonyLogsByPhone10[phone10];
+        const isLoaded = Array.isArray(rawLogs);
+
+        const phoneMatchedVoip = isLoaded
+            ? rawLogs.filter((log) => {
+                  const op10 = normalizePhone10(log.operator);
+                  const dest10 = normalizePhone10(log.destination);
+                  const caller10 = normalizePhone10((log as any).callerNumber);
+                  const callee10 = normalizePhone10((log as any).calleeNumber);
+                  const custField10 = normalizePhone10((log as any).customerNumber);
+                  const hasAny = Boolean(op10 || dest10 || caller10 || callee10 || custField10);
+                  if (!hasAny) return true;
+                  return (
+                      op10 === phone10 ||
+                      dest10 === phone10 ||
+                      caller10 === phone10 ||
+                      callee10 === phone10 ||
+                      custField10 === phone10
+                  );
+              })
+            : [];
+
+        const filteredVoip = hasActiveDateRange
+            ? phoneMatchedVoip.filter((log) =>
+                  isTimestampInDateRange(log.callTime || log.created_at, dateRange)
+              )
+            : phoneMatchedVoip;
+
+        const groups = groupTelephonyCallsByCid(filteredVoip);
+
+        if (groups.length > 0) {
+            groups.forEach((group) => {
+                group.answeredLegs.forEach((leg) => {
+                    const dur = getTelephonyDurationSeconds(leg);
+                    const callTime = leg.callTime || leg.created_at || '';
+                    const tsMs = parseFlexibleDateMs(callTime);
+                    if (tsMs === null) return;
+
+                    const rawResponder = extractResponderIdentifier(leg, customerInfo.rawPhone);
+                    const resolved = resolveTelephonyResponderName(rawResponder, staffUsers, aliases);
+                    const mergeKey = getResponderMergeKey(resolved);
+                    const sig = `${phone10}|${group.cidKey}|${mergeKey}|${dur}|${callTime}`;
+                    if (seenLegSignatures.has(sig)) return;
+                    seenLegSignatures.add(sig);
+
+                    recordDailyEvent(tsMs, phone10, dur, resolved);
+                });
+            });
+        } else if (isLoaded) {
+            const matchingCrm = crmCallsByPhone10.get(phone10) || [];
+            matchingCrm.forEach((c) => {
+                const dur = Number(c.duration ?? (c as any).callDuration) || 0;
+                const isAns =
+                    dur > ANSWERED_CALL_MIN_SECONDS || (c.callStatus === 'SUCCESSFUL' && dur > 0);
+                if (!isAns) return;
+                const tsMs = parseFlexibleDateMs(c.timestamp);
+                if (tsMs === null) return;
+                const rawAgent = c.agentName || (c as any).destination || c.followUpPhone || 'نامشخص';
+                const resolved = resolveTelephonyResponderName(rawAgent, staffUsers, aliases);
+                recordDailyEvent(tsMs, phone10, dur, resolved);
+            });
+        }
+    });
+
+    // Build chronological calendar days axis
+    const orderedDayKeys: Array<{ dayKey: string; timestampMs: number }> = [];
+    const fillContinuousDays = (startMs: number, endMs: number, maxDays: number): boolean => {
+        const s = startOfLocalDayMs(new Date(startMs));
+        const e = startOfLocalDayMs(new Date(endMs));
+        if (e < s) return false;
+        const approxDays = Math.round((e - s) / 86400000) + 1;
+        if (approxDays > maxDays) return false;
+        const cursor = new Date(s);
+        while (startOfLocalDayMs(cursor) <= e) {
+            const ms = startOfLocalDayMs(cursor);
+            orderedDayKeys.push({ dayKey: toLocalDayKey(ms), timestampMs: ms });
+            cursor.setDate(cursor.getDate() + 1);
+        }
+        return true;
+    };
+
+    let usedContinuousBounds = false;
+    if (
+        !isSingleCalendarDaySelection &&
+        hasActiveDateRange &&
+        dateRange?.startMs !== null &&
+        dateRange?.endMs !== null
+    ) {
+        usedContinuousBounds = fillContinuousDays(dateRange.startMs, dateRange.endMs, 92);
+    }
+
+    if (!usedContinuousBounds) {
+        const observedKeys = Array.from(dayTimestampMap.entries()).sort((a, b) => a[1] - b[1]);
+        if (observedKeys.length >= 2) {
+            const minMs = observedKeys[0][1];
+            const maxMs = observedKeys[observedKeys.length - 1][1];
+            const filled = fillContinuousDays(minMs, maxMs, 62);
+            if (!filled) {
+                observedKeys.forEach(([dayKey, timestampMs]) => {
+                    orderedDayKeys.push({ dayKey, timestampMs });
+                });
+            }
+        } else {
+            observedKeys.forEach(([dayKey, timestampMs]) => {
+                orderedDayKeys.push({ dayKey, timestampMs });
+            });
+        }
+    }
+
+    // Sort responders by total talk seconds descending, assign safe Recharts seriesId + color
+    const sortedMeta = Array.from(responderMetaMap.values()).sort((a, b) => {
+        if (b.totalTalkSeconds !== a.totalTalkSeconds) return b.totalTalkSeconds - a.totalTalkSeconds;
+        return b.totalCalls - a.totalCalls;
+    });
+
+    const seriesIdByMergeKey = new Map<string, string>();
+    sortedMeta.forEach((m, idx) => {
+        seriesIdByMergeKey.set(m.mergeKey, `r_${idx}`);
+    });
+
+    // Build day points
+    const days: ResponderTrendDayPoint[] = orderedDayKeys.map(({ dayKey, timestampMs }) => {
+        const perDay = dayResponderMap.get(dayKey);
+        const byResponder: Record<string, ResponderDailyMetric> = {};
+        let totalCalls = 0;
+        let totalTalkSeconds = 0;
+
+        if (perDay) {
+            perDay.forEach((val, mergeKey) => {
+                totalCalls += val.calls;
+                totalTalkSeconds += val.talkSeconds;
+                byResponder[mergeKey] = {
+                    calls: val.calls,
+                    talkSeconds: val.talkSeconds,
+                    talkMinutes: Math.round((val.talkSeconds / 60) * 10) / 10,
+                    uniqueCustomersCount: val.uniquePhones.size,
+                };
+            });
+        }
+
+        return {
+            dateKey: dayKey,
+            timestampMs,
+            dateLabel: formatJalaliMonthDay(timestampMs),
+            fullDateLabel: formatDateFaShort(timestampMs),
+            weekdayLabel: formatWeekdayFaShort(timestampMs),
+            totalCalls,
+            totalTalkSeconds,
+            totalTalkMinutes: Math.round((totalTalkSeconds / 60) * 10) / 10,
+            byResponder,
+        };
+    });
+
+    // Build flat chartData rows with safe keys (`talk_r_0`, `calls_r_0`, `cust_r_0`)
+    const chartData: Array<Record<string, string | number>> = days.map((day) => {
+        const row: Record<string, string | number> = {
+            dateKey: day.dateKey,
+            dateLabel: day.dateLabel,
+            fullDateLabel: day.fullDateLabel,
+            weekdayLabel: day.weekdayLabel,
+            totalCalls: day.totalCalls,
+            totalTalkMinutes: day.totalTalkMinutes,
+        };
+        sortedMeta.forEach((m) => {
+            const sid = seriesIdByMergeKey.get(m.mergeKey)!;
+            const metric = day.byResponder[m.mergeKey];
+            row[`talk_${sid}`] = metric ? metric.talkMinutes : 0;
+            row[`calls_${sid}`] = metric ? metric.calls : 0;
+            row[`cust_${sid}`] = metric ? metric.uniqueCustomersCount : 0;
+        });
+        return row;
+    });
+
+    // Compute per-responder growth/decline (second half daily avg vs first half daily avg)
+    const nDays = days.length;
+    const mid = Math.floor(nDays / 2);
+    const firstHalfDays = nDays >= 2 ? days.slice(0, mid) : days;
+    const secondHalfDays = nDays >= 2 ? days.slice(mid) : [];
+
+    const responders: ResponderTrendSeriesItem[] = sortedMeta.map((m, idx) => {
+        const sid = seriesIdByMergeKey.get(m.mergeKey)!;
+        const color = TREND_SERIES_COLORS[idx % TREND_SERIES_COLORS.length];
+
+        let activeDaysCount = 0;
+        let peakDay: ResponderTrendSeriesItem['peakDay'] = null;
+
+        days.forEach((d) => {
+            const metric = d.byResponder[m.mergeKey];
+            if (metric && (metric.calls > 0 || metric.talkSeconds > 0)) {
+                activeDaysCount += 1;
+                if (
+                    !peakDay ||
+                    metric.talkSeconds > peakDay.talkSeconds ||
+                    (metric.talkSeconds === peakDay.talkSeconds && metric.calls > peakDay.calls)
+                ) {
+                    peakDay = {
+                        dateKey: d.dateKey,
+                        fullDateLabel: d.fullDateLabel,
+                        calls: metric.calls,
+                        talkSeconds: metric.talkSeconds,
+                        talkFormatted: formatMinutesSeconds(metric.talkSeconds),
+                    };
+                }
+            }
+        });
+
+        let firstHalfTalkSec = 0;
+        let firstHalfCalls = 0;
+        firstHalfDays.forEach((d) => {
+            const metric = d.byResponder[m.mergeKey];
+            if (metric) {
+                firstHalfTalkSec += metric.talkSeconds;
+                firstHalfCalls += metric.calls;
+            }
+        });
+
+        let secondHalfTalkSec = 0;
+        let secondHalfCalls = 0;
+        secondHalfDays.forEach((d) => {
+            const metric = d.byResponder[m.mergeKey];
+            if (metric) {
+                secondHalfTalkSec += metric.talkSeconds;
+                secondHalfCalls += metric.calls;
+            }
+        });
+
+        const fCount = Math.max(1, firstHalfDays.length);
+        const sCount = Math.max(1, secondHalfDays.length);
+
+        const firstHalfAvgTalkMinutes =
+            nDays >= 2 ? Math.round(((firstHalfTalkSec / 60) / fCount) * 10) / 10 : 0;
+        const secondHalfAvgTalkMinutes =
+            nDays >= 2 ? Math.round(((secondHalfTalkSec / 60) / sCount) * 10) / 10 : 0;
+        const talkChangePercent =
+            nDays >= 2
+                ? calcTrendChangePercent(firstHalfAvgTalkMinutes, secondHalfAvgTalkMinutes)
+                : 0;
+
+        const firstHalfAvgCalls = nDays >= 2 ? Math.round((firstHalfCalls / fCount) * 10) / 10 : 0;
+        const secondHalfAvgCalls = nDays >= 2 ? Math.round((secondHalfCalls / sCount) * 10) / 10 : 0;
+        const callsChangePercent =
+            nDays >= 2 ? calcTrendChangePercent(firstHalfAvgCalls, secondHalfAvgCalls) : 0;
+
+        return {
+            key: m.key,
+            mergeKey: m.mergeKey,
+            seriesId: sid,
+            name: m.name,
+            rawIdentifier: m.rawIdentifier,
+            rawFormatted: m.rawFormatted,
+            isNameResolved: m.isNameResolved,
+            color,
+            totalCalls: m.totalCalls,
+            totalTalkSeconds: m.totalTalkSeconds,
+            totalTalkMinutes: Math.round((m.totalTalkSeconds / 60) * 10) / 10,
+            totalTalkFormatted: formatMinutesSeconds(m.totalTalkSeconds),
+            uniqueCustomersCount: m.uniquePhones.size,
+            activeDaysCount,
+            firstHalfAvgTalkMinutes,
+            secondHalfAvgTalkMinutes,
+            talkChangePercent,
+            firstHalfAvgCalls,
+            secondHalfAvgCalls,
+            callsChangePercent,
+            trendDirection: resolveTrendDirection(talkChangePercent),
+            callsTrendDirection: resolveTrendDirection(callsChangePercent),
+            peakDay,
+        };
+    });
+
+    // Identify highest growth & steepest decline responders
+    const growthCandidates = responders
+        .filter((r) => r.talkChangePercent >= 5)
+        .sort((a, b) => {
+            // Prioritize responders who had baseline in first half over pure 0->100% newcomers when comparing big jumps,
+            // unless all are newcomers
+            const aHasBase = a.firstHalfAvgTalkMinutes > 0 ? 1 : 0;
+            const bHasBase = b.firstHalfAvgTalkMinutes > 0 ? 1 : 0;
+            if (aHasBase !== bHasBase) return bHasBase - aHasBase;
+            if (b.talkChangePercent !== a.talkChangePercent) return b.talkChangePercent - a.talkChangePercent;
+            return b.totalTalkSeconds - a.totalTalkSeconds;
+        });
+
+    const declineCandidates = responders
+        .filter((r) => r.talkChangePercent <= -5)
+        .sort((a, b) => {
+            if (a.talkChangePercent !== b.talkChangePercent) return a.talkChangePercent - b.talkChangePercent;
+            return b.totalTalkSeconds - a.totalTalkSeconds;
+        });
+
+    const isMultiDayRange =
+        !isSingleCalendarDaySelection &&
+        (datePreset === 'last_7_days' ||
+            datePreset === 'last_30_days' ||
+            days.length > 1 ||
+            Boolean(
+                datePreset === 'custom' &&
+                    dateRange &&
+                    (dateRange.startMs === null ||
+                        dateRange.endMs === null ||
+                        toLocalDayKey(dateRange.startMs) !== toLocalDayKey(dateRange.endMs))
+            ));
+
+    return {
+        isMultiDayRange,
+        isSingleCalendarDaySelection,
+        dayCount: days.length,
+        periodLabel,
+        days,
+        responders,
+        topGrowthResponder: growthCandidates[0] || null,
+        topDeclineResponder: declineCandidates[0] || null,
+        chartData,
+    };
+};
+
+
 

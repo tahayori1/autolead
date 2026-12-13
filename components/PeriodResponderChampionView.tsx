@@ -13,13 +13,18 @@ import {
     Check,
     X,
     Award,
+    TrendingUp,
+    TrendingDown,
 } from 'lucide-react';
 import {
+    CrmDatePreset,
     PeriodResponderRankingItem,
     PeriodRespondersAnalyticsSummary,
+    PeriodRespondersTrendSummary,
     formatPercentFa,
     saveResponderAlias,
 } from '../utils/customerCallAnalytics';
+import ResponderPerformanceTrendChart from './ResponderPerformanceTrendChart';
 
 export type PeriodResponderSortBy =
     | 'champion'
@@ -30,11 +35,13 @@ export type PeriodResponderSortBy =
 
 interface PeriodResponderChampionViewProps {
     summary: PeriodRespondersAnalyticsSummary;
+    trendSummary?: PeriodRespondersTrendSummary;
     isBatchLoading: boolean;
     batchProgress: { done: number; total: number };
     onLoadAllFilteredAnalytics?: () => void;
     onLoadPageAnalytics: () => void;
     onAliasesChanged?: () => void;
+    onSelectMultiDayPreset?: (preset: CrmDatePreset) => void;
 }
 
 const SORT_OPTIONS: { value: PeriodResponderSortBy; label: string }[] = [
@@ -47,15 +54,28 @@ const SORT_OPTIONS: { value: PeriodResponderSortBy; label: string }[] = [
 
 export const PeriodResponderChampionView: React.FC<PeriodResponderChampionViewProps> = ({
     summary,
+    trendSummary,
     isBatchLoading,
     batchProgress,
     onLoadAllFilteredAnalytics,
     onLoadPageAnalytics,
     onAliasesChanged,
+    onSelectMultiDayPreset,
 }) => {
     const [sortBy, setSortBy] = useState<PeriodResponderSortBy>('champion');
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [editingName, setEditingName] = useState<string>('');
+
+    const trendByKey = useMemo(() => {
+        const map = new Map<string, NonNullable<PeriodRespondersTrendSummary['responders']>[number]>();
+        trendSummary?.responders.forEach((r) => {
+            map.set(r.key, r);
+            if (r.isNameResolved && r.name) {
+                map.set(`name:${r.name}`, r);
+            }
+        });
+        return map;
+    }, [trendSummary]);
 
     const sortedResponders = useMemo<PeriodResponderRankingItem[]>(() => {
         const list = [...summary.responders];
@@ -250,18 +270,26 @@ export const PeriodResponderChampionView: React.FC<PeriodResponderChampionViewPr
 
             {/* Empty / No Data State */}
             {sortedResponders.length === 0 ? (
-                <div className="p-8 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2.5 bg-slate-50/60 dark:bg-slate-900/40">
-                    <Trophy className="w-9 h-9 text-amber-400 mx-auto" />
-                    <p className="text-sm font-black text-slate-700 dark:text-slate-200">
-                        {summary.loadedDistinctPhonesCount === 0
-                            ? 'هنوز آمار مکالمات VoIP برای مشتریان این بازه بارگذاری نشده است.'
-                            : `در بازه «${summary.periodLabel}» مکالمه پاسخ‌داده‌شده‌ای ثبت نشده است.`}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
-                        {summary.loadedDistinctPhonesCount === 0
-                            ? 'برای مشاهده قهرمان بازه زمانی، سهم پاسخ‌دهندگان و بیشترین زمان مکالمه، دکمه دریافت آمار را بزنید.'
-                            : 'می‌توانید بازه زمانی را تغییر دهید یا آمار باقی مشتریان را از سرور دریافت کنید.'}
-                    </p>
+                <div className="space-y-4">
+                    <div className="p-8 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2.5 bg-slate-50/60 dark:bg-slate-900/40">
+                        <Trophy className="w-9 h-9 text-amber-400 mx-auto" />
+                        <p className="text-sm font-black text-slate-700 dark:text-slate-200">
+                            {summary.loadedDistinctPhonesCount === 0
+                                ? 'هنوز آمار مکالمات VoIP برای مشتریان این بازه بارگذاری نشده است.'
+                                : `در بازه «${summary.periodLabel}» مکالمه پاسخ‌داده‌شده‌ای ثبت نشده است.`}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+                            {summary.loadedDistinctPhonesCount === 0
+                                ? 'برای مشاهده قهرمان بازه زمانی، سهم پاسخ‌دهندگان و نمودار روند، دکمه دریافت آمار را بزنید.'
+                                : 'می‌توانید بازه زمانی را تغییر دهید یا آمار باقی مشتریان را از سرور دریافت کنید.'}
+                        </p>
+                    </div>
+                    {trendSummary && trendSummary.isSingleCalendarDaySelection && (
+                        <ResponderPerformanceTrendChart
+                            trendSummary={trendSummary}
+                            onSelectMultiDayPreset={onSelectMultiDayPreset}
+                        />
+                    )}
                 </div>
             ) : (
                 <>
@@ -385,6 +413,14 @@ export const PeriodResponderChampionView: React.FC<PeriodResponderChampionViewPr
                             </div>
                         )}
                     </div>
+
+                    {/* Multi-Day Growth/Decline Trend Chart (Combined & Individual) */}
+                    {trendSummary && (
+                        <ResponderPerformanceTrendChart
+                            trendSummary={trendSummary}
+                            onSelectMultiDayPreset={onSelectMultiDayPreset}
+                        />
+                    )}
 
                     {/* Sort Bar for Responder Leaderboard */}
                     <div className="flex flex-wrap items-center justify-between gap-2 px-1">
@@ -535,6 +571,22 @@ export const PeriodResponderChampionView: React.FC<PeriodResponderChampionViewPr
                                                                     📞 رکورددار تعداد تماس
                                                                 </span>
                                                             )}
+                                                            {(() => {
+                                                                if (!trendSummary?.isMultiDayRange) return null;
+                                                                const tItem = trendByKey.get(r.key) || trendByKey.get(`name:${r.name}`);
+                                                                if (!tItem || tItem.trendDirection === 'stable') return null;
+                                                                return tItem.trendDirection === 'up' ? (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold font-mono">
+                                                                        <TrendingUp className="w-3 h-3" />
+                                                                        +{formatPercentFa(tItem.talkChangePercent)}
+                                                                    </span>
+                                                                ) : (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/50 text-rose-800 dark:text-rose-300 text-[10px] font-bold font-mono">
+                                                                        <TrendingDown className="w-3 h-3" />
+                                                                        {formatPercentFa(tItem.talkChangePercent)}
+                                                                    </span>
+                                                                );
+                                                            })()}
                                                         </div>
                                                     </div>
                                                 )}

@@ -25,6 +25,7 @@ import {
     CustomerCallAnalyticsSummary,
     analyzeHotCustomerNumbers,
     analyzePeriodResponders,
+    analyzePeriodRespondersTrend,
     formatPercentFa,
     getResponderAliases,
     normalizePhone10,
@@ -121,6 +122,19 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
     const periodRespondersSummary = useMemo(() => {
         const scopeUsers = allFilteredUsers && allFilteredUsers.length > 0 ? allFilteredUsers : users;
         return analyzePeriodResponders(
+            scopeUsers,
+            telephonyLogsByPhone10,
+            staffUsers,
+            getResponderAliases(),
+            crmCallLogs,
+            resolvedDateRange,
+            datePreset
+        );
+    }, [allFilteredUsers, users, telephonyLogsByPhone10, staffUsers, crmCallLogs, resolvedDateRange, datePreset, aliasTick]);
+
+    const periodTrendSummary = useMemo(() => {
+        const scopeUsers = allFilteredUsers && allFilteredUsers.length > 0 ? allFilteredUsers : users;
+        return analyzePeriodRespondersTrend(
             scopeUsers,
             telephonyLogsByPhone10,
             staffUsers,
@@ -543,11 +557,22 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
             {viewMode === 'responders' ? (
                 <PeriodResponderChampionView
                     summary={periodRespondersSummary}
+                    trendSummary={periodTrendSummary}
                     isBatchLoading={isBatchLoading}
                     batchProgress={batchProgress}
                     onLoadAllFilteredAnalytics={onLoadAllFilteredAnalytics}
                     onLoadPageAnalytics={onLoadPageAnalytics}
                     onAliasesChanged={onAliasesChanged}
+                    onSelectMultiDayPreset={
+                        onDateFilterChange
+                            ? (preset) =>
+                                  onDateFilterChange({
+                                      datePreset: preset,
+                                      dateFrom: '',
+                                      dateTo: '',
+                                  })
+                            : undefined
+                    }
                 />
             ) : viewMode === 'hot_numbers' ? (
                 <HotNumbersPanelView
