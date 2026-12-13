@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import type { Reference } from '../services/api';
 import { LeadStatus, StaffUser } from '../types';
+import PersianDatePicker from './PersianDatePicker';
+import { CrmDatePreset, resolveCrmDateRange } from '../utils/customerCallAnalytics';
 import { 
     Search, 
     RotateCcw, 
@@ -15,6 +17,7 @@ import {
     Sparkles, 
     AlertTriangle, 
     CalendarCheck, 
+    Calendar,
     Building2,
     Loader2,
     Check,
@@ -37,6 +40,9 @@ export interface UserFilters {
     city?: string;
     crmPerson?: string;
     lastEditedBy?: string;
+    datePreset?: CrmDatePreset;
+    dateFrom?: string;
+    dateTo?: string;
     itemsLimit: ItemsLimitType;
 }
 
@@ -190,9 +196,17 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             draftFilters.staffUserId !== filters.staffUserId ||
             draftFilters.activityFilter !== filters.activityFilter ||
             draftFilters.meetingFilter !== filters.meetingFilter ||
+            (draftFilters.datePreset || 'all') !== (filters.datePreset || 'all') ||
+            (draftFilters.dateFrom || '') !== (filters.dateFrom || '') ||
+            (draftFilters.dateTo || '') !== (filters.dateTo || '') ||
             draftFilters.itemsLimit !== filters.itemsLimit
         );
     }, [draftFilters, filters]);
+
+    const activeDateRange = useMemo(
+        () => resolveCrmDateRange(filters.datePreset || 'all', filters.dateFrom, filters.dateTo),
+        [filters.datePreset, filters.dateFrom, filters.dateTo]
+    );
 
     // Count currently applied filters
     const activeFilterCount = useMemo(() => {
@@ -208,6 +222,7 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
         if (filters.staffUserId && filters.staffUserId !== 'all') count++;
         if (filters.activityFilter && filters.activityFilter !== 'all') count++;
         if (filters.meetingFilter && filters.meetingFilter !== 'all') count++;
+        if (filters.datePreset && filters.datePreset !== 'all') count++;
         return count;
     }, [filters]);
 
@@ -242,6 +257,9 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             city: '',
             crmPerson: 'all',
             lastEditedBy: 'all',
+            datePreset: 'all',
+            dateFrom: '',
+            dateTo: '',
             itemsLimit: filters.itemsLimit || 200
         };
         setDraftFilters(defaultState);
@@ -251,6 +269,27 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
     // Remove single filter tag
     const handleRemoveSingleFilter = (key: keyof UserFilters, defaultValue: any) => {
         const updated = { ...filters, [key]: defaultValue };
+        setDraftFilters(updated);
+        onFilterChange(updated);
+    };
+
+    const handleDatePresetSelect = (preset: CrmDatePreset) => {
+        const updated: UserFilters = {
+            ...draftFilters,
+            datePreset: preset,
+            dateFrom: preset === 'custom' ? (draftFilters.dateFrom || '') : '',
+            dateTo: preset === 'custom' ? (draftFilters.dateTo || '') : '',
+        };
+        setDraftFilters(updated);
+        onFilterChange(updated);
+    };
+
+    const handleCustomDateChange = (field: 'dateFrom' | 'dateTo', val: string) => {
+        const updated: UserFilters = {
+            ...draftFilters,
+            datePreset: 'custom',
+            [field]: val,
+        };
         setDraftFilters(updated);
         onFilterChange(updated);
     };
@@ -585,6 +624,83 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                     )}
                     {isAdvancedOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
+            </div>
+
+            {/* Date & Call Time Range Filter Bar (فیلتر تاریخ و مکالمات) */}
+            <div className="bg-sky-50/50 dark:bg-sky-950/20 p-2.5 rounded-2xl border border-sky-200/70 dark:border-sky-800/40 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5 ml-1 shrink-0">
+                            <Calendar className="w-4 h-4 text-sky-500 shrink-0" />
+                            <span>فیلتر تاریخ (سرنخ‌ها و مکالمات VoIP):</span>
+                        </span>
+
+                        {([
+                            { id: 'all', label: 'همه زمان‌ها' },
+                            { id: 'today', label: 'امروز' },
+                            { id: 'yesterday', label: 'دیروز' },
+                            { id: 'last_7_days', label: 'هفته اخیر' },
+                            { id: 'last_30_days', label: 'ماه اخیر' },
+                            { id: 'custom', label: 'بازه دلخواه' },
+                        ] as { id: CrmDatePreset; label: string }[]).map((preset) => {
+                            const isActive = (draftFilters.datePreset || 'all') === preset.id;
+                            return (
+                                <button
+                                    key={preset.id}
+                                    type="button"
+                                    onClick={() => handleDatePresetSelect(preset.id)}
+                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+                                        isActive
+                                            ? 'bg-sky-600 text-white border-sky-600 shadow-xs ring-2 ring-sky-300 dark:ring-sky-700'
+                                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                                    }`}
+                                >
+                                    {preset.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    {activeDateRange?.label && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold">
+                            بازه فعال: {activeDateRange.label}
+                        </span>
+                    )}
+                </div>
+
+                {draftFilters.datePreset === 'custom' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 pt-1 items-end">
+                        <div>
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                از تاریخ:
+                            </label>
+                            <PersianDatePicker
+                                value={draftFilters.dateFrom || ''}
+                                onChange={(val) => handleCustomDateChange('dateFrom', val)}
+                                placeholder="انتخاب تاریخ شروع"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                تا تاریخ:
+                            </label>
+                            <PersianDatePicker
+                                value={draftFilters.dateTo || ''}
+                                onChange={(val) => handleCustomDateChange('dateTo', val)}
+                                placeholder="انتخاب تاریخ پایان"
+                            />
+                        </div>
+                        {(draftFilters.dateFrom || draftFilters.dateTo) && (
+                            <button
+                                type="button"
+                                onClick={() => handleDatePresetSelect('all')}
+                                className="px-3 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition w-fit cursor-pointer"
+                            >
+                                پاک کردن بازه تاریخ
+                            </button>
+                        )}
+                    </div>
+                )}
             </div>
 
             {/* Advanced Filters Row: All styled identically to Quick Filter Pills! (Closed by default) */}
@@ -1000,6 +1116,19 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                             <button
                                 type="button"
                                 onClick={() => handleRemoveSingleFilter('meetingFilter', 'all')}
+                                className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
+                            >
+                                <X className="w-3 h-3" />
+                            </button>
+                        </span>
+                    )}
+
+                    {filters.datePreset && filters.datePreset !== 'all' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[11px] font-bold">
+                            <span>تاریخ: {activeDateRange?.label || 'بازه دلخواه'}</span>
+                            <button
+                                type="button"
+                                onClick={() => handleDatePresetSelect('all')}
                                 className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
                             >
                                 <X className="w-3 h-3" />

@@ -13,6 +13,7 @@ import {
 import SendMessageModal from './SendMessageModal';
 import CustomerCallAnalyticsCard from './CustomerCallAnalyticsCard';
 import {
+    DateRangeMs,
     analyzeCustomerCalls,
     extractResponderIdentifier,
     getResponderAliases,
@@ -80,6 +81,7 @@ interface LeadDetailHistoryModalProps {
     initialTab?: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'DOCUMENTS';
     staffUsers?: StaffUser[];
     onTelephonyLogsLoaded?: (phoneNumber: string, logs: TelephonyCallLog[]) => void;
+    dateRange?: DateRangeMs | null;
 }
 
 const DetailItem: React.FC<{ label: string; value: React.ReactNode; }> = ({ label, value }) => (
@@ -93,7 +95,7 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
     isOpen, onClose, lead, fullUserDetails, messages, isLoading, error, 
     onSendMessage, onRegisterOrder, onEdit, cars, conditions, loggedInUser,
     onStatusChange, onUserUpdate, hasPrevious = false, hasNext = false, onNavigate,
-    initialTab, staffUsers: propStaffUsers, onTelephonyLogsLoaded
+    initialTab, staffUsers: propStaffUsers, onTelephonyLogsLoaded, dateRange = null
 }) => {
     const [activeTab, setActiveTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'DOCUMENTS'>('COMBINED_HISTORY');
     const [surveySubTab, setSurveySubTab] = useState<'REGISTRATION' | 'DELIVERY' | 'DELIVERY_STATS'>('REGISTRATION');
@@ -121,6 +123,13 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
     const [operatorFilter, setOperatorFilter] = useState<string>('ALL');
     const [fetchedStaffUsers, setFetchedStaffUsers] = useState<StaffUser[]>(() => getCachedStaffUsers());
     const [aliasRevision, setAliasRevision] = useState(0);
+    const [applyParentDateRange, setApplyParentDateRange] = useState<boolean>(true);
+
+    useEffect(() => {
+        if (isOpen) {
+            setApplyParentDateRange(true);
+        }
+    }, [isOpen, lead?.id]);
 
     useEffect(() => {
         const handleAliasUpdate = () => setAliasRevision((v) => v + 1);
@@ -1483,15 +1492,20 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
         return groups;
     };
 
+    const effectiveDateRange = useMemo<DateRangeMs | null>(() => {
+        return applyParentDateRange && dateRange ? dateRange : null;
+    }, [applyParentDateRange, dateRange]);
+
     const telephonyAnalyticsSummary = useMemo(() => {
         return analyzeCustomerCalls(
             targetUser?.Number || lead?.Number || '',
             telephonyLogs,
             effectiveStaffUsers,
             getResponderAliases(),
-            callLogs
+            callLogs,
+            effectiveDateRange
         );
-    }, [targetUser?.Number, lead?.Number, telephonyLogs, effectiveStaffUsers, aliasRevision, callLogs]);
+    }, [targetUser?.Number, lead?.Number, telephonyLogs, effectiveStaffUsers, aliasRevision, callLogs, effectiveDateRange]);
 
     if (!isOpen || !lead) return null;
 
@@ -2063,6 +2077,31 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                         <p className="text-slate-500 text-xs">جزئیات کامل کاربر یافت نشد.</p>
                                     )}
                                 </div>
+
+                                {/* CRM Active Date Range Sync Banner for VoIP Analytics */}
+                                {dateRange && (
+                                    <div className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                                        applyParentDateRange
+                                            ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
+                                            : 'bg-slate-100 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                    }`}>
+                                        <div className="flex items-center gap-2 font-bold">
+                                            <Calendar className="w-4 h-4 text-sky-500 shrink-0" />
+                                            <span>
+                                                {applyParentDateRange
+                                                    ? `تحلیل مکالمات VoIP بر اساس فیلتر تاریخ فعال: ${dateRange.label}`
+                                                    : `در حال نمایش تحلیل کل سوابق تماس (بازه «${dateRange.label}» لغو شد)`}
+                                            </span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => setApplyParentDateRange((prev) => !prev)}
+                                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
+                                        >
+                                            {applyParentDateRange ? 'نمایش کل زمان‌ها' : `بازگشت به بازه «${dateRange.label}»`}
+                                        </button>
+                                    </div>
+                                )}
 
                                 {/* VoIP Customer Call Analytics Card */}
                                 <CustomerCallAnalyticsCard

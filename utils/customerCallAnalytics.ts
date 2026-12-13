@@ -1,4 +1,4 @@
-import type { CrmCallLog, StaffUser, TelephonyCallLog } from '../types';
+import type { CrmCallLog, StaffUser, TelephonyCallLog, User } from '../types';
 
 export const RESPONDER_ALIASES_STORAGE_KEY = 'voip_responder_aliases_v1';
 export const ANSWERED_CALL_MIN_SECONDS = 5;
@@ -35,6 +35,14 @@ export interface LongestCallInfo {
     direction: 'INBOUND' | 'OUTBOUND' | 'UNKNOWN';
 }
 
+export type CrmDatePreset = 'all' | 'today' | 'yesterday' | 'last_7_days' | 'last_30_days' | 'custom';
+
+export interface DateRangeMs {
+    startMs: number | null;
+    endMs: number | null;
+    label?: string;
+}
+
 export interface CustomerCallAnalyticsSummary {
     phoneNumber: string;
     normalizedPhone: string;
@@ -49,6 +57,8 @@ export interface CustomerCallAnalyticsSummary {
     responders: ResponderCallBreakdown[];
     longestCall: LongestCallInfo | null;
     rawRecordsCount: number;
+    totalRecordsBeforeDateFilter?: number;
+    activeDateRangeLabel?: string;
 }
 
 export interface TelephonyCallGroup {
@@ -81,6 +91,208 @@ export const toEnglishDigits = (input?: string | number | null): string => {
     return String(input)
         .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
         .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+};
+
+export const jalaliToGregorianDate = (jy: number, jm: number, jd: number): [number, number, number] => {
+    let jy2 = jy <= 979 ? jy + 621 : jy - 979;
+    let days =
+        365 * jy2 +
+        Math.floor(jy2 / 33) * 8 +
+        Math.floor(((jy2 % 33) + 3) / 4) +
+        78 +
+        jd +
+        (jm < 7 ? (jm - 1) * 31 : (jm - 7) * 30 + 186);
+    let gy = 1600 + 400 * Math.floor(days / 146097);
+    days %= 146097;
+    if (days >= 36525) {
+        days--;
+        gy += 100 * Math.floor(days / 36524);
+        days %= 36524;
+        if (days >= 365) {
+            days++;
+        }
+    }
+    gy += 4 * Math.floor(days / 1461);
+    days %= 1461;
+    if (days >= 366) {
+        days--;
+        gy += Math.floor(days / 365);
+        days %= 365;
+    }
+    let gd = days + 1;
+    const isLeap = (gy % 4 === 0 && gy % 100 !== 0) || gy % 400 === 0;
+    const salA = [0, 31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let gm = 1;
+    for (gm = 1; gm < 13; gm++) {
+        const v = salA[gm];
+        if (gd <= v) break;
+        gd -= v;
+    }
+    return [gy, gm, gd];
+};
+
+export const parseFlexibleDateMs = (input?: string | Date | number | null): number | null => {
+    if (input === null || input === undefined || input === '') return null;
+    if (input instanceof Date) {
+        const t = input.getTime();
+        return Number.isFinite(t) ? t : null;
+    }
+    if (typeof input === 'number') {
+        if (!Number.isFinite(input) || input <= 0) return null;
+        return input < 1e12 ? input * 1000 : input;
+    }
+
+    const raw = toEnglishDigits(String(input)).trim();
+    if (!raw) return null;
+
+    // Pure numeric epoch string
+    if (/^\d{10,13}$/.test(raw)) {
+        const num = Number(raw);
+        return raw.length === 10 ? num * 1000 : num;
+    }
+
+    // Match YYYY/MM/DD or YYYY-MM-DD with optional HH:mm(:ss)
+    const ymdMatch = raw.match(
+        /^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:[\sT]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/
+    );
+    if (ymdMatch) {
+        const year = parseInt(ymdMatch[1], 10);
+        const month = parseInt(ymdMatch[2], 10);
+        const day = parseInt(ymdMatch[3], 10);
+        const hour = ymdMatch[4] ? parseInt(ymdMatch[4], 10) : 0;
+        const minute = ymdMatch[5] ? parseInt(ymdMatch[5], 10) : 0;
+        const second = ymdMatch[6] ? parseInt(ymdMatch[6], 10) : 0;
+
+        if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+        // Jalali range (1300-1599)
+        if (year >= 1300 && year <= 1599) {
+            const [gy, gm, gd] = jalaliToGregorianDate(year, month, day);
+            const dt = new Date(gy, gm - 1, gd, hour, minute, second, 0);
+            const t = dt.getTime();
+            return Number.isFinite(t) ? t : null;
+        }
+
+        // Gregorian local YYYY-MM-DD (no timezone suffix)
+        if (year >= 1900 && year <= 2200) {
+            const dt = new Date(year, month - 1, day, hour, minute, second, 0);
+            const t = dt.getTime();
+            return Number.isFinite(t) ? t : null;
+        }
+    }
+
+    // Fallback to native Date parsing (handles ISO timestamps with Z / timezone offsets)
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+
+    const spaceReplaced = Date.parse(raw.replace(' ', 'T'));
+    return Number.isFinite(spaceReplaced) ? spaceReplaced : null;
+};
+
+const startOfLocalDayMs = (date: Date): number => {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0).getTime();
+};
+
+const endOfLocalDayMs = (date: Date): number => {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999).getTime();
+};
+
+export const formatDateFaShort = (ms: number): string => {
+    try {
+        return new Intl.DateTimeFormat('fa-IR', {
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).format(new Date(ms));
+    } catch {
+        return new Date(ms).toISOString().slice(0, 10);
+    }
+};
+
+export const resolveCrmDateRange = (
+    preset: CrmDatePreset = 'all',
+    dateFrom?: string,
+    dateTo?: string,
+    nowInput: Date = new Date()
+): DateRangeMs | null => {
+    if (!preset || preset === 'all') return null;
+
+    const now = new Date(nowInput.getTime());
+
+    if (preset === 'today') {
+        return {
+            startMs: startOfLocalDayMs(now),
+            endMs: endOfLocalDayMs(now),
+            label: 'امروز',
+        };
+    }
+
+    if (preset === 'yesterday') {
+        const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        return {
+            startMs: startOfLocalDayMs(y),
+            endMs: endOfLocalDayMs(y),
+            label: 'دیروز',
+        };
+    }
+
+    if (preset === 'last_7_days') {
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+        return {
+            startMs: startOfLocalDayMs(start),
+            endMs: endOfLocalDayMs(now),
+            label: 'هفته اخیر (۷ روز)',
+        };
+    }
+
+    if (preset === 'last_30_days') {
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+        return {
+            startMs: startOfLocalDayMs(start),
+            endMs: endOfLocalDayMs(now),
+            label: 'ماه اخیر (۳۰ روز)',
+        };
+    }
+
+    if (preset === 'custom') {
+        const fromMsRaw = parseFlexibleDateMs(dateFrom);
+        const toMsRaw = parseFlexibleDateMs(dateTo);
+        if (fromMsRaw === null && toMsRaw === null) return null;
+
+        let startMs = fromMsRaw !== null ? startOfLocalDayMs(new Date(fromMsRaw)) : null;
+        let endMs = toMsRaw !== null ? endOfLocalDayMs(new Date(toMsRaw)) : null;
+
+        if (startMs !== null && endMs !== null && startMs > endMs) {
+            const origStart = startMs;
+            startMs = startOfLocalDayMs(new Date(endMs));
+            endMs = endOfLocalDayMs(new Date(origStart));
+        }
+
+        const label =
+            startMs !== null && endMs !== null
+                ? `از ${formatDateFaShort(startMs)} تا ${formatDateFaShort(endMs)}`
+                : startMs !== null
+                ? `از ${formatDateFaShort(startMs)}`
+                : `تا ${formatDateFaShort(endMs!)}`;
+
+        return { startMs, endMs, label };
+    }
+
+    return null;
+};
+
+export const isTimestampInDateRange = (
+    timestamp?: string | Date | number | null,
+    dateRange?: DateRangeMs | null
+): boolean => {
+    if (!dateRange || (dateRange.startMs === null && dateRange.endMs === null)) {
+        return true;
+    }
+    const ms = parseFlexibleDateMs(timestamp);
+    if (ms === null) return false;
+    if (dateRange.startMs !== null && ms < dateRange.startMs) return false;
+    if (dateRange.endMs !== null && ms > dateRange.endMs) return false;
+    return true;
 };
 
 export const normalizePhoneDigits = (phone?: string | null): string => {
@@ -408,20 +620,29 @@ const roundPercent = (value: number): number => {
     return Math.round(value * 10) / 10;
 };
 
+const getResponderMergeKey = (resolved: ResolvedResponderInfo): string => {
+    if (resolved.isNameResolved && resolved.name && resolved.name !== 'نامشخص') {
+        return `person:${resolved.name.trim().toLowerCase()}`;
+    }
+    return resolved.normalizedKey;
+};
+
 export const analyzeCustomerCalls = (
     phoneNumber: string,
     telephonyLogs: TelephonyCallLog[] = [],
     staffUsers: StaffUser[] = [],
     customAliases?: Record<string, string>,
-    crmCallLogs: CrmCallLog[] = []
+    crmCallLogs: CrmCallLog[] = [],
+    dateRange?: DateRangeMs | null
 ): CustomerCallAnalyticsSummary => {
     const normalizedPhone = normalizeTo98Phone(phoneNumber);
     const formattedPhone = formatPhoneDisplay(phoneNumber || normalizedPhone);
     const cust10 = normalizePhone10(phoneNumber);
     const aliases = customAliases ?? getResponderAliases();
+    const hasActiveDateRange = Boolean(dateRange && (dateRange.startMs !== null || dateRange.endMs !== null));
 
     // Filter telephony logs to ones relevant to this phone number when mixed lists are passed
-    const relevantTelephonyLogs = (telephonyLogs || []).filter((log) => {
+    const phoneMatchedTelephonyLogs = (telephonyLogs || []).filter((log) => {
         if (!cust10) return true;
         const op10 = normalizePhone10(log.operator);
         const dest10 = normalizePhone10(log.destination);
@@ -433,6 +654,12 @@ export const analyzeCustomerCalls = (
         if (!hasAnyNumber) return true;
         return op10 === cust10 || dest10 === cust10 || caller10 === cust10 || callee10 === cust10 || custField10 === cust10;
     });
+
+    const relevantTelephonyLogs = hasActiveDateRange
+        ? phoneMatchedTelephonyLogs.filter((log) =>
+              isTimestampInDateRange(log.callTime || log.created_at, dateRange)
+          )
+        : phoneMatchedTelephonyLogs;
 
     const groups = groupTelephonyCallsByCid(relevantTelephonyLogs);
 
@@ -469,21 +696,22 @@ export const analyzeCustomerCalls = (
             const dur = getTelephonyDurationSeconds(leg);
             const rawResponder = extractResponderIdentifier(leg, phoneNumber);
             const resolved = resolveTelephonyResponderName(rawResponder, staffUsers, aliases);
+            const mergeKey = getResponderMergeKey(resolved);
             const callTime = leg.callTime || leg.created_at || '';
 
             // Deduplicate identical duplicate leg echoes inside same cid
-            const sig = `${group.cidKey}|${resolved.normalizedKey}|${dur}|${callTime}`;
+            const sig = `${group.cidKey}|${mergeKey}|${dur}|${callTime}`;
             if (seenAnsweredLegSignatures.has(sig)) return;
             seenAnsweredLegSignatures.add(sig);
 
             totalTalkSeconds += dur;
 
-            const existing = responderMap.get(resolved.normalizedKey);
+            const existing = responderMap.get(mergeKey);
             if (existing) {
                 existing.answeredCallsCount += 1;
                 existing.totalTalkSeconds += dur;
             } else {
-                responderMap.set(resolved.normalizedKey, {
+                responderMap.set(mergeKey, {
                     key: resolved.normalizedKey,
                     name: resolved.name,
                     rawIdentifier: resolved.rawIdentifier,
@@ -515,6 +743,7 @@ export const analyzeCustomerCalls = (
             if (!c) return false;
             const c10 = normalizePhone10(c.customerNumber || (c as any).callerNumber || (c as any).calleeNumber);
             if (cust10 && c10 && c10 !== cust10) return false;
+            if (hasActiveDateRange && !isTimestampInDateRange(c.timestamp, dateRange)) return false;
             const dur = Number(c.duration ?? (c as any).callDuration) || 0;
             const notes = String(c.notes || '');
             // Exclude CRM audit entries (lead creation / edits)
@@ -534,12 +763,13 @@ export const analyzeCustomerCalls = (
                 totalTalkSeconds += dur;
                 const rawAgent = c.agentName || (c as any).destination || c.followUpPhone || 'نامشخص';
                 const resolved = resolveTelephonyResponderName(rawAgent, staffUsers, aliases);
-                const existing = responderMap.get(resolved.normalizedKey);
+                const mergeKey = getResponderMergeKey(resolved);
+                const existing = responderMap.get(mergeKey);
                 if (existing) {
                     existing.answeredCallsCount += 1;
                     existing.totalTalkSeconds += dur;
                 } else {
-                    responderMap.set(resolved.normalizedKey, {
+                    responderMap.set(mergeKey, {
                         key: resolved.normalizedKey,
                         name: resolved.name,
                         rawIdentifier: resolved.rawIdentifier,
@@ -605,6 +835,8 @@ export const analyzeCustomerCalls = (
         responders,
         longestCall,
         rawRecordsCount: relevantTelephonyLogs.length,
+        totalRecordsBeforeDateFilter: phoneMatchedTelephonyLogs.length,
+        activeDateRangeLabel: hasActiveDateRange ? dateRange?.label : undefined,
     };
 };
 
@@ -612,3 +844,560 @@ export const formatPercentFa = (pct: number): string => {
     const rounded = Math.round((Number(pct) || 0) * 10) / 10;
     return `${rounded.toLocaleString('fa-IR')}٪`;
 };
+
+export interface PeriodResponderLongestCall {
+    durationSeconds: number;
+    durationFormatted: string;
+    customerName: string;
+    customerPhone: string;
+    callTime: string;
+}
+
+export interface PeriodResponderRankingItem {
+    key: string;
+    name: string;
+    rawIdentifier: string;
+    rawFormatted: string;
+    isNameResolved: boolean;
+    answeredCallsCount: number;
+    callSharePercent: number;
+    totalTalkSeconds: number;
+    totalTalkFormatted: string;
+    talkSharePercent: number;
+    uniqueCustomersCount: number;
+    avgTalkSeconds: number;
+    avgTalkFormatted: string;
+    longestCall: PeriodResponderLongestCall | null;
+    championScore: number;
+}
+
+export interface PeriodRespondersAnalyticsSummary {
+    championTitle: string;
+    periodLabel: string;
+    totalDistinctPhonesInScope: number;
+    loadedDistinctPhonesCount: number;
+    phonesWithCallsCount: number;
+    totalCallAttempts: number;
+    totalAnsweredCalls: number;
+    totalUnansweredCalls: number;
+    totalTalkSeconds: number;
+    totalTalkFormatted: string;
+    totalQueueWaitSeconds: number;
+    totalQueueWaitFormatted: string;
+    responders: PeriodResponderRankingItem[];
+    overallChampion: PeriodResponderRankingItem | null;
+    topTalkResponder: PeriodResponderRankingItem | null;
+    topCallsResponder: PeriodResponderRankingItem | null;
+}
+
+export const getPeriodChampionTitle = (
+    datePreset: CrmDatePreset = 'all',
+    activeDateRangeLabel?: string
+): string => {
+    switch (datePreset) {
+        case 'today':
+            return 'قهرمان امروز';
+        case 'yesterday':
+            return 'قهرمان دیروز';
+        case 'last_7_days':
+            return 'قهرمان هفته اخیر';
+        case 'last_30_days':
+            return 'قهرمان ماه اخیر';
+        case 'custom':
+            return activeDateRangeLabel ? `قهرمان بازه (${activeDateRangeLabel})` : 'قهرمان بازه انتخابی';
+        case 'all':
+        default:
+            return 'قهرمان کل دوره';
+    }
+};
+
+export const analyzePeriodResponders = (
+    users: Array<Pick<User, 'id' | 'FullName' | 'Number'>>,
+    telephonyLogsByPhone10: Record<string, TelephonyCallLog[]>,
+    staffUsers: StaffUser[] = [],
+    customAliases?: Record<string, string>,
+    crmCallLogs: CrmCallLog[] = [],
+    dateRange?: DateRangeMs | null,
+    datePreset: CrmDatePreset = 'all'
+): PeriodRespondersAnalyticsSummary => {
+    const aliases = customAliases ?? getResponderAliases();
+    const hasActiveDateRange = Boolean(dateRange && (dateRange.startMs !== null || dateRange.endMs !== null));
+    const periodLabel = (hasActiveDateRange && dateRange?.label) || 'همه زمان‌ها';
+    const championTitle = getPeriodChampionTitle(datePreset, dateRange?.label);
+
+    // Deduplicate customers by 10-digit normalized phone number
+    const distinctPhonesMap = new Map<string, { name: string; rawPhone: string }>();
+    users.forEach((u) => {
+        const p10 = normalizePhone10(u.Number);
+        if (!p10) return;
+        const existing = distinctPhonesMap.get(p10);
+        if (!existing) {
+            distinctPhonesMap.set(p10, {
+                name: (u.FullName || '').trim() || formatPhoneDisplay(u.Number),
+                rawPhone: u.Number,
+            });
+        } else if (
+            (!existing.name || existing.name.startsWith('0')) &&
+            u.FullName &&
+            u.FullName.trim()
+        ) {
+            existing.name = u.FullName.trim();
+        }
+    });
+
+    // If users list is empty or callers passed preloaded telephony map directly, include loaded keys
+    const targetPhones: Array<[string, { name: string; rawPhone: string }]> = Array.from(distinctPhonesMap.entries());
+
+    let loadedDistinctPhonesCount = 0;
+    let phonesWithCallsCount = 0;
+    let totalAnsweredCalls = 0;
+    let totalUnansweredCalls = 0;
+    let totalTalkSeconds = 0;
+    let totalQueueWaitSeconds = 0;
+
+    const responderMap = new Map<
+        string,
+        {
+            key: string;
+            name: string;
+            rawIdentifier: string;
+            rawFormatted: string;
+            isNameResolved: boolean;
+            answeredCallsCount: number;
+            totalTalkSeconds: number;
+            uniquePhones: Set<string>;
+            longestCall: PeriodResponderLongestCall | null;
+        }
+    >();
+
+    const seenLegSignatures = new Set<string>();
+
+    // Index CRM fallback logs by phone10 once for fast lookup
+    const crmCallsByPhone10 = new Map<string, CrmCallLog[]>();
+    if (Array.isArray(crmCallLogs) && crmCallLogs.length > 0) {
+        crmCallLogs.forEach((c) => {
+            if (!c) return;
+            const c10 = normalizePhone10(
+                c.customerNumber || (c as any).callerNumber || (c as any).calleeNumber
+            );
+            if (!c10) return;
+            if (hasActiveDateRange && !isTimestampInDateRange(c.timestamp, dateRange)) return;
+            const dur = Number(c.duration ?? (c as any).callDuration) || 0;
+            const notes = String(c.notes || '');
+            if (
+                dur <= 0 &&
+                (notes.includes('تغییر اطلاعات') ||
+                    notes.includes('به‌روزرسانی مشخصات') ||
+                    notes.includes('ایجاد سرنخ'))
+            ) {
+                return;
+            }
+            const arr = crmCallsByPhone10.get(c10);
+            if (arr) arr.push(c);
+            else crmCallsByPhone10.set(c10, [c]);
+        });
+    }
+
+    targetPhones.forEach(([phone10, customerInfo]) => {
+        const rawLogs = telephonyLogsByPhone10[phone10];
+        const isLoaded = Array.isArray(rawLogs);
+        if (isLoaded) {
+            loadedDistinctPhonesCount += 1;
+        }
+
+        const phoneMatchedVoip = isLoaded
+            ? rawLogs.filter((log) => {
+                  const op10 = normalizePhone10(log.operator);
+                  const dest10 = normalizePhone10(log.destination);
+                  const caller10 = normalizePhone10((log as any).callerNumber);
+                  const callee10 = normalizePhone10((log as any).calleeNumber);
+                  const custField10 = normalizePhone10((log as any).customerNumber);
+                  const hasAny = Boolean(op10 || dest10 || caller10 || callee10 || custField10);
+                  if (!hasAny) return true;
+                  return (
+                      op10 === phone10 ||
+                      dest10 === phone10 ||
+                      caller10 === phone10 ||
+                      callee10 === phone10 ||
+                      custField10 === phone10
+                  );
+              })
+            : [];
+
+        const filteredVoip = hasActiveDateRange
+            ? phoneMatchedVoip.filter((log) =>
+                  isTimestampInDateRange(log.callTime || log.created_at, dateRange)
+              )
+            : phoneMatchedVoip;
+
+        const groups = groupTelephonyCallsByCid(filteredVoip);
+        let customerHasCallsInRange = false;
+
+        if (groups.length > 0) {
+            customerHasCallsInRange = true;
+            groups.forEach((group) => {
+                totalQueueWaitSeconds += group.waitSeconds;
+                if (group.isAnswered) {
+                    totalAnsweredCalls += 1;
+                } else {
+                    totalUnansweredCalls += 1;
+                }
+
+                group.answeredLegs.forEach((leg) => {
+                    const dur = getTelephonyDurationSeconds(leg);
+                    const rawResponder = extractResponderIdentifier(leg, customerInfo.rawPhone);
+                    const resolved = resolveTelephonyResponderName(rawResponder, staffUsers, aliases);
+                    const mergeKey = getResponderMergeKey(resolved);
+                    const callTime = leg.callTime || leg.created_at || '';
+
+                    const sig = `${phone10}|${group.cidKey}|${mergeKey}|${dur}|${callTime}`;
+                    if (seenLegSignatures.has(sig)) return;
+                    seenLegSignatures.add(sig);
+
+                    totalTalkSeconds += dur;
+
+                    let entry = responderMap.get(mergeKey);
+                    if (!entry) {
+                        entry = {
+                            key: resolved.normalizedKey,
+                            name: resolved.name,
+                            rawIdentifier: resolved.rawIdentifier,
+                            rawFormatted: resolved.rawFormatted,
+                            isNameResolved: resolved.isNameResolved,
+                            answeredCallsCount: 0,
+                            totalTalkSeconds: 0,
+                            uniquePhones: new Set<string>(),
+                            longestCall: null,
+                        };
+                        responderMap.set(mergeKey, entry);
+                    }
+
+                    entry.answeredCallsCount += 1;
+                    entry.totalTalkSeconds += dur;
+                    entry.uniquePhones.add(phone10);
+
+                    if (!entry.longestCall || dur > entry.longestCall.durationSeconds) {
+                        entry.longestCall = {
+                            durationSeconds: dur,
+                            durationFormatted: formatMinutesSeconds(dur),
+                            customerName: customerInfo.name,
+                            customerPhone: formatPhoneDisplay(customerInfo.rawPhone),
+                            callTime,
+                        };
+                    }
+                });
+            });
+        } else if (isLoaded) {
+            // Fallback to real CRM call logs only when VoIP logs for this loaded customer are empty
+            const matchingCrm = crmCallsByPhone10.get(phone10) || [];
+            if (matchingCrm.length > 0) {
+                customerHasCallsInRange = true;
+                matchingCrm.forEach((c) => {
+                    const dur = Number(c.duration ?? (c as any).callDuration) || 0;
+                    const wait = getTelephonyWaitingSeconds(c);
+                    totalQueueWaitSeconds += wait;
+                    const isAns =
+                        dur > ANSWERED_CALL_MIN_SECONDS || (c.callStatus === 'SUCCESSFUL' && dur > 0);
+                    if (isAns) {
+                        totalAnsweredCalls += 1;
+                        totalTalkSeconds += dur;
+                        const rawAgent =
+                            c.agentName || (c as any).destination || c.followUpPhone || 'نامشخص';
+                        const resolved = resolveTelephonyResponderName(rawAgent, staffUsers, aliases);
+                        const mergeKey = getResponderMergeKey(resolved);
+                        let entry = responderMap.get(mergeKey);
+                        if (!entry) {
+                            entry = {
+                                key: resolved.normalizedKey,
+                                name: resolved.name,
+                                rawIdentifier: resolved.rawIdentifier,
+                                rawFormatted: resolved.rawFormatted,
+                                isNameResolved: resolved.isNameResolved,
+                                answeredCallsCount: 0,
+                                totalTalkSeconds: 0,
+                                uniquePhones: new Set<string>(),
+                                longestCall: null,
+                            };
+                            responderMap.set(mergeKey, entry);
+                        }
+                        entry.answeredCallsCount += 1;
+                        entry.totalTalkSeconds += dur;
+                        entry.uniquePhones.add(phone10);
+
+                        if (!entry.longestCall || dur > entry.longestCall.durationSeconds) {
+                            entry.longestCall = {
+                                durationSeconds: dur,
+                                durationFormatted: formatMinutesSeconds(dur),
+                                customerName: customerInfo.name,
+                                customerPhone: formatPhoneDisplay(customerInfo.rawPhone),
+                                callTime: c.timestamp || '',
+                            };
+                        }
+                    } else {
+                        totalUnansweredCalls += 1;
+                    }
+                });
+            }
+        }
+
+        if (customerHasCallsInRange) {
+            phonesWithCallsCount += 1;
+        }
+    });
+
+    const totalResponderCalls = Array.from(responderMap.values()).reduce(
+        (sum, r) => sum + r.answeredCallsCount,
+        0
+    );
+
+    const responders: PeriodResponderRankingItem[] = Array.from(responderMap.values()).map((r) => {
+        const callSharePercent =
+            totalResponderCalls > 0
+                ? roundPercent((r.answeredCallsCount / totalResponderCalls) * 100)
+                : 0;
+        const talkSharePercent =
+            totalTalkSeconds > 0
+                ? roundPercent((r.totalTalkSeconds / totalTalkSeconds) * 100)
+                : 0;
+        const championScore = roundPercent((callSharePercent + talkSharePercent) / 2);
+        const avgTalkSeconds =
+            r.answeredCallsCount > 0 ? Math.round(r.totalTalkSeconds / r.answeredCallsCount) : 0;
+
+        return {
+            key: r.key,
+            name: r.name,
+            rawIdentifier: r.rawIdentifier,
+            rawFormatted: r.rawFormatted,
+            isNameResolved: r.isNameResolved,
+            answeredCallsCount: r.answeredCallsCount,
+            callSharePercent,
+            totalTalkSeconds: r.totalTalkSeconds,
+            totalTalkFormatted: formatMinutesSeconds(r.totalTalkSeconds),
+            talkSharePercent,
+            uniqueCustomersCount: r.uniquePhones.size,
+            avgTalkSeconds,
+            avgTalkFormatted: formatMinutesSeconds(avgTalkSeconds),
+            longestCall: r.longestCall,
+            championScore,
+        };
+    });
+
+    const byChampion = [...responders].sort((a, b) => {
+        if (b.championScore !== a.championScore) return b.championScore - a.championScore;
+        if (b.totalTalkSeconds !== a.totalTalkSeconds) return b.totalTalkSeconds - a.totalTalkSeconds;
+        return b.answeredCallsCount - a.answeredCallsCount;
+    });
+
+    const byTalk = [...responders].sort((a, b) => {
+        if (b.totalTalkSeconds !== a.totalTalkSeconds) return b.totalTalkSeconds - a.totalTalkSeconds;
+        if (b.answeredCallsCount !== a.answeredCallsCount) return b.answeredCallsCount - a.answeredCallsCount;
+        return b.uniqueCustomersCount - a.uniqueCustomersCount;
+    });
+
+    const byCalls = [...responders].sort((a, b) => {
+        if (b.answeredCallsCount !== a.answeredCallsCount) return b.answeredCallsCount - a.answeredCallsCount;
+        if (b.totalTalkSeconds !== a.totalTalkSeconds) return b.totalTalkSeconds - a.totalTalkSeconds;
+        return b.uniqueCustomersCount - a.uniqueCustomersCount;
+    });
+
+    return {
+        championTitle,
+        periodLabel,
+        totalDistinctPhonesInScope: targetPhones.length,
+        loadedDistinctPhonesCount,
+        phonesWithCallsCount,
+        totalCallAttempts: totalAnsweredCalls + totalUnansweredCalls,
+        totalAnsweredCalls,
+        totalUnansweredCalls,
+        totalTalkSeconds,
+        totalTalkFormatted: formatMinutesSeconds(totalTalkSeconds),
+        totalQueueWaitSeconds,
+        totalQueueWaitFormatted: formatWaitDuration(totalQueueWaitSeconds),
+        responders: byChampion,
+        overallChampion: byChampion[0] || null,
+        topTalkResponder: byTalk[0] || null,
+        topCallsResponder: byCalls[0] || null,
+    };
+};
+
+export type HotNumberLevel = 'blazing' | 'hot' | 'warm';
+
+export interface HotCustomerNumberItem {
+    rank: number;
+    user: User;
+    phone10: string;
+    formattedPhone: string;
+    summary: CustomerCallAnalyticsSummary;
+    hotScore: number;
+    hotLevel: HotNumberLevel;
+    hotBadges: string[];
+    isHotNumber: boolean;
+}
+
+export interface HotNumbersAnalyticsSummary {
+    periodLabel: string;
+    totalDistinctPhonesInScope: number;
+    loadedDistinctPhonesCount: number;
+    hotNumbers: HotCustomerNumberItem[];
+    hotNumbersByPhone10: Record<string, HotCustomerNumberItem>;
+    hottestCustomer: HotCustomerNumberItem | null;
+    topTalkCustomer: HotCustomerNumberItem | null;
+    topCallsCustomer: HotCustomerNumberItem | null;
+}
+
+export const analyzeHotCustomerNumbers = (
+    users: User[],
+    analyticsByPhone10: Record<string, CustomerCallAnalyticsSummary>,
+    dateRange?: DateRangeMs | null
+): HotNumbersAnalyticsSummary => {
+    const hasActiveDateRange = Boolean(dateRange && (dateRange.startMs !== null || dateRange.endMs !== null));
+    const periodLabel = (hasActiveDateRange && dateRange?.label) || 'همه زمان‌ها';
+
+    // Deduplicate customers by phone10 (keep the richest/primary user record)
+    const userByPhone10 = new Map<string, User>();
+    users.forEach((u) => {
+        const p10 = normalizePhone10(u.Number);
+        if (!p10) return;
+        const existing = userByPhone10.get(p10);
+        if (!existing) {
+            userByPhone10.set(p10, u);
+        } else if ((!existing.FullName || !existing.FullName.trim()) && u.FullName && u.FullName.trim()) {
+            userByPhone10.set(p10, u);
+        }
+    });
+
+    const totalDistinctPhonesInScope = userByPhone10.size;
+    let loadedDistinctPhonesCount = 0;
+
+    const candidates: Array<{
+        user: User;
+        phone10: string;
+        summary: CustomerCallAnalyticsSummary;
+        effectiveCalls: number;
+    }> = [];
+
+    userByPhone10.forEach((user, phone10) => {
+        const summary = analyticsByPhone10[phone10];
+        if (!summary) return;
+        loadedDistinctPhonesCount += 1;
+        if (summary.totalCallAttempts <= 0 && summary.totalTalkSeconds <= 0) return;
+        const effectiveCalls = summary.answeredCallsCount > 0 ? summary.answeredCallsCount : summary.totalCallAttempts;
+        candidates.push({ user, phone10, summary, effectiveCalls });
+    });
+
+    if (candidates.length === 0) {
+        return {
+            periodLabel,
+            totalDistinctPhonesInScope,
+            loadedDistinctPhonesCount,
+            hotNumbers: [],
+            hotNumbersByPhone10: {},
+            hottestCustomer: null,
+            topTalkCustomer: null,
+            topCallsCustomer: null,
+        };
+    }
+
+    const maxTalk = Math.max(1, ...candidates.map((c) => c.summary.totalTalkSeconds));
+    const maxCalls = Math.max(1, ...candidates.map((c) => c.effectiveCalls));
+    const topTalkSeconds = Math.max(...candidates.map((c) => c.summary.totalTalkSeconds));
+    const topCallsCount = Math.max(...candidates.map((c) => c.effectiveCalls));
+
+    const scored = candidates.map((c) => {
+        const talkRatio = c.summary.totalTalkSeconds / maxTalk;
+        const callsRatio = c.effectiveCalls / maxCalls;
+        // Weighted blend: talk duration 55% + call frequency 45%
+        const hotScore = roundPercent((talkRatio * 0.55 + callsRatio * 0.45) * 100);
+
+        const hotBadges: string[] = [];
+        if (topTalkSeconds > 0 && c.summary.totalTalkSeconds === topTalkSeconds) {
+            hotBadges.push('بیشترین زمان مکالمه');
+        } else if (talkRatio >= 0.65 && c.summary.totalTalkSeconds > 0) {
+            hotBadges.push('مکالمه طولانی');
+        }
+        if (topCallsCount > 0 && c.effectiveCalls === topCallsCount) {
+            hotBadges.push('بیشترین تعداد تماس');
+        } else if (callsRatio >= 0.65 && c.effectiveCalls >= 2) {
+            hotBadges.push('تماس‌های پرتکرار');
+        }
+        if (c.summary.responders.length >= 2) {
+            hotBadges.push(`${c.summary.responders.length.toLocaleString('fa-IR')} پاسخ‌دهنده`);
+        }
+
+        return {
+            ...c,
+            hotScore,
+            hotBadges,
+        };
+    });
+
+    scored.sort((a, b) => {
+        if (b.hotScore !== a.hotScore) return b.hotScore - a.hotScore;
+        if (b.summary.totalTalkSeconds !== a.summary.totalTalkSeconds) {
+            return b.summary.totalTalkSeconds - a.summary.totalTalkSeconds;
+        }
+        return b.effectiveCalls - a.effectiveCalls;
+    });
+
+    // Mark top customers as hot numbers (top 20% or score >= 40 or at least top 5 with >= 2 calls or >= 60s talk)
+    const hotCutoffRank = Math.max(3, Math.ceil(scored.length * 0.25));
+
+    const hotNumbers: HotCustomerNumberItem[] = scored.map((c, idx) => {
+        const rank = idx + 1;
+        const hasSubstantialActivity = c.summary.totalTalkSeconds >= 30 || c.effectiveCalls >= 2;
+        const isHotNumber =
+            (rank === 1 && (c.summary.totalTalkSeconds > 0 || c.effectiveCalls > 0)) ||
+            (hasSubstantialActivity && (rank <= hotCutoffRank || c.hotScore >= 40));
+
+        let hotLevel: HotNumberLevel = 'warm';
+        if (c.hotScore >= 75 || rank <= 2) {
+            hotLevel = 'blazing';
+        } else if (isHotNumber) {
+            hotLevel = 'hot';
+        }
+
+        return {
+            rank,
+            user: c.user,
+            phone10: c.phone10,
+            formattedPhone: c.summary.formattedPhone,
+            summary: c.summary,
+            hotScore: c.hotScore,
+            hotLevel,
+            hotBadges: c.hotBadges,
+            isHotNumber,
+        };
+    });
+
+    const hotNumbersByPhone10: Record<string, HotCustomerNumberItem> = {};
+    hotNumbers.forEach((item) => {
+        hotNumbersByPhone10[item.phone10] = item;
+    });
+
+    const byTalk = [...hotNumbers].sort((a, b) =>
+        b.summary.totalTalkSeconds !== a.summary.totalTalkSeconds
+            ? b.summary.totalTalkSeconds - a.summary.totalTalkSeconds
+            : b.summary.answeredCallsCount - a.summary.answeredCallsCount
+    );
+
+    const byCalls = [...hotNumbers].sort((a, b) => {
+        const callsA = a.summary.answeredCallsCount || a.summary.totalCallAttempts;
+        const callsB = b.summary.answeredCallsCount || b.summary.totalCallAttempts;
+        return callsB !== callsA
+            ? callsB - callsA
+            : b.summary.totalTalkSeconds - a.summary.totalTalkSeconds;
+    });
+
+    return {
+        periodLabel,
+        totalDistinctPhonesInScope,
+        loadedDistinctPhonesCount,
+        hotNumbers,
+        hotNumbersByPhone10,
+        hottestCustomer: hotNumbers[0] || null,
+        topTalkCustomer: byTalk[0] || null,
+        topCallsCustomer: byCalls[0] || null,
+    };
+};
+
+

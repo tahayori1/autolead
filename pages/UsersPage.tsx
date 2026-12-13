@@ -11,7 +11,7 @@ import {
 import type { Reference, GetUsersParams } from '../services/api';
 import type { User, LeadMessage, Car, CarSaleCondition, MyProfile, StaffUser, CrmMeeting, TelephonyCallLog } from '../types';
 import { OrderStatus, LeadStatus } from '../types';
-import UserTable from '../components/UserTable';
+import UserTable, { type UserSortKey } from '../components/UserTable';
 import UserModal from '../components/UserModal';
 import DeleteConfirmModal from '../components/DeleteConfirmModal';
 import Toast from '../components/Toast';
@@ -28,14 +28,18 @@ import { PlusIcon } from '../components/icons/PlusIcon';
 import { ExportIcon } from '../components/icons/ExportIcon';
 import { CopyIcon } from '../components/icons/CopyIcon';
 import { ClipboardListIcon } from '../components/icons/ClipboardListIcon'; // Reused for list icon
-import { FileSpreadsheet, PhoneCall } from 'lucide-react';
+import { FileSpreadsheet, PhoneCall, Crown, Flame } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import FailReasonModal from '../components/FailReasonModal';
 import {
     CustomerCallAnalyticsSummary,
+    DateRangeMs,
     analyzeCustomerCalls,
+    analyzeHotCustomerNumbers,
     getResponderAliases,
+    isTimestampInDateRange,
     normalizePhone10,
+    resolveCrmDateRange,
 } from '../utils/customerCallAnalytics';
 
 // Declare moment from global scope (loaded via CDN in index.html)
@@ -43,7 +47,14 @@ declare const moment: any;
 
 const ITEMS_PER_PAGE = 50;
 
-type SortConfig = { key: keyof User; direction: 'ascending' | 'descending' } | null;
+const VOIP_SORT_KEYS: ReadonlySet<UserSortKey> = new Set([
+    'voipTotalTalkSeconds',
+    'voipRespondersCount',
+    'voipAnsweredCallsCount',
+    'voipQueueWaitSeconds',
+]);
+
+type SortConfig = { key: UserSortKey; direction: 'ascending' | 'descending' } | null;
 
 // Module-level in-memory cache to prevent re-requesting across navigation
 let cachedReferences: Reference[] | null = null;
@@ -105,6 +116,9 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         city: '',
         crmPerson: 'all',
         lastEditedBy: 'all',
+        datePreset: 'all',
+        dateFrom: '',
+        dateTo: '',
         itemsLimit: 200
     });
 
@@ -145,6 +159,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     }));
     const [loadingPhone10Set, setLoadingPhone10Set] = useState<Set<string>>(new Set());
     const [showCallAnalyticsPanel, setShowCallAnalyticsPanel] = useState<boolean>(false);
+    const [callAnalyticsViewMode, setCallAnalyticsViewMode] = useState<'customers' | 'responders' | 'hot_numbers'>('responders');
     const [isBatchAnalyticsLoading, setIsBatchAnalyticsLoading] = useState<boolean>(false);
     const [batchAnalyticsProgress, setBatchAnalyticsProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
     const [aliasRevision, setAliasRevision] = useState<number>(0);
@@ -334,7 +349,11 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         if (filters.reference && filters.reference !== 'all') {
             loadAdvancedFilterOptions();
         }
-    }, [filters.activityFilter, filters.meetingFilter, filters.staffUserId, filters.reference, loadActivityData, loadMeetingData, loadAdvancedFilterOptions]);
+        if (filters.datePreset && filters.datePreset !== 'all') {
+            loadActivityData();
+            loadMeetingData();
+        }
+    }, [filters.activityFilter, filters.meetingFilter, filters.staffUserId, filters.reference, filters.datePreset, loadActivityData, loadMeetingData, loadAdvancedFilterOptions]);
 
     // Auto-refresh timer mappings
     const getIntervalSeconds = useCallback(() => {
@@ -613,6 +632,19 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         };
     }, [users]);
     
+    const activeDateRange = useMemo<DateRangeMs | null>(() => {
+        return resolveCrmDateRange(filters.datePreset || 'all', filters.dateFrom, filters.dateTo);
+    }, [filters.datePreset, filters.dateFrom, filters.dateTo]);
+
+    const callAnalyticsByPhone10 = useMemo<Record<string, CustomerCallAnalyticsSummary>>(() => {
+        const aliases = getResponderAliases();
+        const result: Record<string, CustomerCallAnalyticsSummary> = {};
+        Object.entries(telephonyLogsByPhone10).forEach(([phone10, logs]) => {
+            result[phone10] = analyzeCustomerCalls(phone10, logs, staffUsers, aliases, callLogs, activeDateRange);
+        });
+        return result;
+    }, [telephonyLogsByPhone10, staffUsers, aliasRevision, callLogs, activeDateRange]);
+
     const filteredUsers = useMemo(() => {
         const lowercasedQuery = filters.query.toLowerCase();
 
@@ -704,6 +736,33 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             }
         }
 
+        // 3. Sets for Date Range filter from CRM Call Logs, Journals, and Meetings
+        const userIdsInDateRange = new Set<number>();
+        const userNumbersInDateRange = new Set<string>();
+        if (activeDateRange) {
+            callLogs.forEach(c => {
+                if (isTimestampInDateRange(c.timestamp, activeDateRange)) {
+                    if (c.userId) userIdsInDateRange.add(Number(c.userId));
+                    const p10 = normalizePhone10(c.customerNumber);
+                    if (p10) userNumbersInDateRange.add(p10);
+                }
+            });
+            customerJournals.forEach(j => {
+                if (isTimestampInDateRange(j.createdAt, activeDateRange)) {
+                    if (j.userId) userIdsInDateRange.add(Number(j.userId));
+                    const p10 = normalizePhone10(j.customerNumber || j.number);
+                    if (p10) userNumbersInDateRange.add(p10);
+                }
+            });
+            crmMeetings.forEach(m => {
+                if (isTimestampInDateRange(m.createdAt || m.meetingDate, activeDateRange)) {
+                    if (m.userId) userIdsInDateRange.add(Number(m.userId));
+                    const p10 = normalizePhone10(m.customerNumber);
+                    if (p10) userNumbersInDateRange.add(p10);
+                }
+            });
+        }
+
         return users.filter(user => {
             const queryMatch = !lowercasedQuery ||
                 (user.FullName?.toLowerCase() || '').includes(lowercasedQuery) ||
@@ -771,16 +830,80 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 meetingMatch = !hasMeeting;
             }
 
-            return queryMatch && carModelMatch && referenceMatch && statusMatch && provinceMatch && cityMatch && crmPersonMatch && lastEditedByMatch && myLeadsMatch && staffMatch && activityMatch && meetingMatch;
+            // Date Filter logic (synced with VoIP telephony logs when loaded, plus CRM records & user timestamps)
+            let dateMatch = true;
+            if (activeDateRange) {
+                const p10 = normalizePhone10(user.Number);
+                const hasCrmRecordInRange =
+                    userIdsInDateRange.has(Number(user.id)) ||
+                    (p10 ? userNumbersInDateRange.has(p10) : false);
+                const rawVoip = p10 ? telephonyLogsByPhone10[p10] : undefined;
+                if (rawVoip && rawVoip.length > 0) {
+                    const summaryInRange = callAnalyticsByPhone10[p10];
+                    dateMatch = Boolean(summaryInRange && summaryInRange.totalCallAttempts > 0) || hasCrmRecordInRange;
+                } else {
+                    const userTimeMatch = [
+                        user.last_successful_call,
+                        user.LastAction,
+                        user.updatedAt,
+                        user.RegisterTime,
+                        user.createdAt,
+                    ].some((ts) => isTimestampInDateRange(ts, activeDateRange));
+                    dateMatch = userTimeMatch || hasCrmRecordInRange;
+                }
+            }
+
+            return queryMatch && carModelMatch && referenceMatch && statusMatch && provinceMatch && cityMatch && crmPersonMatch && lastEditedByMatch && myLeadsMatch && staffMatch && activityMatch && meetingMatch && dateMatch;
         });
-    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers]);
+    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10]);
 
     const sortedUsers = useMemo(() => {
         let usersCopy = [...filteredUsers];
 
         if (sortConfig !== null) {
             usersCopy.sort((a, b) => {
-                if (sortConfig.key === 'crmIsSend') {
+                if (VOIP_SORT_KEYS.has(sortConfig.key)) {
+                    const pA = normalizePhone10(a.Number);
+                    const pB = normalizePhone10(b.Number);
+                    const sumA = pA ? callAnalyticsByPhone10[pA] : undefined;
+                    const sumB = pB ? callAnalyticsByPhone10[pB] : undefined;
+
+                    if (Boolean(sumA) !== Boolean(sumB)) {
+                        return sumA ? -1 : 1;
+                    }
+
+                    if (sumA && sumB) {
+                        const getMetric = (s: CustomerCallAnalyticsSummary): number => {
+                            switch (sortConfig.key) {
+                                case 'voipTotalTalkSeconds':
+                                    return s.totalTalkSeconds;
+                                case 'voipRespondersCount':
+                                    return s.responders.length;
+                                case 'voipAnsweredCallsCount':
+                                    return s.answeredCallsCount;
+                                case 'voipQueueWaitSeconds':
+                                    return s.totalQueueWaitSeconds;
+                                default:
+                                    return 0;
+                            }
+                        };
+                        const valA = getMetric(sumA);
+                        const valB = getMetric(sumB);
+                        if (valA !== valB) {
+                            return sortConfig.direction === 'ascending' ? valA - valB : valB - valA;
+                        }
+                        if (sumA.totalTalkSeconds !== sumB.totalTalkSeconds) {
+                            return sumB.totalTalkSeconds - sumA.totalTalkSeconds;
+                        }
+                    }
+
+                    const tA = new Date((a.updatedAt || '').replace(' ', 'T')).getTime() || 0;
+                    const tB = new Date((b.updatedAt || '').replace(' ', 'T')).getTime() || 0;
+                    return tB - tA;
+                }
+
+                const userKey = sortConfig.key as keyof User;
+                if (userKey === 'crmIsSend') {
                     const valA = a.crmIsSend ?? 0;
                     const valB = b.crmIsSend ?? 0;
                     if (valA < valB) return sortConfig.direction === 'ascending' ? -1 : 1;
@@ -788,14 +911,15 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                     return 0;
                 }
 
-                const aValue = a[sortConfig.key];
-                const bValue = b[sortConfig.key];
+                const aValue = a[userKey];
+                const bValue = b[userKey];
                 
-                if (['RegisterTime', 'LastAction', 'createdAt', 'updatedAt'].includes(sortConfig.key)) {
-                    const dateA = new Date((aValue as string || '').replace(' ', 'T')).getTime();
-                    const dateB = new Date((bValue as string || '').replace(' ', 'T')).getTime();
-                    if (dateA < dateB) return sortConfig.direction === 'ascending' ? -1 : 1;
-                    if (dateB > dateA) return sortConfig.direction === 'ascending' ? 1 : -1;
+                if (['RegisterTime', 'LastAction', 'createdAt', 'updatedAt'].includes(userKey as string)) {
+                    const dateA = new Date((aValue as string || '').replace(' ', 'T')).getTime() || 0;
+                    const dateB = new Date((bValue as string || '').replace(' ', 'T')).getTime() || 0;
+                    if (dateA !== dateB) {
+                        return sortConfig.direction === 'ascending' ? dateA - dateB : dateB - dateA;
+                    }
                     return 0;
                 }
 
@@ -807,12 +931,16 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         }
         
         return usersCopy;
-    }, [filteredUsers, sortConfig]);
+    }, [filteredUsers, sortConfig, callAnalyticsByPhone10]);
 
     const paginatedUsers = useMemo(() => {
         const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
         return sortedUsers.slice(startIndex, startIndex + ITEMS_PER_PAGE);
     }, [sortedUsers, currentPage]);
+
+    const hotNumbersSummary = useMemo(() => {
+        return analyzeHotCustomerNumbers(filteredUsers, callAnalyticsByPhone10, activeDateRange);
+    }, [filteredUsers, callAnalyticsByPhone10, activeDateRange]);
 
     const ensureStaffUsersLoaded = useCallback(async (): Promise<StaffUser[]> => {
         if (staffUsers && staffUsers.length > 0) return staffUsers;
@@ -880,14 +1008,14 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         }
     }, [ensureStaffUsersLoaded]);
 
-    const loadPagePhoneAnalytics = useCallback(async () => {
+    const loadUsersPhoneAnalytics = useCallback(async (targetUsers: User[], onlyMissing = false) => {
         if (isBatchAnalyticsLoading) return;
         const distinctPhones = new Map<string, string>();
-        paginatedUsers.forEach((u) => {
+        targetUsers.forEach((u) => {
             const p10 = normalizePhone10(u.Number);
-            if (p10 && !distinctPhones.has(p10)) {
-                distinctPhones.set(p10, u.Number);
-            }
+            if (!p10 || distinctPhones.has(p10)) return;
+            if (onlyMissing && cachedTelephonyLogsByPhone10[p10]) return;
+            distinctPhones.set(p10, u.Number);
         });
 
         const queue = Array.from(distinctPhones.entries());
@@ -941,16 +1069,15 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         } finally {
             setIsBatchAnalyticsLoading(false);
         }
-    }, [isBatchAnalyticsLoading, paginatedUsers, ensureStaffUsersLoaded]);
+    }, [isBatchAnalyticsLoading, ensureStaffUsersLoaded]);
 
-    const callAnalyticsByPhone10 = useMemo<Record<string, CustomerCallAnalyticsSummary>>(() => {
-        const aliases = getResponderAliases();
-        const result: Record<string, CustomerCallAnalyticsSummary> = {};
-        Object.entries(telephonyLogsByPhone10).forEach(([phone10, logs]) => {
-            result[phone10] = analyzeCustomerCalls(phone10, logs, staffUsers, aliases, callLogs);
-        });
-        return result;
-    }, [telephonyLogsByPhone10, staffUsers, aliasRevision, callLogs]);
+    const loadPagePhoneAnalytics = useCallback(async () => {
+        await loadUsersPhoneAnalytics(paginatedUsers, false);
+    }, [loadUsersPhoneAnalytics, paginatedUsers]);
+
+    const loadAllFilteredPhoneAnalytics = useCallback(async () => {
+        await loadUsersPhoneAnalytics(filteredUsers, true);
+    }, [loadUsersPhoneAnalytics, filteredUsers]);
 
     const showToast = (message: string, type: 'success' | 'error') => {
         setToast({ message, type });
@@ -1309,12 +1436,28 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
         }
     };
     
-    const handleSort = (key: keyof User) => {
-        let direction: 'ascending' | 'descending' = 'ascending';
-        if (sortConfig && sortConfig.key === key && sortConfig.direction === 'ascending') {
-            direction = 'descending';
+    const handleSort = (key: UserSortKey) => {
+        const defaultDirection: 'ascending' | 'descending' =
+            VOIP_SORT_KEYS.has(key) || ['RegisterTime', 'LastAction', 'createdAt', 'updatedAt'].includes(key as string)
+                ? 'descending'
+                : 'ascending';
+
+        let direction: 'ascending' | 'descending' = defaultDirection;
+        if (sortConfig && sortConfig.key === key) {
+            direction = sortConfig.direction === 'ascending' ? 'descending' : 'ascending';
         }
         setSortConfig({ key, direction });
+
+        if (VOIP_SORT_KEYS.has(key) && !isBatchAnalyticsLoading) {
+            const firstPageSlice = filteredUsers.slice(0, ITEMS_PER_PAGE);
+            const hasMissing = firstPageSlice.some((u) => {
+                const p10 = normalizePhone10(u.Number);
+                return Boolean(p10 && !telephonyLogsByPhone10[p10]);
+            });
+            if (hasMissing) {
+                loadUsersPhoneAnalytics(firstPageSlice, true);
+            }
+        }
     };
 
     const handleSendMessage = async (message: string, type: 'SMS' | 'WHATSAPP' | 'BALE', botId?: number) => {
@@ -1564,12 +1707,56 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             <button
                                 type="button"
                                 onClick={() => {
-                                    const next = !showCallAnalyticsPanel;
-                                    setShowCallAnalyticsPanel(next);
-                                    if (next) ensureStaffUsersLoaded();
+                                    if (showCallAnalyticsPanel && callAnalyticsViewMode === 'responders') {
+                                        setShowCallAnalyticsPanel(false);
+                                    } else {
+                                        setCallAnalyticsViewMode('responders');
+                                        setShowCallAnalyticsPanel(true);
+                                        ensureStaffUsersLoaded();
+                                    }
                                 }}
                                 className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
-                                    showCallAnalyticsPanel
+                                    showCallAnalyticsPanel && callAnalyticsViewMode === 'responders'
+                                        ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
+                                        : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                                }`}
+                            >
+                                <Crown className="w-4 h-4" />
+                                <span>قهرمان و سهم پاسخ‌دهندگان</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (showCallAnalyticsPanel && callAnalyticsViewMode === 'hot_numbers') {
+                                        setShowCallAnalyticsPanel(false);
+                                    } else {
+                                        setCallAnalyticsViewMode('hot_numbers');
+                                        setShowCallAnalyticsPanel(true);
+                                        ensureStaffUsersLoaded();
+                                    }
+                                }}
+                                className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
+                                    showCallAnalyticsPanel && callAnalyticsViewMode === 'hot_numbers'
+                                        ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
+                                        : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
+                                }`}
+                            >
+                                <Flame className="w-4 h-4" />
+                                <span>شماره‌های داغ</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (showCallAnalyticsPanel && callAnalyticsViewMode === 'customers') {
+                                        setShowCallAnalyticsPanel(false);
+                                    } else {
+                                        setCallAnalyticsViewMode('customers');
+                                        setShowCallAnalyticsPanel(true);
+                                        ensureStaffUsersLoaded();
+                                    }
+                                }}
+                                className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
+                                    showCallAnalyticsPanel && callAnalyticsViewMode === 'customers'
                                         ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
                                         : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800 hover:bg-sky-100'
                                 }`}
@@ -1623,6 +1810,9 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                                 city: '',
                                 crmPerson: 'all',
                                 lastEditedBy: 'all',
+                                datePreset: 'all',
+                                dateFrom: '',
+                                dateTo: '',
                                 itemsLimit: 200
                             });
                             onFiltersCleared();
@@ -1648,15 +1838,26 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                         {showCallAnalyticsPanel && (
                             <CustomerCallAnalyticsPanel
                                 users={paginatedUsers}
+                                allFilteredUsers={filteredUsers}
                                 analyticsByPhone10={callAnalyticsByPhone10}
+                                telephonyLogsByPhone10={telephonyLogsByPhone10}
+                                crmCallLogs={callLogs}
                                 loadingPhone10Set={loadingPhone10Set}
                                 isBatchLoading={isBatchAnalyticsLoading}
                                 batchProgress={batchAnalyticsProgress}
                                 onLoadPageAnalytics={loadPagePhoneAnalytics}
+                                onLoadAllFilteredAnalytics={loadAllFilteredPhoneAnalytics}
                                 onLoadSingleAnalytics={loadSinglePhoneAnalytics}
                                 onViewCustomerDetails={handleViewDetails}
                                 onClose={() => setShowCallAnalyticsPanel(false)}
                                 staffUsers={staffUsers}
+                                datePreset={filters.datePreset || 'all'}
+                                dateFrom={filters.dateFrom || ''}
+                                dateTo={filters.dateTo || ''}
+                                activeDateRangeLabel={activeDateRange?.label}
+                                onDateFilterChange={(patch) => setFilters(prev => ({ ...prev, ...patch }))}
+                                onAliasesChanged={() => setAliasRevision((v) => v + 1)}
+                                initialViewMode={callAnalyticsViewMode}
                             />
                         )}
                         <UserTable 
@@ -1673,6 +1874,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             loggedInUser={loggedInUser}
                             crmStatus={crmStatus}
                             callAnalyticsByPhone10={callAnalyticsByPhone10}
+                            hotNumbersByPhone10={hotNumbersSummary.hotNumbersByPhone10}
                             loadingCallAnalyticsPhone10={loadingPhone10Set}
                             onLoadCallAnalytics={loadSinglePhoneAnalytics}
                             staffUsers={staffUsers}
@@ -1735,6 +1937,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                     loggedInUser={loggedInUser}
                     staffUsers={staffUsers}
                     onTelephonyLogsLoaded={handleTelephonyLogsLoadedFromModal}
+                    dateRange={activeDateRange}
                     onStatusChange={async (userId, newStatus) => {
                         const updated = await handleStatusChange(userId, newStatus);
                         if (updated) {

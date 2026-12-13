@@ -119,6 +119,11 @@ export const CustomerCallAnalyticsCard: React.FC<CustomerCallAnalyticsCardProps>
                                     ({customerName})
                                 </span>
                             )}
+                            {summary.activeDateRangeLabel && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold">
+                                    بازه: {summary.activeDateRangeLabel}
+                                </span>
+                            )}
                         </div>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                             کل تماس‌های ثبت‌شده: <strong>{summary.totalCallAttempts.toLocaleString('fa-IR')}</strong> تماس
@@ -143,14 +148,25 @@ export const CustomerCallAnalyticsCard: React.FC<CustomerCallAnalyticsCardProps>
                 )}
             </div>
 
-            {isLoading && summary.rawRecordsCount === 0 ? (
+            {isLoading && summary.rawRecordsCount === 0 && !summary.totalRecordsBeforeDateFilter ? (
                 <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400 flex items-center justify-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin text-sky-500" />
                     <span>در حال دریافت و تحلیل مکالمات شماره {summary.formattedPhone}...</span>
                 </div>
             ) : summary.totalCallAttempts === 0 ? (
                 <div className="py-4 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">
-                    هیچ سابقه مکالمه‌ای برای شماره <span className="font-mono font-bold" dir="ltr">{summary.formattedPhone}</span> در سانترال یافت نشد.
+                    {summary.activeDateRangeLabel ? (
+                        <span>
+                            برای شماره <span className="font-mono font-bold" dir="ltr">{summary.formattedPhone}</span> در بازه زمانی «<strong>{summary.activeDateRangeLabel}</strong>» مکالمه‌ای ثبت نشده است
+                            {summary.totalRecordsBeforeDateFilter && summary.totalRecordsBeforeDateFilter > 0
+                                ? ` (مجموع رکوردها در کل تاریخ: ${summary.totalRecordsBeforeDateFilter.toLocaleString('fa-IR')}).`
+                                : '.'}
+                        </span>
+                    ) : (
+                        <span>
+                            هیچ سابقه مکالمه‌ای برای شماره <span className="font-mono font-bold" dir="ltr">{summary.formattedPhone}</span> در سانترال یافت نشد.
+                        </span>
+                    )}
                 </div>
             ) : (
                 <>

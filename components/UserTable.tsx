@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users } from 'lucide-react';
+import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users, ArrowUpDown, ArrowDown, ArrowUp, Flame } from 'lucide-react';
 import { LeadStatus } from '../types';
 import type { User, MyProfile, StaffUser } from '../types';
 import { EditIcon } from './icons/EditIcon';
@@ -9,15 +9,22 @@ import { ChatIcon } from './icons/ChatIcon';
 import { PhoneIcon } from './icons/PhoneIcon';
 import { UsersIcon } from './icons/UsersIcon';
 import { CustomerCallAnalyticsCard } from './CustomerCallAnalyticsCard';
-import { CustomerCallAnalyticsSummary, formatPercentFa, normalizePhone10 } from '../utils/customerCallAnalytics';
+import { CustomerCallAnalyticsSummary, HotCustomerNumberItem, formatPercentFa, normalizePhone10 } from '../utils/customerCallAnalytics';
+
+export type UserSortKey =
+    | keyof User
+    | 'voipTotalTalkSeconds'
+    | 'voipRespondersCount'
+    | 'voipAnsweredCallsCount'
+    | 'voipQueueWaitSeconds';
 
 interface UserTableProps {
     users: User[];
     onEdit: (user: User) => void;
     onDelete: (id: number) => void;
     onViewDetails: (user: User) => void;
-    onSort: (key: keyof User) => void;
-    sortConfig: { key: keyof User; direction: 'ascending' | 'descending' } | null;
+    onSort: (key: UserSortKey) => void;
+    sortConfig: { key: UserSortKey; direction: 'ascending' | 'descending' } | null;
     selectedUserIds: Set<number>;
     onSelectionChange: (userId: number) => void;
     onSelectAllChange: (selectAll: boolean) => void;
@@ -25,6 +32,7 @@ interface UserTableProps {
     loggedInUser: MyProfile | null;
     crmStatus?: { activeViews: any[]; locks: any[] };
     callAnalyticsByPhone10?: Record<string, CustomerCallAnalyticsSummary>;
+    hotNumbersByPhone10?: Record<string, HotCustomerNumberItem>;
     loadingCallAnalyticsPhone10?: Set<string>;
     onLoadCallAnalytics?: (phone: string) => void;
     staffUsers?: StaffUser[];
@@ -35,7 +43,7 @@ const UserTable: React.FC<UserTableProps> = ({
     users, onEdit, onDelete, onViewDetails, onSort, sortConfig, 
     selectedUserIds, onSelectionChange, onSelectAllChange,
     onRegisterOrder, loggedInUser, crmStatus,
-    callAnalyticsByPhone10, loadingCallAnalyticsPhone10, onLoadCallAnalytics,
+    callAnalyticsByPhone10, hotNumbersByPhone10, loadingCallAnalyticsPhone10, onLoadCallAnalytics,
     staffUsers = [], onAliasesChanged
 }) => {
     const [expandedCallRowIds, setExpandedCallRowIds] = useState<Set<number>>(new Set());
@@ -204,8 +212,58 @@ const UserTable: React.FC<UserTableProps> = ({
         return name ? name.split(' ').map(n => n[0]).join('').slice(0, 2) : '??';
     };
 
+    const quickSortOptions: { key: UserSortKey; label: string }[] = [
+        { key: 'updatedAt', label: 'آخرین بروزرسانی' },
+        { key: 'voipTotalTalkSeconds', label: 'بیشترین زمان مکالمه' },
+        { key: 'voipRespondersCount', label: 'بیشترین افراد پاسخ‌دهنده' },
+        { key: 'voipAnsweredCallsCount', label: 'بیشترین تعداد تماس' },
+        { key: 'voipQueueWaitSeconds', label: 'بیشترین انتظار در صف' },
+    ];
+
     return (
         <div className="bg-transparent md:bg-white md:dark:bg-slate-800 md:rounded-[24px] md:shadow-sm md:border md:border-slate-200 md:dark:border-slate-700 overflow-hidden">
+            {/* Quick Sort Bar (Desktop + Mobile) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200/80 md:border-0 md:border-b border-slate-200/80 dark:border-slate-700/80 rounded-2xl md:rounded-none mb-3 md:mb-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-black text-slate-600 dark:text-slate-300 ml-1">
+                        <ArrowUpDown className="w-3.5 h-3.5 text-sky-500" />
+                        <span>مرتب‌سازی:</span>
+                    </span>
+                    {quickSortOptions.map((opt) => {
+                        const isActive = sortConfig?.key === opt.key;
+                        return (
+                            <button
+                                key={String(opt.key)}
+                                type="button"
+                                onClick={() => onSort(opt.key)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                                    isActive
+                                        ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                                }`}
+                            >
+                                <span>{opt.label}</span>
+                                {isActive && (
+                                    sortConfig?.direction === 'descending' ? (
+                                        <ArrowDown className="w-3 h-3" />
+                                    ) : (
+                                        <ArrowUp className="w-3 h-3" />
+                                    )
+                                )}
+                            </button>
+                        );
+                    })}
+                </div>
+                {(sortConfig?.key === 'voipTotalTalkSeconds' ||
+                    sortConfig?.key === 'voipRespondersCount' ||
+                    sortConfig?.key === 'voipAnsweredCallsCount' ||
+                    sortConfig?.key === 'voipQueueWaitSeconds') && (
+                    <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                        مشتریان با آمار مکالمه در صدر نمایش داده می‌شوند
+                    </span>
+                )}
+            </div>
+
             {/* Desktop Table */}
             <div className="hidden md:block overflow-x-auto custom-scrollbar">
                 <table className="w-full text-sm text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
@@ -271,8 +329,26 @@ const UserTable: React.FC<UserTableProps> = ({
                                                 })()}
                                             </div>
                                             <div className="flex flex-col">
-                                                <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                                                <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
                                                     {user.FullName || 'بدون نام'}
+                                                    {(() => {
+                                                        const p10 = normalizePhone10(user.Number);
+                                                        const hotItem = p10 && hotNumbersByPhone10 ? hotNumbersByPhone10[p10] : undefined;
+                                                        if (!hotItem || !hotItem.isHotNumber) return null;
+                                                        return (
+                                                            <span
+                                                                className={`inline-flex items-center gap-1 text-[10px] font-black px-1.5 py-0.5 rounded-full border ${
+                                                                    hotItem.hotLevel === 'blazing'
+                                                                        ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-700'
+                                                                        : 'bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border-orange-300 dark:border-orange-700'
+                                                                }`}
+                                                                title={`شماره داغ (رتبه ${hotItem.rank}) • ${hotItem.summary.answeredCallsCount} تماس • ${hotItem.summary.totalTalkFormatted}`}
+                                                            >
+                                                                <Flame className="w-3 h-3 fill-current" />
+                                                                <span>{hotItem.hotLevel === 'blazing' ? 'داغ ویژه' : 'شماره داغ'}</span>
+                                                            </span>
+                                                        );
+                                                    })()}
                                                     {/* Lock icon next to customer's name */}
                                                     {(() => {
                                                         const lock = (crmStatus?.locks || []).find((l: any) => l.leadId === Number(user.id));
@@ -422,6 +498,9 @@ const UserTable: React.FC<UserTableProps> = ({
                                                                 {callSummary.responders.length > 0 && (
                                                                     <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/60">
                                                                         <Users className="w-3 h-3 shrink-0" />
+                                                                        <span className="font-black text-indigo-700 dark:text-indigo-300">
+                                                                            {callSummary.responders.length.toLocaleString('fa-IR')} پاسخ‌دهنده:
+                                                                        </span>
                                                                         {callSummary.responders
                                                                             .slice(0, 2)
                                                                             .map((r) => `${r.name} ${formatPercentFa(r.callSharePercent)}`)
@@ -512,6 +591,17 @@ const UserTable: React.FC<UserTableProps> = ({
                                 <div className="flex justify-between items-start">
                                     <h3 className="font-bold text-slate-900 dark:text-white text-base truncate flex items-center gap-1.5 flex-wrap">
                                         {user.FullName || 'بدون نام'}
+                                        {(() => {
+                                            const p10 = normalizePhone10(user.Number);
+                                            const hotItem = p10 && hotNumbersByPhone10 ? hotNumbersByPhone10[p10] : undefined;
+                                            if (!hotItem || !hotItem.isHotNumber) return null;
+                                            return (
+                                                <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-rose-700 bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 px-1.5 py-0.5 rounded-full border border-rose-300 dark:border-rose-700">
+                                                    <Flame className="w-2.5 h-2.5 fill-current" />
+                                                    <span>{hotItem.hotLevel === 'blazing' ? 'داغ ویژه' : 'شماره داغ'}</span>
+                                                </span>
+                                            );
+                                        })()}
                                         {/* Mobile eye */}
                                         {(() => {
                                             const viewers = (crmStatus?.activeViews || []).filter((v: any) => v.leadId === Number(user.id));
