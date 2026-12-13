@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { LeadStatus } from '../types';
-import type { User, LeadMessage, Car, CarSaleCondition, CustomerJournal, MyProfile, CrmCallLog, CrmMeeting, TelephonyCallLog } from '../types';
+import type { User, LeadMessage, Car, CarSaleCondition, CustomerJournal, MyProfile, CrmCallLog, CrmMeeting, TelephonyCallLog, StaffUser } from '../types';
 import { CloseIcon } from './icons/CloseIcon';
 import Spinner from './Spinner';
 import Toast from './Toast';
@@ -8,9 +8,16 @@ import {
     getCustomerJournals, createCustomerJournal, getMyProfile,
     clearCrmLock,
     createCallLog, getCallLogs, createCrmMeeting, getCrmMeetings, updateCrmMeeting,
-    updateUser, getTelephonyCallLogs
+    updateUser, getTelephonyCallLogs, getStaffUsers, getCachedStaffUsers
 } from '../services/api';
 import SendMessageModal from './SendMessageModal';
+import CustomerCallAnalyticsCard from './CustomerCallAnalyticsCard';
+import {
+    analyzeCustomerCalls,
+    extractResponderIdentifier,
+    getResponderAliases,
+    resolveTelephonyResponderName,
+} from '../utils/customerCallAnalytics';
 import { 
     MessageSquare, 
     Edit,
@@ -71,6 +78,8 @@ interface LeadDetailHistoryModalProps {
     hasNext?: boolean;
     onNavigate?: (direction: 'prev' | 'next') => void;
     initialTab?: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'DOCUMENTS';
+    staffUsers?: StaffUser[];
+    onTelephonyLogsLoaded?: (phoneNumber: string, logs: TelephonyCallLog[]) => void;
 }
 
 const DetailItem: React.FC<{ label: string; value: React.ReactNode; }> = ({ label, value }) => (
@@ -84,7 +93,7 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
     isOpen, onClose, lead, fullUserDetails, messages, isLoading, error, 
     onSendMessage, onRegisterOrder, onEdit, cars, conditions, loggedInUser,
     onStatusChange, onUserUpdate, hasPrevious = false, hasNext = false, onNavigate,
-    initialTab
+    initialTab, staffUsers: propStaffUsers, onTelephonyLogsLoaded
 }) => {
     const [activeTab, setActiveTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'DOCUMENTS'>('COMBINED_HISTORY');
     const [surveySubTab, setSurveySubTab] = useState<'REGISTRATION' | 'DELIVERY' | 'DELIVERY_STATS'>('REGISTRATION');
@@ -110,15 +119,34 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
     const [crmStatus, setCrmStatus] = useState<any>({ activeViews: [], locks: [] });
     const [timelineFilter, setTimelineFilter] = useState<'ALL' | 'NEW_CALLS' | 'ANSWERED_CALLS' | 'TELEPHONY' | 'MESSAGES' | 'JOURNALS' | 'MEETINGS'>('ALL');
     const [operatorFilter, setOperatorFilter] = useState<string>('ALL');
+    const [fetchedStaffUsers, setFetchedStaffUsers] = useState<StaffUser[]>(() => getCachedStaffUsers());
+    const [aliasRevision, setAliasRevision] = useState(0);
+
+    useEffect(() => {
+        const handleAliasUpdate = () => setAliasRevision((v) => v + 1);
+        window.addEventListener('voip_responder_aliases_updated', handleAliasUpdate);
+        return () => window.removeEventListener('voip_responder_aliases_updated', handleAliasUpdate);
+    }, []);
+
+    const effectiveStaffUsers = useMemo(() => {
+        return propStaffUsers && propStaffUsers.length > 0 ? propStaffUsers : fetchedStaffUsers;
+    }, [propStaffUsers, fetchedStaffUsers]);
 
     const uniqueOperators = useMemo(() => {
+        const aliases = getResponderAliases();
         const ops = new Set<string>();
         telephonyLogs.forEach(tLog => {
-            if (tLog.operator) ops.add(tLog.operator);
-            if (tLog.destination) ops.add(tLog.destination);
+            if (tLog.operator) {
+                const res = resolveTelephonyResponderName(tLog.operator, effectiveStaffUsers, aliases);
+                ops.add(res.isNameResolved ? res.name : tLog.operator);
+            }
+            if (tLog.destination) {
+                const res = resolveTelephonyResponderName(tLog.destination, effectiveStaffUsers, aliases);
+                ops.add(res.isNameResolved ? res.name : tLog.destination);
+            }
         });
         return Array.from(ops).sort();
-    }, [telephonyLogs]);
+    }, [telephonyLogs, effectiveStaffUsers, aliasRevision]);
 
     const exportToCSV = () => {
         
@@ -723,9 +751,10 @@ ${changes.join('\n')}`,
         try {
             // Priority: use userId if available, otherwise userNumber
             const primaryParam = userId ? Number(userId) : userNumber;
-            const [journalData, callLogData, meetingData, telephonyData] = await Promise.all([
+            const needStaffFetch = (!propStaffUsers || propStaffUsers.length === 0) && fetchedStaffUsers.length === 0;
+            const [journalData, callLogData, meetingData, telephonyData, staffData] = await Promise.all([
                 getCustomerJournals(primaryParam),
-                getCallLogs(operatorFilter || undefined).catch(err => {
+                getCallLogs(operatorFilter && operatorFilter !== 'ALL' ? operatorFilter : undefined).catch(err => {
                     console.error("Failed to fetch CRM call logs:", err);
                     return [] as CrmCallLog[];
                 }),
@@ -736,10 +765,17 @@ ${changes.join('\n')}`,
                 getTelephonyCallLogs(userNumber).catch(err => {
                     console.warn("Failed to fetch VoIP telephony logs:", err);
                     return [] as TelephonyCallLog[];
-                })
+                }),
+                needStaffFetch ? getStaffUsers().catch(() => [] as StaffUser[]) : Promise.resolve(null)
             ]);
+            if (Array.isArray(staffData) && staffData.length > 0) {
+                setFetchedStaffUsers(staffData);
+            }
             setJournals(journalData || []);
             setTelephonyLogs(telephonyData || []);
+            if (onTelephonyLogsLoaded && userNumber) {
+                onTelephonyLogsLoaded(userNumber, telephonyData || []);
+            }
             
             const filteredMeetings = (meetingData || []).filter(m => {
                 if (userId && Number(m.userId) === Number(userId)) return true;
@@ -785,7 +821,7 @@ ${changes.join('\n')}`,
             setIsCrmMeetingsLoading(false);
             setIsTelephonyLoading(false);
         }
-    }, [fullUserDetails, lead, targetUser, hasFetchError]);
+    }, [fullUserDetails, lead, targetUser, hasFetchError, operatorFilter, propStaffUsers, fetchedStaffUsers.length, onTelephonyLogsLoaded]);
 
     useEffect(() => {
         if (isOpen && activeTab === 'COMBINED_HISTORY') {
@@ -1355,6 +1391,9 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
             }
         });
 
+        const aliases = getResponderAliases();
+        const customerNumForResolve = targetUser?.Number || lead?.Number || '';
+
         const processTelephonyGroup = (primary: TelephonyCallLog, allLogsForCid: TelephonyCallLog[]) => {
             const answeredLogs = allLogsForCid.filter(l => (Number(l.callDuration) || 0) > 5);
             const isAnswered = answeredLogs.length > 0;
@@ -1363,15 +1402,32 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
             const activePrimary = isAnswered ? answeredLogs[0] : primary;
             // Only show successful operators if answered
             const logsToUse = isAnswered ? answeredLogs : allLogsForCid;
-            const destinations = Array.from(new Set(logsToUse.map(l => l.destination || l.operator).filter(Boolean)));
-            const destinationsStr = destinations.length > 0 ? destinations.join('، ') : (activePrimary.destination || activePrimary.operator || '-');
+            const rawResponders = Array.from(
+                new Set(logsToUse.map(l => extractResponderIdentifier(l, customerNumForResolve)).filter(Boolean))
+            );
+            const resolvedLabels = rawResponders.map(rawId => {
+                const res = resolveTelephonyResponderName(rawId, effectiveStaffUsers, aliases);
+                return res.isNameResolved && res.rawFormatted && res.rawFormatted !== res.name
+                    ? `${res.name} (${res.rawFormatted})`
+                    : res.name;
+            });
+            const fallbackResolved = resolveTelephonyResponderName(
+                extractResponderIdentifier(activePrimary, customerNumForResolve),
+                effectiveStaffUsers,
+                aliases
+            );
+            const destinationsStr = resolvedLabels.length > 0
+                ? resolvedLabels.join('، ')
+                : (fallbackResolved.isNameResolved && fallbackResolved.rawFormatted !== fallbackResolved.name
+                    ? `${fallbackResolved.name} (${fallbackResolved.rawFormatted})`
+                    : fallbackResolved.name);
             
             const isInbound = activePrimary.direction === 'enterprise_did' || activePrimary.direction?.toLowerCase().includes('in');
 
             list.push({
                 id: `telephony-${activePrimary.id || activePrimary.cid || Math.random()}`,
                 type: 'TELEPHONY_CALL',
-                content: `تماس ${isInbound ? 'ورودی' : 'خروجی'} سانترال تلفنی (VoIP)${activePrimary.queueName ? ` - صف: ${activePrimary.queueName}` : ''}${destinations.length > 1 ? ` [پاسخگویان: ${destinationsStr}]` : ` [پاسخگو: ${destinationsStr}]`}${activePrimary.cid ? ` (CID: ${activePrimary.cid})` : ''}`,
+                content: `تماس ${isInbound ? 'ورودی' : 'خروجی'} سانترال تلفنی (VoIP)${activePrimary.queueName ? ` - صف: ${activePrimary.queueName}` : ''}${resolvedLabels.length > 1 ? ` [پاسخگویان: ${destinationsStr}]` : ` [پاسخگو: ${destinationsStr}]`}${activePrimary.cid ? ` (CID: ${activePrimary.cid})` : ''}`,
                 createdAt: activePrimary.callTime || activePrimary.created_at || '',
                 parsedDate: parseDateSafely(activePrimary.callTime || activePrimary.created_at || ''),
                 author: destinationsStr,
@@ -1426,6 +1482,16 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
         });
         return groups;
     };
+
+    const telephonyAnalyticsSummary = useMemo(() => {
+        return analyzeCustomerCalls(
+            targetUser?.Number || lead?.Number || '',
+            telephonyLogs,
+            effectiveStaffUsers,
+            getResponderAliases(),
+            callLogs
+        );
+    }, [targetUser?.Number, lead?.Number, telephonyLogs, effectiveStaffUsers, aliasRevision, callLogs]);
 
     if (!isOpen || !lead) return null;
 
@@ -1998,6 +2064,16 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                     )}
                                 </div>
 
+                                {/* VoIP Customer Call Analytics Card */}
+                                <CustomerCallAnalyticsCard
+                                    summary={telephonyAnalyticsSummary}
+                                    customerName={targetUser?.FullName || leadName}
+                                    isLoading={isTelephonyLoading}
+                                    onRefresh={() => fetchJournals(true)}
+                                    staffUsers={effectiveStaffUsers}
+                                    onAliasesChanged={() => setAliasRevision((v) => v + 1)}
+                                />
+
                                 {/* Quick Status Assignment */}
                                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-sm">
                                     <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2.5">تعیین سریع وضعیت سرنخ (ثبت گزارش خودکار):</p>
@@ -2319,13 +2395,21 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                     <div className="flex items-center justify-between px-1 flex-wrap gap-2">
                                         <div className="flex items-center gap-2">
                                             <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400">جدول زمانی ارتباطات و فعالیت‌های مشتری:</h3>
-                                            <input
-                                                type="text"
-                                                placeholder="شماره پاسخگو..."
-                                                value={operatorFilter}
-                                                onChange={(e) => setOperatorFilter(e.target.value)}
-                                                className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 outline-none w-32"
-                                            />
+                                            <div className="relative">
+                                                <input
+                                                    type="text"
+                                                    list="lead-voip-operators-list"
+                                                    placeholder="جستجو نام یا شماره پاسخگو..."
+                                                    value={operatorFilter === 'ALL' ? '' : operatorFilter}
+                                                    onChange={(e) => setOperatorFilter(e.target.value || 'ALL')}
+                                                    className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 outline-none w-44"
+                                                />
+                                                <datalist id="lead-voip-operators-list">
+                                                    {uniqueOperators.map((op) => (
+                                                        <option key={op} value={op} />
+                                                    ))}
+                                                </datalist>
+                                            </div>
                                             <button
                                                 type="button"
                                                 onClick={exportToCSV}
@@ -2464,10 +2548,16 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                         <div className="flex justify-center py-10"><Spinner /></div>
                                     ) : (() => {
                                         const filteredItems = timelineItems.filter(item => {
+                                            if (operatorFilter && operatorFilter !== 'ALL') {
+                                                const q = operatorFilter.trim().toLowerCase();
+                                                if (q && (item.type === 'TELEPHONY_CALL' || item.type === 'CALL_LOG')) {
+                                                    const searchable = `${item.author || ''} ${item.telephonyLog?.operator || ''} ${item.telephonyLog?.destination || ''} ${item.callLog?.agentName || ''}`.toLowerCase();
+                                                    if (!searchable.includes(q)) return false;
+                                                }
+                                            }
                                             if (timelineFilter === 'ALL') return true;
                                             if (timelineFilter === 'NEW_CALLS') {
                                                 if (item.type === 'TELEPHONY_CALL' && item.telephonyLog) {
-                                                    const dur = item.telephonyLog.callDuration || 0;
                                                     return !((Number(item.telephonyLog.callDuration) || 0) > 5);
                                                 }
                                                 if (item.type === 'CALL_LOG' && item.callLog) {
@@ -2477,7 +2567,6 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                             }
                                             if (timelineFilter === 'ANSWERED_CALLS') {
                                                 if (item.type === 'TELEPHONY_CALL' && item.telephonyLog) {
-                                                    const dur = item.telephonyLog.callDuration || 0;
                                                     return (Number(item.telephonyLog.callDuration) || 0) > 5;
                                                 }
                                                 if (item.type === 'CALL_LOG' && item.callLog) {
@@ -2691,9 +2780,9 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                                             <div className="flex flex-col gap-0.5">
                                                                 <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                                                                     <Users className="w-3 h-3 text-sky-500" />
-                                                                    پاسخگوی تماس (مقصد/داخلی):
+                                                                    پاسخگوی تماس:
                                                                 </span>
-                                                                <span className="font-bold text-slate-800 dark:text-slate-100 font-mono" dir="ltr">
+                                                                <span className="font-bold text-slate-800 dark:text-slate-100" dir="rtl">
                                                                     {tLog.destination || 'نامشخص'}
                                                                 </span>
                                                             </div>

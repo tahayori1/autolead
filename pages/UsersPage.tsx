@@ -4,11 +4,12 @@ import {
     getUsers, createUser, updateUser, deleteUser, getLeadHistory, 
     sendMessage, sendSMS, getUserByNumber, getCars, getConditions, 
     getReferences, carOrdersService, sendBulkSMS, getStaffUsers,
+    getCachedStaffUsers, getTelephonyCallLogs,
     sendBaleMessage, createCustomerJournal, createCallLog,
     getCrmStatus, getCallLogs, getAllCustomerJournals, getCrmMeetings
 } from '../services/api';
 import type { Reference, GetUsersParams } from '../services/api';
-import type { User, LeadMessage, Car, CarSaleCondition, MyProfile, StaffUser, CrmMeeting } from '../types';
+import type { User, LeadMessage, Car, CarSaleCondition, MyProfile, StaffUser, CrmMeeting, TelephonyCallLog } from '../types';
 import { OrderStatus, LeadStatus } from '../types';
 import UserTable from '../components/UserTable';
 import UserModal from '../components/UserModal';
@@ -19,6 +20,7 @@ import Pagination from '../components/Pagination';
 import LeadDetailHistoryModal from '../components/LeadHistoryModal';
 import BroadcastModal from '../components/BroadcastModal';
 import CarOrderModal from '../components/CarOrderModal';
+import CustomerCallAnalyticsPanel from '../components/CustomerCallAnalyticsPanel';
 import { BroadcastIcon } from '../components/icons/BroadcastIcon';
 import { CloseIcon } from '../components/icons/CloseIcon';
 import UserFilterPanel, { type UserFilters, type ItemsLimitType } from '../components/UserFilterPanel';
@@ -26,9 +28,15 @@ import { PlusIcon } from '../components/icons/PlusIcon';
 import { ExportIcon } from '../components/icons/ExportIcon';
 import { CopyIcon } from '../components/icons/CopyIcon';
 import { ClipboardListIcon } from '../components/icons/ClipboardListIcon'; // Reused for list icon
-import { FileSpreadsheet } from 'lucide-react';
+import { FileSpreadsheet, PhoneCall } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import FailReasonModal from '../components/FailReasonModal';
+import {
+    CustomerCallAnalyticsSummary,
+    analyzeCustomerCalls,
+    getResponderAliases,
+    normalizePhone10,
+} from '../utils/customerCallAnalytics';
 
 // Declare moment from global scope (loaded via CDN in index.html)
 declare const moment: any;
@@ -45,6 +53,7 @@ let cachedConditions: CarSaleCondition[] | null = null;
 let cachedCallLogs: any[] | null = null;
 let cachedCustomerJournals: any[] | null = null;
 let cachedCrmMeetings: CrmMeeting[] | null = null;
+let cachedTelephonyLogsByPhone10: Record<string, TelephonyCallLog[]> = {};
 
 interface UsersPageProps {
     initialFilters: { carModel?: string };
@@ -129,6 +138,22 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const [isFailReasonModalOpen, setIsFailReasonModalOpen] = useState(false);
     const [failReasonTargetUserId, setFailReasonTargetUserId] = useState<number | null>(null);
     const failReasonResolveRef = useRef<((data: { reason: string; explanation: string } | null) => void) | null>(null);
+
+    // VoIP Customer Call Analytics states
+    const [telephonyLogsByPhone10, setTelephonyLogsByPhone10] = useState<Record<string, TelephonyCallLog[]>>(() => ({
+        ...cachedTelephonyLogsByPhone10,
+    }));
+    const [loadingPhone10Set, setLoadingPhone10Set] = useState<Set<string>>(new Set());
+    const [showCallAnalyticsPanel, setShowCallAnalyticsPanel] = useState<boolean>(false);
+    const [isBatchAnalyticsLoading, setIsBatchAnalyticsLoading] = useState<boolean>(false);
+    const [batchAnalyticsProgress, setBatchAnalyticsProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
+    const [aliasRevision, setAliasRevision] = useState<number>(0);
+
+    useEffect(() => {
+        const handleAliasUpdate = () => setAliasRevision((v) => v + 1);
+        window.addEventListener('voip_responder_aliases_updated', handleAliasUpdate);
+        return () => window.removeEventListener('voip_responder_aliases_updated', handleAliasUpdate);
+    }, []);
 
     useEffect(() => {
         setFilters(prev => ({ ...prev, carModel: initialFilters.carModel || 'all' }));
@@ -789,6 +814,144 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         return sortedUsers.slice(startIndex, startIndex + ITEMS_PER_PAGE);
     }, [sortedUsers, currentPage]);
 
+    const ensureStaffUsersLoaded = useCallback(async (): Promise<StaffUser[]> => {
+        if (staffUsers && staffUsers.length > 0) return staffUsers;
+        if (cachedStaffUsers && cachedStaffUsers.length > 0) {
+            setStaffUsers(cachedStaffUsers);
+            return cachedStaffUsers;
+        }
+        const apiCached = getCachedStaffUsers();
+        if (apiCached && apiCached.length > 0) {
+            cachedStaffUsers = apiCached;
+            setStaffUsers(apiCached);
+            return apiCached;
+        }
+        try {
+            const fetched = await getStaffUsers();
+            if (Array.isArray(fetched) && fetched.length > 0) {
+                cachedStaffUsers = fetched;
+                setStaffUsers(fetched);
+                return fetched;
+            }
+        } catch (err) {
+            console.warn('Failed to load staffUsers for VoIP responder names:', err);
+        }
+        return [];
+    }, [staffUsers]);
+
+    const handleTelephonyLogsLoadedFromModal = useCallback((phoneNumber: string, logs: TelephonyCallLog[]) => {
+        const phone10 = normalizePhone10(phoneNumber);
+        if (!phone10) return;
+        const safeLogs = Array.isArray(logs) ? logs : [];
+        cachedTelephonyLogsByPhone10[phone10] = safeLogs;
+        setTelephonyLogsByPhone10((prev) => ({
+            ...prev,
+            [phone10]: safeLogs,
+        }));
+    }, []);
+
+    const loadSinglePhoneAnalytics = useCallback(async (phone: string) => {
+        const phone10 = normalizePhone10(phone);
+        if (!phone10) return;
+
+        setLoadingPhone10Set((prev) => {
+            const next = new Set(prev);
+            next.add(phone10);
+            return next;
+        });
+
+        try {
+            const [logs] = await Promise.all([
+                getTelephonyCallLogs(phone).catch(() => [] as TelephonyCallLog[]),
+                ensureStaffUsersLoaded(),
+            ]);
+            const safeLogs = Array.isArray(logs) ? logs : [];
+            cachedTelephonyLogsByPhone10[phone10] = safeLogs;
+            setTelephonyLogsByPhone10((prev) => ({
+                ...prev,
+                [phone10]: safeLogs,
+            }));
+        } finally {
+            setLoadingPhone10Set((prev) => {
+                const next = new Set(prev);
+                next.delete(phone10);
+                return next;
+            });
+        }
+    }, [ensureStaffUsersLoaded]);
+
+    const loadPagePhoneAnalytics = useCallback(async () => {
+        if (isBatchAnalyticsLoading) return;
+        const distinctPhones = new Map<string, string>();
+        paginatedUsers.forEach((u) => {
+            const p10 = normalizePhone10(u.Number);
+            if (p10 && !distinctPhones.has(p10)) {
+                distinctPhones.set(p10, u.Number);
+            }
+        });
+
+        const queue = Array.from(distinctPhones.entries());
+        if (queue.length === 0) return;
+
+        setIsBatchAnalyticsLoading(true);
+        setBatchAnalyticsProgress({ done: 0, total: queue.length });
+
+        try {
+            await ensureStaffUsersLoaded();
+            const BATCH_SIZE = 5;
+            let completed = 0;
+
+            for (let i = 0; i < queue.length; i += BATCH_SIZE) {
+                const chunk = queue.slice(i, i + BATCH_SIZE);
+                setLoadingPhone10Set((prev) => {
+                    const next = new Set(prev);
+                    chunk.forEach(([p10]) => next.add(p10));
+                    return next;
+                });
+
+                const results = await Promise.allSettled(
+                    chunk.map(async ([p10, rawNum]) => {
+                        const logs = await getTelephonyCallLogs(rawNum).catch(() => [] as TelephonyCallLog[]);
+                        return { p10, logs: Array.isArray(logs) ? logs : [] };
+                    })
+                );
+
+                const chunkMap: Record<string, TelephonyCallLog[]> = {};
+                results.forEach((res, idx) => {
+                    const p10 = chunk[idx][0];
+                    if (res.status === 'fulfilled') {
+                        chunkMap[res.value.p10] = res.value.logs;
+                        cachedTelephonyLogsByPhone10[res.value.p10] = res.value.logs;
+                    } else if (!cachedTelephonyLogsByPhone10[p10]) {
+                        chunkMap[p10] = [];
+                        cachedTelephonyLogsByPhone10[p10] = [];
+                    }
+                });
+
+                setTelephonyLogsByPhone10((prev) => ({ ...prev, ...chunkMap }));
+                setLoadingPhone10Set((prev) => {
+                    const next = new Set(prev);
+                    chunk.forEach(([p10]) => next.delete(p10));
+                    return next;
+                });
+
+                completed += chunk.length;
+                setBatchAnalyticsProgress({ done: completed, total: queue.length });
+            }
+        } finally {
+            setIsBatchAnalyticsLoading(false);
+        }
+    }, [isBatchAnalyticsLoading, paginatedUsers, ensureStaffUsersLoaded]);
+
+    const callAnalyticsByPhone10 = useMemo<Record<string, CustomerCallAnalyticsSummary>>(() => {
+        const aliases = getResponderAliases();
+        const result: Record<string, CustomerCallAnalyticsSummary> = {};
+        Object.entries(telephonyLogsByPhone10).forEach(([phone10, logs]) => {
+            result[phone10] = analyzeCustomerCalls(phone10, logs, staffUsers, aliases, callLogs);
+        });
+        return result;
+    }, [telephonyLogsByPhone10, staffUsers, aliasRevision, callLogs]);
+
     const showToast = (message: string, type: 'success' | 'error') => {
         setToast({ message, type });
         setTimeout(() => setToast(null), 3000);
@@ -821,6 +984,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         setModalFullUser(lead);
         
         try {
+            ensureStaffUsersLoaded();
             const historyPromise = getLeadHistory(lead.Number).catch(e => {
                 console.error("Failed to load history", e);
                 return []; 
@@ -1396,7 +1560,23 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             <h2 className="text-xl font-bold text-slate-700 dark:text-slate-100 font-extrabold">مدیریت ارتباط با مشتری (CRM)</h2>
                         </div>
 
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const next = !showCallAnalyticsPanel;
+                                    setShowCallAnalyticsPanel(next);
+                                    if (next) ensureStaffUsersLoaded();
+                                }}
+                                className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
+                                    showCallAnalyticsPanel
+                                        ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                                        : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800 hover:bg-sky-100'
+                                }`}
+                            >
+                                <PhoneCall className="w-4 h-4" />
+                                <span>تحلیل مکالمات مشتریان (VoIP)</span>
+                            </button>
                             <button
                                 onClick={() => setIsImportModalOpen(true)}
                                 className="bg-emerald-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-emerald-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
@@ -1465,6 +1645,20 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                     <p className="text-center text-red-500 flex-grow">{error}</p>
                 ) : (
                     <>
+                        {showCallAnalyticsPanel && (
+                            <CustomerCallAnalyticsPanel
+                                users={paginatedUsers}
+                                analyticsByPhone10={callAnalyticsByPhone10}
+                                loadingPhone10Set={loadingPhone10Set}
+                                isBatchLoading={isBatchAnalyticsLoading}
+                                batchProgress={batchAnalyticsProgress}
+                                onLoadPageAnalytics={loadPagePhoneAnalytics}
+                                onLoadSingleAnalytics={loadSinglePhoneAnalytics}
+                                onViewCustomerDetails={handleViewDetails}
+                                onClose={() => setShowCallAnalyticsPanel(false)}
+                                staffUsers={staffUsers}
+                            />
+                        )}
                         <UserTable 
                             users={paginatedUsers} 
                             onEdit={handleEdit} 
@@ -1478,6 +1672,11 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             onRegisterOrder={handleOpenOrderModal}
                             loggedInUser={loggedInUser}
                             crmStatus={crmStatus}
+                            callAnalyticsByPhone10={callAnalyticsByPhone10}
+                            loadingCallAnalyticsPhone10={loadingPhone10Set}
+                            onLoadCallAnalytics={loadSinglePhoneAnalytics}
+                            staffUsers={staffUsers}
+                            onAliasesChanged={() => setAliasRevision((v) => v + 1)}
                         />
                         {totalPages > 1 && (
                             <Pagination
@@ -1534,6 +1733,8 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                     cars={cars}
                     conditions={conditions}
                     loggedInUser={loggedInUser}
+                    staffUsers={staffUsers}
+                    onTelephonyLogsLoaded={handleTelephonyLogsLoadedFromModal}
                     onStatusChange={async (userId, newStatus) => {
                         const updated = await handleStatusChange(userId, newStatus);
                         if (updated) {

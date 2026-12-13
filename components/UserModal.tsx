@@ -1,8 +1,9 @@
 
 import React, { useState, useEffect } from 'react';
-import { User, LeadStatus, MyProfile, TelephonyCallLog } from '../types';
+import { User, LeadStatus, MyProfile, TelephonyCallLog, StaffUser } from '../types';
 import { CloseIcon } from './icons/CloseIcon';
-import { getTelephonyCallLogs, normalizeToTelephonyNumber } from '../services/api';
+import { getTelephonyCallLogs, normalizeToTelephonyNumber, getStaffUsers, getCachedStaffUsers } from '../services/api';
+import { extractResponderIdentifier, getResponderAliases, resolveTelephonyResponderName } from '../utils/customerCallAnalytics';
 import { UserCheck, PlusCircle, AlertCircle, Headphones, PhoneCall, Clock, RefreshCw, PhoneIncoming, PhoneOutgoing, Phone } from 'lucide-react';
 
 interface UserModalProps {
@@ -54,6 +55,7 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
     const [isLoadingTelephonyLogs, setIsLoadingTelephonyLogs] = useState(false);
     const [telephonyError, setTelephonyError] = useState<string | null>(null);
     const [callFilterTab, setCallFilterTab] = useState<'all' | 'new' | 'answered'>('all');
+    const [staffUsers, setStaffUsers] = useState<StaffUser[]>(() => getCachedStaffUsers());
 
     const currentUserName = loggedInUser?.full_name || (loggedInUser as any)?.FullName || loggedInUser?.username || 'کاربر سیستم';
 
@@ -77,7 +79,13 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
         setIsLoadingTelephonyLogs(true);
         setTelephonyError(null);
         try {
-            const logs = await getTelephonyCallLogs(normalized);
+            const [logs, staffList] = await Promise.all([
+                getTelephonyCallLogs(normalized),
+                staffUsers.length === 0 ? getStaffUsers().catch(() => [] as StaffUser[]) : Promise.resolve(null),
+            ]);
+            if (Array.isArray(staffList) && staffList.length > 0) {
+                setStaffUsers(staffList);
+            }
             setTelephonyLogs(logs || []);
 
             // If we have telephony logs, sync statistics if not already populated
@@ -570,9 +578,18 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
                                                             <Headphones className="w-3 h-3 text-sky-500" />
                                                             پاسخگو / مقصد:
                                                         </span>
-                                                        <span className="font-bold font-mono text-slate-700 dark:text-slate-200 mt-0.5" dir="ltr">
-                                                            {call.destination || 'نامشخص'}
-                                                        </span>
+                                                        {(() => {
+                                                            const rawId = extractResponderIdentifier(call, formState.Number || user?.Number);
+                                                            const resolved = resolveTelephonyResponderName(rawId, staffUsers, getResponderAliases());
+                                                            return (
+                                                                <span className="font-bold text-slate-700 dark:text-slate-200 mt-0.5">
+                                                                    {resolved.name}
+                                                                    {resolved.isNameResolved && resolved.rawFormatted && resolved.rawFormatted !== resolved.name ? (
+                                                                        <span className="font-mono text-[9px] text-slate-400 mr-1" dir="ltr">({resolved.rawFormatted})</span>
+                                                                    ) : null}
+                                                                </span>
+                                                            );
+                                                        })()}
                                                     </div>
 
                                                     <div className="flex flex-col">

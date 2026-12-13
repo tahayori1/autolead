@@ -1,17 +1,15 @@
-import React from 'react';
-import { Clock, Headphones, FileText, PhoneCall, Edit3, UserCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users } from 'lucide-react';
 import { LeadStatus } from '../types';
-import type { User, MyProfile } from '../types';
+import type { User, MyProfile, StaffUser } from '../types';
 import { EditIcon } from './icons/EditIcon';
 import { TrashIcon } from './icons/TrashIcon';
 import { SortIcon } from './icons/SortIcon';
 import { ChatIcon } from './icons/ChatIcon';
 import { PhoneIcon } from './icons/PhoneIcon';
 import { UsersIcon } from './icons/UsersIcon';
-import { SendToCrmIcon } from './icons/SendToCrmIcon';
-import { CheckCircleIcon } from './icons/CheckCircleIcon';
-import { ClipboardListIcon } from './icons/ClipboardListIcon';
-import { SecurityIcon } from './icons/SecurityIcon';
+import { CustomerCallAnalyticsCard } from './CustomerCallAnalyticsCard';
+import { CustomerCallAnalyticsSummary, formatPercentFa, normalizePhone10 } from '../utils/customerCallAnalytics';
 
 interface UserTableProps {
     users: User[];
@@ -26,13 +24,41 @@ interface UserTableProps {
     onRegisterOrder: (user: User) => void;
     loggedInUser: MyProfile | null;
     crmStatus?: { activeViews: any[]; locks: any[] };
+    callAnalyticsByPhone10?: Record<string, CustomerCallAnalyticsSummary>;
+    loadingCallAnalyticsPhone10?: Set<string>;
+    onLoadCallAnalytics?: (phone: string) => void;
+    staffUsers?: StaffUser[];
+    onAliasesChanged?: () => void;
 }
 
 const UserTable: React.FC<UserTableProps> = ({ 
     users, onEdit, onDelete, onViewDetails, onSort, sortConfig, 
     selectedUserIds, onSelectionChange, onSelectAllChange,
-    onRegisterOrder, loggedInUser, crmStatus
+    onRegisterOrder, loggedInUser, crmStatus,
+    callAnalyticsByPhone10, loadingCallAnalyticsPhone10, onLoadCallAnalytics,
+    staffUsers = [], onAliasesChanged
 }) => {
+    const [expandedCallRowIds, setExpandedCallRowIds] = useState<Set<number>>(new Set());
+
+    const toggleCallRowExpanded = (userId: number) => {
+        setExpandedCallRowIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(userId)) next.delete(userId);
+            else next.add(userId);
+            return next;
+        });
+    };
+
+    const handleTriggerCallAnalytics = (user: User) => {
+        if (onLoadCallAnalytics && user.Number) {
+            onLoadCallAnalytics(user.Number);
+        }
+        setExpandedCallRowIds((prev) => {
+            const next = new Set(prev);
+            next.add(user.id);
+            return next;
+        });
+    };
     const getStatusBadge = (status?: LeadStatus) => {
         const value = status || LeadStatus.NEW;
         switch (value) {
@@ -338,40 +364,127 @@ const UserTable: React.FC<UserTableProps> = ({
                                 </tr>
 
                                 {/* Line 2: Responder (crmPerson), Call Stats & Call Description Sub-Row */}
-                                <tr className={`border-b border-slate-200/80 dark:border-slate-700/80 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-700/50 
-                                    ${selectedUserIds.has(user.id) ? 'bg-sky-50/70 dark:bg-sky-900/25' : 'bg-slate-50/40 dark:bg-slate-800/40'}
-                                `}>
-                                    <td className="p-0"></td>
-                                    <td colSpan={7} className="px-6 pb-3 pt-0">
-                                        <div className="flex items-center gap-2.5 flex-wrap">
-                                            {/* 👤 پاسخگوی تماس (crmPerson) */}
-                                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/80 shrink-0">
-                                                <Headphones className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                                                <span className="text-slate-500 dark:text-slate-400 text-[11px] font-normal">پاسخگوی تماس:</span>
-                                                <span>{user.crmPerson || 'ثبت نشده'}</span>
-                                            </div>
+                                {(() => {
+                                    const phone10 = normalizePhone10(user.Number);
+                                    const callSummary = phone10 && callAnalyticsByPhone10 ? callAnalyticsByPhone10[phone10] : undefined;
+                                    const isCallLoading = Boolean(phone10 && loadingCallAnalyticsPhone10?.has(phone10));
+                                    const isExpanded = expandedCallRowIds.has(user.id);
 
+                                    return (
+                                        <>
+                                            <tr className={`${isExpanded ? '' : 'border-b border-slate-200/80 dark:border-slate-700/80'} transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-700/50 
+                                                ${selectedUserIds.has(user.id) ? 'bg-sky-50/70 dark:bg-sky-900/25' : 'bg-slate-50/40 dark:bg-slate-800/40'}
+                                            `}>
+                                                <td className="p-0"></td>
+                                                <td colSpan={7} className="px-6 pb-3 pt-0">
+                                                    <div className="flex items-center gap-2.5 flex-wrap">
+                                                        {/* 👤 پاسخگوی تماس (crmPerson) */}
+                                                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/80 shrink-0">
+                                                            <Headphones className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                                                            <span className="text-slate-500 dark:text-slate-400 text-[11px] font-normal">پاسخگوی تماس:</span>
+                                                            <span>{user.crmPerson || 'ثبت نشده'}</span>
+                                                        </div>
 
+                                                        {/* 📝 توضیحات تماس */}
+                                                        <div className="flex-1 min-w-[200px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-white dark:bg-slate-700/60 border border-slate-200/80 dark:border-slate-600/80 text-slate-700 dark:text-slate-200 shadow-2xs">
+                                                            <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                                            <span className="text-slate-400 dark:text-slate-400 text-[11px] font-medium shrink-0">توضیحات تماس:</span>
+                                                            <span className="truncate max-w-[420px] font-sans text-[11px]" title={user.Decription || 'توضیحی ثبت نشده است'}>
+                                                                {user.Decription ? user.Decription : <span className="text-slate-400 italic font-normal">توضیحی ثبت نشده است</span>}
+                                                            </span>
+                                                        </div>
 
-                                            {/* 📝 توضیحات تماس */}
-                                            <div className="flex-1 min-w-[220px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-white dark:bg-slate-700/60 border border-slate-200/80 dark:border-slate-600/80 text-slate-700 dark:text-slate-200 shadow-2xs">
-                                                <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                                                <span className="text-slate-400 dark:text-slate-400 text-[11px] font-medium shrink-0">توضیحات تماس:</span>
-                                                <span className="truncate max-w-[500px] font-sans text-[11px]" title={user.Decription || 'توضیحی ثبت نشده است'}>
-                                                    {user.Decription ? user.Decription : <span className="text-slate-400 italic font-normal">توضیحی ثبت نشده است</span>}
-                                                </span>
-                                            </div>
+                                                        {/* ✏️ آخرین ویرایش */}
+                                                        {user.lastEditedBy && (
+                                                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 shrink-0" title={`آخرین ویرایش توسط: ${user.lastEditedBy}`}>
+                                                                <Edit3 className="w-3 h-3 text-slate-400 shrink-0" />
+                                                                <span>ویرایش: {user.lastEditedBy}</span>
+                                                            </div>
+                                                        )}
 
-                                            {/* ✏️ آخرین ویرایش */}
-                                            {user.lastEditedBy && (
-                                                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 shrink-0" title={`آخرین ویرایش توسط: ${user.lastEditedBy}`}>
-                                                    <Edit3 className="w-3 h-3 text-slate-400 shrink-0" />
-                                                    <span>ویرایش: {user.lastEditedBy}</span>
-                                                </div>
+                                                        {/* 📞 VoIP Call Analytics Action / Inline Summary */}
+                                                        {callSummary ? (
+                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60">
+                                                                    <Clock className="w-3 h-3 shrink-0" />
+                                                                    مکالمه: {callSummary.totalTalkFormatted}
+                                                                </span>
+                                                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/60">
+                                                                    <Hourglass className="w-3 h-3 shrink-0" />
+                                                                    انتظار صف: {callSummary.totalQueueWaitFormatted}
+                                                                </span>
+                                                                {callSummary.longestCall && (
+                                                                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60">
+                                                                        <Trophy className="w-3 h-3 shrink-0" />
+                                                                        طولانی‌ترین: {callSummary.longestCall.responderName} ({callSummary.longestCall.durationFormatted})
+                                                                    </span>
+                                                                )}
+                                                                {callSummary.responders.length > 0 && (
+                                                                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/60">
+                                                                        <Users className="w-3 h-3 shrink-0" />
+                                                                        {callSummary.responders
+                                                                            .slice(0, 2)
+                                                                            .map((r) => `${r.name} ${formatPercentFa(r.callSharePercent)}`)
+                                                                            .join(' • ')}
+                                                                        {callSummary.responders.length > 2 ? ` (+${(callSummary.responders.length - 2).toLocaleString('fa-IR')})` : ''}
+                                                                    </span>
+                                                                )}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => toggleCallRowExpanded(user.id)}
+                                                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-black bg-slate-100 hover:bg-sky-100 dark:bg-slate-700 dark:hover:bg-sky-900/50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 transition"
+                                                                >
+                                                                    {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                                                    <span>{isExpanded ? 'بستن آمار' : 'جزئیات مکالمه'}</span>
+                                                                </button>
+                                                            </div>
+                                                        ) : onLoadCallAnalytics && user.Number ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleTriggerCallAnalytics(user)}
+                                                                disabled={isCallLoading}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/50 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/80 transition disabled:opacity-60 shrink-0"
+                                                                title="دریافت آمار مکالمات سانترال، پاسخگویان، سهم درصدی و زمان انتظار صف"
+                                                            >
+                                                                {isCallLoading ? (
+                                                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                                                ) : (
+                                                                    <PhoneCall className="w-3 h-3" />
+                                                                )}
+                                                                <span>{isCallLoading ? 'در حال دریافت...' : 'تحلیل مکالمات (VoIP)'}</span>
+                                                            </button>
+                                                        ) : null}
+                                                    </div>
+                                                </td>
+                                            </tr>
+
+                                            {/* Line 3 (Expandable): Full Customer VoIP Call Analytics Card */}
+                                            {isExpanded && (callSummary || isCallLoading) && (
+                                                <tr className="border-b border-slate-200/80 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/30">
+                                                    <td className="p-0"></td>
+                                                    <td colSpan={7} className="px-6 pb-4 pt-1 whitespace-normal">
+                                                        {callSummary ? (
+                                                            <CustomerCallAnalyticsCard
+                                                                summary={callSummary}
+                                                                customerName={user.FullName}
+                                                                isLoading={isCallLoading}
+                                                                onRefresh={onLoadCallAnalytics ? () => onLoadCallAnalytics(user.Number) : undefined}
+                                                                staffUsers={staffUsers}
+                                                                onAliasesChanged={onAliasesChanged}
+                                                                compact
+                                                            />
+                                                        ) : (
+                                                            <div className="py-4 px-4 rounded-xl bg-white dark:bg-slate-900 border border-sky-200/70 dark:border-sky-900/50 flex items-center gap-2 text-xs text-slate-500">
+                                                                <Loader2 className="w-4 h-4 animate-spin text-sky-500" />
+                                                                <span>در حال دریافت و تحلیل آمار مکالمات شماره {user.Number}...</span>
+                                                            </div>
+                                                        )}
+                                                    </td>
+                                                </tr>
                                             )}
-                                        </div>
-                                    </td>
-                                </tr>
+                                        </>
+                                    );
+                                })()}
                             </React.Fragment>
                         ))}
                     </tbody>
@@ -462,6 +575,61 @@ const UserTable: React.FC<UserTableProps> = ({
                                         <p className="line-clamp-2 leading-relaxed text-[11px]">{user.Decription}</p>
                                     </div>
                                 )}
+
+                                {/* Mobile VoIP Call Analytics */}
+                                {(() => {
+                                    const phone10 = normalizePhone10(user.Number);
+                                    const callSummary = phone10 && callAnalyticsByPhone10 ? callAnalyticsByPhone10[phone10] : undefined;
+                                    const isCallLoading = Boolean(phone10 && loadingCallAnalyticsPhone10?.has(phone10));
+                                    const isExpanded = expandedCallRowIds.has(user.id);
+
+                                    return (
+                                        <div className="mt-2 space-y-2" onClick={(e) => e.stopPropagation()}>
+                                            {callSummary ? (
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70">
+                                                        <Clock className="w-3 h-3" />
+                                                        {callSummary.totalTalkFormatted}
+                                                    </span>
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/70">
+                                                        <Hourglass className="w-3 h-3" />
+                                                        انتظار: {callSummary.totalQueueWaitFormatted}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => toggleCallRowExpanded(user.id)}
+                                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200"
+                                                    >
+                                                        {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                                        <span>{isExpanded ? 'بستن جزئیات مکالمه' : 'جزئیات کامل مکالمه'}</span>
+                                                    </button>
+                                                </div>
+                                            ) : onLoadCallAnalytics && user.Number ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleTriggerCallAnalytics(user)}
+                                                    disabled={isCallLoading}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/80"
+                                                >
+                                                    {isCallLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <PhoneCall className="w-3 h-3" />}
+                                                    <span>{isCallLoading ? 'در حال دریافت...' : 'تحلیل مکالمات (VoIP)'}</span>
+                                                </button>
+                                            ) : null}
+
+                                            {isExpanded && callSummary && (
+                                                <CustomerCallAnalyticsCard
+                                                    summary={callSummary}
+                                                    customerName={user.FullName}
+                                                    isLoading={isCallLoading}
+                                                    onRefresh={onLoadCallAnalytics ? () => onLoadCallAnalytics(user.Number) : undefined}
+                                                    staffUsers={staffUsers}
+                                                    onAliasesChanged={onAliasesChanged}
+                                                    compact
+                                                />
+                                            )}
+                                        </div>
+                                    );
+                                })()}
                             </div>
                             
                             <div className="flex flex-col gap-2">
