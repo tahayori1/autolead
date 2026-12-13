@@ -1537,8 +1537,9 @@ export const analyzePeriodRespondersTrend = (
         datePreset === 'yesterday' ||
         Boolean(
             datePreset === 'custom' &&
-                dateRange?.startMs !== null &&
-                dateRange?.endMs !== null &&
+                dateRange &&
+                typeof dateRange.startMs === 'number' &&
+                typeof dateRange.endMs === 'number' &&
                 toLocalDayKey(dateRange.startMs) === toLocalDayKey(dateRange.endMs)
         );
 
@@ -1737,8 +1738,9 @@ export const analyzePeriodRespondersTrend = (
     if (
         !isSingleCalendarDaySelection &&
         hasActiveDateRange &&
-        dateRange?.startMs !== null &&
-        dateRange?.endMs !== null
+        dateRange &&
+        typeof dateRange.startMs === 'number' &&
+        typeof dateRange.endMs === 'number'
     ) {
         usedContinuousBounds = fillContinuousDays(dateRange.startMs, dateRange.endMs, 92);
     }
@@ -1950,8 +1952,8 @@ export const analyzePeriodRespondersTrend = (
             Boolean(
                 datePreset === 'custom' &&
                     dateRange &&
-                    (dateRange.startMs === null ||
-                        dateRange.endMs === null ||
+                    (typeof dateRange.startMs !== 'number' ||
+                        typeof dateRange.endMs !== 'number' ||
                         toLocalDayKey(dateRange.startMs) !== toLocalDayKey(dateRange.endMs))
             ));
 

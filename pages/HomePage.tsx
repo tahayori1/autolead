@@ -17,13 +17,24 @@ interface HomePageProps {
 const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
     const [announcements, setAnnouncements] = useState<Announcement[]>([]);
     const [loading, setLoading] = useState(true);
+    const [fetchError, setFetchError] = useState<string | null>(null);
     const [viewingAnnouncement, setViewingAnnouncement] = useState<Announcement | null>(null);
 
-    useEffect(() => {
+    const loadAnnouncements = () => {
+        setLoading(true);
+        setFetchError(null);
         getAnnouncements()
             .then(data => setAnnouncements(Array.isArray(data) ? data : []))
-            .catch(err => console.error("Error fetching announcements:", err))
+            .catch(err => {
+                console.warn("Could not load announcements:", err?.message || err);
+                setFetchError('دریافت اطلاعیه‌ها از سرور با خطا مواجه شد.');
+                setAnnouncements([]);
+            })
             .finally(() => setLoading(false));
+    };
+
+    useEffect(() => {
+        loadAnnouncements();
     }, []);
 
     const persianDate = useMemo(() => {
@@ -175,6 +186,18 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
                         <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-400 text-xs">
                             <div className="w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin"></div>
                             <span>در حال بارگذاری اطلاعیه‌های سازمانی...</span>
+                        </div>
+                    ) : fetchError ? (
+                        <div className="py-14 text-center text-slate-500 dark:text-slate-400 text-xs space-y-3">
+                            <Megaphone className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                            <p>{fetchError}</p>
+                            <button
+                                type="button"
+                                onClick={loadAnnouncements}
+                                className="px-4 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300 font-bold border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
+                            >
+                                تلاش مجدد
+                            </button>
                         </div>
                     ) : announcements.length === 0 ? (
                         <div className="py-16 text-center text-slate-400 text-xs space-y-2">

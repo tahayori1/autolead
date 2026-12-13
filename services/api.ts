@@ -1384,10 +1384,27 @@ try {
 
 export const getAnnouncements = async (): Promise<Announcement[]> => {
     ensureOnline();
-    const response = await fetch(ANNOUNCEMENTS_URL, { 
-        method: 'GET',
-        headers: getAuthHeaders(),
-    });
+    let response: Response;
+    try {
+        response = await fetchWithTimeout(
+            ANNOUNCEMENTS_URL,
+            {
+                method: 'GET',
+                headers: getAuthHeaders(),
+            },
+            15000
+        );
+    } catch (firstErr) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        response = await fetchWithTimeout(
+            ANNOUNCEMENTS_URL,
+            {
+                method: 'GET',
+                headers: getAuthHeaders(),
+            },
+            15000
+        );
+    }
     const data = await handleResponse(response);
     let items: any[] = [];
     if (Array.isArray(data)) {
