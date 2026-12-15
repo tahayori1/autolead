@@ -41,6 +41,11 @@ import {
     resolveCrmDateRange,
 } from '../utils/customerCallAnalytics';
 import { buildCustomerSurveyIndex } from '../utils/customerSurveyAnalytics';
+import {
+    CRM_TICKETS_UPDATED_EVENT,
+    evaluateTicketSla,
+    getCustomerTickets,
+} from '../utils/crmRequestsStore';
 
 // Declare moment from global scope (loaded via CDN in index.html)
 declare const moment: any;
@@ -91,7 +96,9 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const [modalFullUser, setModalFullUser] = useState<User | null>(null);
     const [modalLoading, setModalLoading] = useState<boolean>(false);
     const [modalError, setModalError] = useState<string | null>(null);
-    const [modalInitialTab, setModalInitialTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS'>('COMBINED_HISTORY');
+    const [modalInitialTab, setModalInitialTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'REQUESTS_COMPLAINTS'>('COMBINED_HISTORY');
+
+    const [ticketsRevision, setTicketsRevision] = useState<number>(0);
 
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState<boolean>(false);
     const [userToDelete, setUserToDelete] = useState<number | null>(null);
@@ -113,6 +120,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         activityFilter: 'all',
         meetingFilter: 'all',
         surveyFilter: 'all',
+        ticketFilter: 'all',
         province: '',
         city: '',
         crmPerson: 'all',
@@ -604,8 +612,13 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         const handleRefresh = () => {
             handleManualRefresh();
         };
+        const handleTicketsUpdated = () => setTicketsRevision((v) => v + 1);
         window.addEventListener('app-refresh', handleRefresh);
-        return () => window.removeEventListener('app-refresh', handleRefresh);
+        window.addEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdated);
+        return () => {
+            window.removeEventListener('app-refresh', handleRefresh);
+            window.removeEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdated);
+        };
     }, [handleManualRefresh]);
 
     useEffect(() => {
@@ -687,6 +700,30 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const surveyIndex = useMemo(() => {
         return buildCustomerSurveyIndex(users, customerJournals, activeDateRange);
     }, [users, customerJournals, activeDateRange]);
+
+    const { ticketStatsByUserId, ticketCounts } = useMemo(() => {
+        const tickets = getCustomerTickets();
+        const byUserId: Record<number, { openCount: number; overdueCount: number; totalCount: number }> = {};
+        let totalOpen = 0;
+        let overdue = 0;
+        tickets.forEach((t) => {
+            const sla = evaluateTicketSla(t);
+            const uid = Number(t.userId);
+            if (!byUserId[uid]) {
+                byUserId[uid] = { openCount: 0, overdueCount: 0, totalCount: 0 };
+            }
+            byUserId[uid].totalCount += 1;
+            if (sla.isOpen) {
+                byUserId[uid].openCount += 1;
+                totalOpen += 1;
+                if (sla.isOverdue) {
+                    byUserId[uid].overdueCount += 1;
+                    overdue += 1;
+                }
+            }
+        });
+        return { ticketStatsByUserId: byUserId, ticketCounts: { totalOpen, overdue } };
+    }, [ticketsRevision]);
 
     const callAnalyticsByPhone10 = useMemo<Record<string, CustomerCallAnalyticsSummary>>(() => {
         const aliases = getResponderAliases();
@@ -918,9 +955,18 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 surveyMatch = Boolean(surveyProfile?.hasRegistrationSurvey);
             }
 
-            return queryMatch && carModelMatch && referenceMatch && statusMatch && provinceMatch && cityMatch && crmPersonMatch && lastEditedByMatch && myLeadsMatch && staffMatch && activityMatch && meetingMatch && dateMatch && surveyMatch;
+            // Ticket / Complaint Filter logic
+            const ticketStat = ticketStatsByUserId[Number(user.id)];
+            let ticketMatch = true;
+            if (filters.ticketFilter === 'has_open_ticket') {
+                ticketMatch = Boolean(ticketStat && ticketStat.openCount > 0);
+            } else if (filters.ticketFilter === 'overdue_ticket') {
+                ticketMatch = Boolean(ticketStat && ticketStat.overdueCount > 0);
+            }
+
+            return queryMatch && carModelMatch && referenceMatch && statusMatch && provinceMatch && cityMatch && crmPersonMatch && lastEditedByMatch && myLeadsMatch && staffMatch && activityMatch && meetingMatch && dateMatch && surveyMatch && ticketMatch;
         });
-    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10, surveyIndex]);
+    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10, surveyIndex, ticketStatsByUserId]);
 
     const sortedUsers = useMemo(() => {
         let usersCopy = [...filteredUsers];
@@ -1157,7 +1203,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
 
     const handleViewDetails = async (
         lead: User,
-        initialTab: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' = 'COMBINED_HISTORY'
+        initialTab: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'REQUESTS_COMPLAINTS' = 'COMBINED_HISTORY'
     ) => {
         setModalInitialTab(initialTab);
         setIsDetailModalOpen(true);
@@ -1790,6 +1836,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                         totalLoadedCount={users.length}
                         statusCounts={statusCounts}
                         surveyCounts={surveyIndex.counts}
+                        ticketCounts={ticketCounts}
                         isLoadingSurveyData={isLoadingSurveyData}
                         onOpenAdvanced={loadAdvancedFilterOptions}
                         isLoadingFilterOptions={isLoadingFilterOptions}
@@ -1807,6 +1854,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                                 activityFilter: 'all', 
                                 meetingFilter: 'all',
                                 surveyFilter: 'all',
+                                ticketFilter: 'all',
                                 province: '',
                                 city: '',
                                 crmPerson: 'all',
@@ -1857,6 +1905,8 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             onAliasesChanged={() => setAliasRevision((v) => v + 1)}
                             surveyByUserId={surveyIndex.byUserId}
                             onOpenCustomerSurvey={(u) => handleViewDetails(u, 'SURVEYS')}
+                            ticketStatsByUserId={ticketStatsByUserId}
+                            onOpenCustomerTickets={(u) => handleViewDetails(u, 'REQUESTS_COMPLAINTS')}
                         />
                         {totalPages > 1 && (
                             <Pagination

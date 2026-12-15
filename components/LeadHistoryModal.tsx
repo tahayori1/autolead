@@ -55,9 +55,25 @@ import {
     Headphones,
     PhoneCall,
     RefreshCw,
-    CloudUpload
+    CloudUpload,
+    MessageSquareWarning,
+    Sliders
 } from 'lucide-react';
 import { DocumentUploadsPanel } from './common/DocumentUploadsPanel';
+import { CustomerRequestsTab } from './CustomerRequestsTab';
+import { QuestionnaireSettingsModal } from './QuestionnaireSettingsModal';
+import {
+    CRM_TICKETS_UPDATED_EVENT,
+    evaluateTicketSla,
+    getCustomerTickets,
+} from '../utils/crmRequestsStore';
+import {
+    SURVEY_TEMPLATES_UPDATED_EVENT,
+    getSurveyTemplates,
+} from '../utils/surveyTemplatesStore';
+import { getAdChannels } from '../utils/marketingStrategyStore';
+import { normalizePhone10, toEnglishDigits } from '../utils/customerCallAnalytics';
+import type { SurveyTemplate } from '../types';
 
 interface LeadDetailHistoryModalProps {
     isOpen: boolean;
@@ -78,7 +94,7 @@ interface LeadDetailHistoryModalProps {
     hasPrevious?: boolean;
     hasNext?: boolean;
     onNavigate?: (direction: 'prev' | 'next') => void;
-    initialTab?: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'DOCUMENTS';
+    initialTab?: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'REQUESTS_COMPLAINTS' | 'DOCUMENTS';
     staffUsers?: StaffUser[];
     onTelephonyLogsLoaded?: (phoneNumber: string, logs: TelephonyCallLog[]) => void;
     dateRange?: DateRangeMs | null;
@@ -97,9 +113,16 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
     onStatusChange, onUserUpdate, hasPrevious = false, hasNext = false, onNavigate,
     initialTab, staffUsers: propStaffUsers, onTelephonyLogsLoaded, dateRange = null
 }) => {
-    const [activeTab, setActiveTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'DOCUMENTS'>('COMBINED_HISTORY');
-    const [surveySubTab, setSurveySubTab] = useState<'REGISTRATION' | 'DELIVERY' | 'DELIVERY_STATS'>('REGISTRATION');
+    const [activeTab, setActiveTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'REQUESTS_COMPLAINTS' | 'DOCUMENTS'>('COMBINED_HISTORY');
+    const [surveySubTab, setSurveySubTab] = useState<'REGISTRATION' | 'DELIVERY' | 'CUSTOM' | 'DELIVERY_STATS'>('REGISTRATION');
     const [copiedStats, setCopiedStats] = useState(false);
+    const [isQuestionnaireSettingsOpen, setIsQuestionnaireSettingsOpen] = useState(false);
+    const [surveyTemplates, setSurveyTemplates] = useState<SurveyTemplate[]>(() => getSurveyTemplates());
+    const [selectedCustomTemplateId, setSelectedCustomTemplateId] = useState<string>('');
+    const [customAnswers, setCustomAnswers] = useState<Record<string, string | number | null>>({});
+    const [customComment, setCustomComment] = useState('');
+    const [extraDelAnswers, setExtraDelAnswers] = useState<Record<string, number | string | null>>({});
+    const [ticketsRevision, setTicketsRevision] = useState(0);
     
     // Send Message Modal visibility
     const [isSendMessageOpen, setIsSendMessageOpen] = useState(false);
@@ -133,8 +156,16 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
 
     useEffect(() => {
         const handleAliasUpdate = () => setAliasRevision((v) => v + 1);
+        const handleTemplatesUpdate = () => setSurveyTemplates(getSurveyTemplates());
+        const handleTicketsUpdate = () => setTicketsRevision((v) => v + 1);
         window.addEventListener('voip_responder_aliases_updated', handleAliasUpdate);
-        return () => window.removeEventListener('voip_responder_aliases_updated', handleAliasUpdate);
+        window.addEventListener(SURVEY_TEMPLATES_UPDATED_EVENT, handleTemplatesUpdate);
+        window.addEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdate);
+        return () => {
+            window.removeEventListener('voip_responder_aliases_updated', handleAliasUpdate);
+            window.removeEventListener(SURVEY_TEMPLATES_UPDATED_EVENT, handleTemplatesUpdate);
+            window.removeEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdate);
+        };
     }, []);
 
     const effectiveStaffUsers = useMemo(() => {
@@ -283,13 +314,13 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
     const [regQ5Satisfaction, setRegQ5Satisfaction] = useState<'yes' | 'no' | ''>('');
     const [regComment, setRegComment] = useState('');
 
-    // Delivery Survey State (1-10)
-    const [delQ1, setDelQ1] = useState<number>(0);
-    const [delQ2, setDelQ2] = useState<number>(0);
-    const [delQ3, setDelQ3] = useState<number>(0);
-    const [delQ4, setDelQ4] = useState<number>(0);
-    const [delQ5, setDelQ5] = useState<number>(0);
-    const [delQ6, setDelQ6] = useState<number>(0);
+    // Delivery Survey State (0-10 scale; null = not yet answered)
+    const [delQ1, setDelQ1] = useState<number | null>(null);
+    const [delQ2, setDelQ2] = useState<number | null>(null);
+    const [delQ3, setDelQ3] = useState<number | null>(null);
+    const [delQ4, setDelQ4] = useState<number | null>(null);
+    const [delQ5, setDelQ5] = useState<number | null>(null);
+    const [delQ6, setDelQ6] = useState<number | null>(null);
     const [delComment, setDelComment] = useState('');
 
     // Manual Call Log Form State
@@ -849,13 +880,14 @@ ${changes.join('\n')}`,
     };
 
     const resetDelSurvey = () => {
-        setDelQ1(0);
-        setDelQ2(0);
-        setDelQ3(0);
-        setDelQ4(0);
-        setDelQ5(0);
-        setDelQ6(0);
+        setDelQ1(null);
+        setDelQ2(null);
+        setDelQ3(null);
+        setDelQ4(null);
+        setDelQ5(null);
+        setDelQ6(null);
         setDelComment('');
+        setExtraDelAnswers({});
     };
 
     const handleAddJournal = async () => {
@@ -1149,22 +1181,60 @@ ${regComment ? `توضیحات تکمیلی: ${regComment}` : ''}`;
     };
 
     const handleSaveDeliverySurvey = async () => {
-        if (!delQ1 || !delQ2 || !delQ3 || !delQ4 || !delQ5 || !delQ6) {
-            setValidationError('لطفا به تمامی سوالات از ۱ تا ۱۰ امتیاز دهید.');
+        const deliveryTemplate = surveyTemplates.find((t) => t.kind === 'delivery');
+        const activeQuestions = (deliveryTemplate?.questions || []).filter((q) => q.enabled);
+
+        // Check core questions that are enabled & required
+        const missingCore = [
+            { key: 'q1Speed', val: delQ1 },
+            { key: 'q2Process', val: delQ2 },
+            { key: 'q3Staff', val: delQ3 },
+            { key: 'q4Quality', val: delQ4 },
+            { key: 'q5Info', val: delQ5 },
+            { key: 'q6Facilities', val: delQ6 },
+        ].some((item) => {
+            const cfg = activeQuestions.find((q) => q.metricKey === item.key);
+            if (cfg && (!cfg.enabled || !cfg.required)) return false;
+            return item.val === null;
+        });
+
+        if (missingCore) {
+            setValidationError('لطفا به تمامی سوالات الزامی از ۰ تا ۱۰ امتیاز دهید.');
+            return;
+        }
+
+        const extraQuestions = activeQuestions.filter((q) => !q.metricKey);
+        const missingExtra = extraQuestions.some(
+            (q) => q.required && (extraDelAnswers[q.id] === undefined || extraDelAnswers[q.id] === null || extraDelAnswers[q.id] === '')
+        );
+        if (missingExtra) {
+            setValidationError('لطفا به سوالات تکمیلی الزامی پاسخ دهید.');
             return;
         }
 
         const userId = fullUserDetails?.id || lead?.id;
         if (!userId) return;
 
-        const content = `🚗 نظرسنجی تحویل خودرو:
-۱. رضایت از سرعت خدمات نمایندگی: [${delQ1} از ۱۰]
-۲. رضایت از فرایند تحویل خودرو (مدارک، زمان، توضیحات هنگام تحویل): [${delQ2} از ۱۰]
-۳. رضایت از برخورد و پاسخگویی پرسنل نمایندگی: [${delQ3} از ۱۰]
-۴. رضایت از سلامت و کیفیت خودرو تحویل‌شده: [${delQ4} از ۱۰]
-۵. رضایت از اطلاع‌رسانی نمایندگی (تماس‌ها، پیامک‌ها و توضیحات): [${delQ5} از ۱۰]
-۶. رضایت از امکانات رفاهی نمایندگی (اتاق انتظار، نوشیدنی، پارکینگ): [${delQ6} از ۱۰]
-${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
+        const qText = (metricKey: string, fallback: string) =>
+            activeQuestions.find((q) => q.metricKey === metricKey)?.text || fallback;
+
+        const lines: string[] = ['🚗 نظرسنجی تحویل خودرو:'];
+        if (delQ1 !== null) lines.push(`${qText('q1Speed', '۱. رضایت از سرعت خدمات نمایندگی')}: [${delQ1} از ۱۰]`);
+        if (delQ2 !== null) lines.push(`${qText('q2Process', '۲. رضایت از فرایند تحویل خودرو (مدارک، زمان، توضیحات هنگام تحویل)')}: [${delQ2} از ۱۰]`);
+        if (delQ3 !== null) lines.push(`${qText('q3Staff', '۳. رضایت از برخورد و پاسخگویی پرسنل نمایندگی')}: [${delQ3} از ۱۰]`);
+        if (delQ4 !== null) lines.push(`${qText('q4Quality', '۴. رضایت از سلامت و کیفیت خودرو تحویل‌شده')}: [${delQ4} از ۱۰]`);
+        if (delQ5 !== null) lines.push(`${qText('q5Info', '۵. رضایت از اطلاع‌رسانی نمایندگی (تماس‌ها، پیامک‌ها و توضیحات)')}: [${delQ5} از ۱۰]`);
+        if (delQ6 !== null) lines.push(`${qText('q6Facilities', '۶. رضایت از امکانات رفاهی نمایندگی (اتاق انتظار، نوشیدنی، پارکینگ)')}: [${delQ6} از ۱۰]`);
+
+        extraQuestions.forEach((q) => {
+            const ans = extraDelAnswers[q.id];
+            if (ans === undefined || ans === null || ans === '') return;
+            lines.push(q.type === 'scale_0_10' ? `- ${q.text}: [${ans} از ۱۰]` : `- ${q.text}: ${ans}`);
+        });
+        if (delComment) {
+            lines.push(`توضیحات تکمیلی: ${delComment}`);
+        }
+        const content = lines.join('\n');
 
         setIsJournalSending(true);
         try {
@@ -1181,6 +1251,68 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
         } catch (e) {
             console.error("Failed to save survey", e);
             setValidationError('خطا در ذخیره‌سازی نظرسنجی.');
+        } finally {
+            setIsJournalSending(false);
+        }
+    };
+
+    const handleSaveCustomSurvey = async () => {
+        const customTemplates = surveyTemplates.filter((t) => t.kind === 'custom' && t.enabled);
+        const activeTpl = customTemplates.find((t) => t.id === selectedCustomTemplateId) || customTemplates[0];
+        if (!activeTpl) {
+            setValidationError('هیچ پرسشنامه سفارشی فعالی انتخاب نشده است.');
+            return;
+        }
+        const enabledQuestions = activeTpl.questions.filter((q) => q.enabled);
+        const missing = enabledQuestions.some((q) => {
+            if (!q.required) return false;
+            const v = customAnswers[q.id];
+            return v === undefined || v === null || String(v).trim() === '';
+        });
+        if (missing) {
+            setValidationError('لطفا به تمامی سوالات الزامی پرسشنامه پاسخ دهید.');
+            return;
+        }
+
+        const userId = fullUserDetails?.id || lead?.id;
+        if (!userId) return;
+
+        const numericScores: number[] = [];
+        const lines: string[] = [`📋 گزارش نظرسنجی: ${activeTpl.title}`];
+        enabledQuestions.forEach((q) => {
+            const ans = customAnswers[q.id];
+            if (ans === undefined || ans === null || String(ans).trim() === '') return;
+            if (q.type === 'scale_0_10' && typeof ans === 'number') {
+                numericScores.push(ans);
+                lines.push(`- ${q.text}: [${ans} از ۱۰]`);
+            } else {
+                lines.push(`- ${q.text}: ${ans}`);
+            }
+        });
+        if (numericScores.length > 0) {
+            const avg = Number((numericScores.reduce((a, b) => a + b, 0) / numericScores.length).toFixed(1));
+            lines.push(`⭐️ میانگین امتیاز: ${avg} از ۱۰`);
+        }
+        if (customComment.trim()) {
+            lines.push(`توضیحات تکمیلی: ${customComment.trim()}`);
+        }
+
+        setIsJournalSending(true);
+        try {
+            await createCustomerJournal({
+                userId,
+                content: lines.join('\n'),
+                author: currentUser?.full_name || currentUser?.username || 'کاربر سیستم'
+            });
+            setCustomAnswers({});
+            setCustomComment('');
+            fetchJournals();
+            window.dispatchEvent(new Event('crm_customer_journals_updated'));
+            setValidationError(null);
+            alert('پرسشنامه نظرسنجی با موفقیت ثبت شد.');
+        } catch (e) {
+            console.error('Failed to save custom survey', e);
+            setValidationError('خطا در ذخیره‌سازی پرسشنامه.');
         } finally {
             setIsJournalSending(false);
         }
@@ -1518,19 +1650,27 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
     // Scan for submitted surveys in journals list
     const historicalRegSurveys = journals.filter(j => (j?.content || '').toString().includes('📝 گزارش نظرسنجی ثبت‌نام / خرید'));
     const historicalDelSurveys = journals.filter(j => (j?.content || '').toString().includes('🚗 نظرسنجی تحویل خودرو'));
+    const historicalCustomSurveys = journals.filter(j => (j?.content || '').toString().includes('📋 گزارش نظرسنجی'));
 
-    // Parser for delivery survey entries
+    // Parser for delivery survey entries (supports 0-10 scale accurately)
     const parseDeliverySurvey = (journal: CustomerJournal) => {
-        const content = (journal?.content || '').toString();
+        const content = toEnglishDigits((journal?.content || '').toString());
         if (!content.includes('🚗 نظرسنجی تحویل خودرو')) return null;
-        
+
         const lines = content.split('\n');
-        let q1 = 0, q2 = 0, q3 = 0, q4 = 0, q5 = 0, q6 = 0;
+        let q1: number | null = null;
+        let q2: number | null = null;
+        let q3: number | null = null;
+        let q4: number | null = null;
+        let q5: number | null = null;
+        let q6: number | null = null;
         let comment = '';
 
-        const extractScore = (str: string): number => {
-            const match = str.match(/\[(\d+)\s*(?:از|\/)\s*۱۰\]/) || str.match(/(\d+)\s*(?:از|\/)\s*۱۰/);
-            return match ? parseInt(match[1], 10) : 0;
+        const extractScore = (str: string): number | null => {
+            const match = str.match(/\[(\d+)\s*(?:از|\/)\s*10\]/) || str.match(/(\d+)\s*(?:از|\/)\s*10/);
+            if (!match) return null;
+            const v = parseInt(match[1], 10);
+            return Number.isFinite(v) && v >= 0 && v <= 10 ? v : null;
         };
 
         lines.forEach(line => {
@@ -1538,7 +1678,7 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
             if (l.includes('سرعت')) {
                 q1 = extractScore(l);
             } else if (l.includes('فرایند') || l.includes('تحویل خودرو') || l.includes('مدارک') || l.includes('توضیحات هنگام')) {
-                q2 = extractScore(l);
+                if (!l.startsWith('🚗')) q2 = extractScore(l);
             } else if (l.includes('برخورد') || l.includes('پاسخگویی') || l.includes('پرسنل')) {
                 q3 = extractScore(l);
             } else if (l.includes('سلامت') || l.includes('کیفیت')) {
@@ -1553,27 +1693,33 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
         });
 
         // Fallback: match bracket scores sequentially if names changed
-        if (q1 === 0 && q2 === 0 && q3 === 0 && q4 === 0 && q5 === 0 && q6 === 0) {
-            const allMatches = [...content.matchAll(/\[(\d+)\s*(?:از|\/)\s*۱۰\]/g)].map(m => parseInt(m[1], 10));
+        if (q1 === null && q2 === null && q3 === null && q4 === null && q5 === null && q6 === null) {
+            const allMatches = [...content.matchAll(/\[(\d+)\s*(?:از|\/)\s*10\]/g)]
+                .map(m => parseInt(m[1], 10))
+                .filter(v => Number.isFinite(v) && v >= 0 && v <= 10);
             if (allMatches.length >= 6) {
                 [q1, q2, q3, q4, q5, q6] = allMatches;
             }
         }
 
-        const validScores = [q1, q2, q3, q4, q5, q6].filter(s => s > 0);
-        const averageScore = validScores.length > 0 ? Number((validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(1)) : 0;
+        const rawScores: (number | null)[] = [q1, q2, q3, q4, q5, q6];
+        const validScores = rawScores.filter((s): s is number => s !== null && s >= 0 && s <= 10);
+        const hasNumericScores = validScores.length > 0;
+        const averageScore = hasNumericScores ? Number((validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(1)) : 0;
         const csiPercentage = Math.round((averageScore / 10) * 100);
 
         return {
             id: journal.id,
             createdAt: journal.createdAt,
             author: journal.author,
-            q1Speed: q1,
-            q2Process: q2,
-            q3Staff: q3,
-            q4Quality: q4,
-            q5Info: q5,
-            q6Facilities: q6,
+            q1Speed: q1 ?? 0,
+            q2Process: q2 ?? 0,
+            q3Staff: q3 ?? 0,
+            q4Quality: q4 ?? 0,
+            q5Info: q5 ?? 0,
+            q6Facilities: q6 ?? 0,
+            rawScores,
+            hasNumericScores,
             averageScore,
             csiPercentage,
             comment,
@@ -1591,6 +1737,8 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
         q4Quality: number;
         q5Info: number;
         q6Facilities: number;
+        rawScores: (number | null)[];
+        hasNumericScores: boolean;
         averageScore: number;
         csiPercentage: number;
         comment: string;
@@ -1601,13 +1749,16 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
     const deliveryStatsSummary = (() => {
         if (parsedDeliverySurveys.length === 0) return null;
 
-        const count = parsedDeliverySurveys.length;
-        const avgQ1 = Number((parsedDeliverySurveys.reduce((sum, s) => sum + (s.q1Speed || 0), 0) / count).toFixed(1));
-        const avgQ2 = Number((parsedDeliverySurveys.reduce((sum, s) => sum + (s.q2Process || 0), 0) / count).toFixed(1));
-        const avgQ3 = Number((parsedDeliverySurveys.reduce((sum, s) => sum + (s.q3Staff || 0), 0) / count).toFixed(1));
-        const avgQ4 = Number((parsedDeliverySurveys.reduce((sum, s) => sum + (s.q4Quality || 0), 0) / count).toFixed(1));
-        const avgQ5 = Number((parsedDeliverySurveys.reduce((sum, s) => sum + (s.q5Info || 0), 0) / count).toFixed(1));
-        const avgQ6 = Number((parsedDeliverySurveys.reduce((sum, s) => sum + (s.q6Facilities || 0), 0) / count).toFixed(1));
+        const avgDim = (idx: number) => {
+            const vals = parsedDeliverySurveys.map((s) => s.rawScores[idx]).filter((v): v is number => v !== null);
+            return vals.length > 0 ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)) : 0;
+        };
+        const avgQ1 = avgDim(0);
+        const avgQ2 = avgDim(1);
+        const avgQ3 = avgDim(2);
+        const avgQ4 = avgDim(3);
+        const avgQ5 = avgDim(4);
+        const avgQ6 = avgDim(5);
 
         const overallAvg = Number(((avgQ1 + avgQ2 + avgQ3 + avgQ4 + avgQ5 + avgQ6) / 6).toFixed(1));
         const overallCsi = Math.round((overallAvg / 10) * 100);
@@ -1663,7 +1814,7 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
             },
         ];
 
-        const allScores = parsedDeliverySurveys.flatMap(s => [s.q1Speed, s.q2Process, s.q3Staff, s.q4Quality, s.q5Info, s.q6Facilities]).filter(s => s > 0);
+        const allScores = parsedDeliverySurveys.flatMap(s => s.rawScores).filter((s): s is number => s !== null && s >= 0 && s <= 10);
         const excellentCount = allScores.filter(s => s >= 9).length;
         const goodCount = allScores.filter(s => s >= 7 && s <= 8).length;
         const mediumCount = allScores.filter(s => s >= 5 && s <= 6).length;
@@ -1687,7 +1838,7 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
         }
 
         return {
-            totalSurveys: count,
+            totalSurveys: parsedDeliverySurveys.length,
             overallAvg,
             overallCsi,
             dimensions,
@@ -1730,28 +1881,55 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
     };
 
     const RatingSelector: React.FC<{
-        value: number;
+        value: number | null;
         onChange: (val: number) => void;
     }> = ({ value, onChange }) => {
         return (
             <div className="flex flex-wrap gap-1.5 mt-1">
-                {Array.from({ length: 10 }, (_, i) => i + 1).map((score) => (
+                {Array.from({ length: 11 }, (_, i) => i).map((score) => (
                     <button
                         key={score}
                         type="button"
                         onClick={() => onChange(score)}
-                        className={`w-9 h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center border ${
+                        className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl text-xs font-bold transition-all flex items-center justify-center border ${
                             value === score
-                                ? 'bg-sky-600 border-sky-600 text-white shadow-md scale-105'
+                                ? score <= 4
+                                    ? 'bg-rose-600 border-rose-600 text-white shadow-md scale-105'
+                                    : score <= 6
+                                    ? 'bg-amber-500 border-amber-500 text-white shadow-md scale-105'
+                                    : 'bg-sky-600 border-sky-600 text-white shadow-md scale-105'
                                 : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                         }`}
                     >
-                        {score}
+                        {score.toLocaleString('fa-IR')}
                     </button>
                 ))}
             </div>
         );
     };
+
+    // Tickets summary badge for this customer
+    const userTicketStats = (() => {
+        void ticketsRevision;
+        const p10 = normalizePhone10(targetUser?.Number || leadNumber);
+        const list = getCustomerTickets().filter((t) => {
+            if (targetUser?.id && t.userId && Number(t.userId) === Number(targetUser.id)) return true;
+            if (p10 && normalizePhone10(t.customerNumber) === p10) return true;
+            return false;
+        });
+        let openCount = 0;
+        let overdueCount = 0;
+        list.forEach((t) => {
+            const sla = evaluateTicketSla(t);
+            if (sla.isOpen) openCount += 1;
+            if (sla.isOverdue) overdueCount += 1;
+        });
+        return { total: list.length, openCount, overdueCount };
+    })();
+
+    const availableAdChannels = getAdChannels();
+    const deliveryTemplateConfig = surveyTemplates.find((t) => t.kind === 'delivery');
+    const customSurveyTemplates = surveyTemplates.filter((t) => t.kind === 'custom' && t.enabled);
 
     return (
         <>
@@ -1840,44 +2018,61 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                         </div>
                         
                         {/* Tab Switcher */}
-                        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl gap-1">
+                        <div className="flex flex-wrap bg-slate-100 dark:bg-slate-800 p-1 rounded-xl gap-1">
                             <button
                                 onClick={() => setActiveTab('COMBINED_HISTORY')}
-                                className={`flex-1 py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
+                                className={`flex-1 min-w-[70px] py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
                                     activeTab === 'COMBINED_HISTORY' 
                                         ? 'bg-white dark:bg-slate-700 text-slate-850 dark:text-white shadow-sm' 
                                         : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
                                 }`}
                             >
                                 <FileText className="w-4 h-4" />
-                                <span className="hidden xs:inline">تاریخچه و گزارشات</span>
-                                <span className="xs:hidden">تاریخچه</span>
+                                <span className="hidden xs:inline">تاریخچه</span>
                             </button>
                             <button
                                 onClick={() => setActiveTab('EDIT_LEAD')}
-                                className={`flex-1 py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
+                                className={`flex-1 min-w-[70px] py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
                                     activeTab === 'EDIT_LEAD' 
                                         ? 'bg-white dark:bg-slate-700 text-slate-850 dark:text-white shadow-sm' 
                                         : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
                                 }`}
                             >
                                 <Edit className="w-4 h-4 text-indigo-500" />
-                                <span>ویرایش مشخصات</span>
+                                <span>ویرایش</span>
                             </button>
                             <button
                                 onClick={() => setActiveTab('BEHAVIOR_RATING')}
-                                className={`flex-1 py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
+                                className={`flex-1 min-w-[70px] py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
                                     activeTab === 'BEHAVIOR_RATING' 
                                         ? 'bg-white dark:bg-slate-700 text-slate-850 dark:text-white shadow-sm' 
                                         : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
                                 }`}
                             >
                                 <Star className="w-4 h-4 text-amber-500" />
-                                <span>امتیازدهی اخلاق</span>
+                                <span>امتیاز اخلاق</span>
+                            </button>
+                            <button
+                                onClick={() => setActiveTab('REQUESTS_COMPLAINTS')}
+                                className={`flex-1 min-w-[85px] py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
+                                    activeTab === 'REQUESTS_COMPLAINTS' 
+                                        ? 'bg-white dark:bg-slate-700 text-slate-850 dark:text-white shadow-sm' 
+                                        : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                                }`}
+                            >
+                                <MessageSquareWarning className="w-4 h-4 text-rose-500" />
+                                <span>درخواست و شکایت</span>
+                                {userTicketStats.openCount > 0 && (
+                                    <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-mono font-black text-white ${
+                                        userTicketStats.overdueCount > 0 ? 'bg-rose-600' : 'bg-amber-500'
+                                    }`}>
+                                        {userTicketStats.openCount.toLocaleString('fa-IR')}
+                                    </span>
+                                )}
                             </button>
                             <button
                                 onClick={() => setActiveTab('SURVEYS')}
-                                className={`flex-1 py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
+                                className={`flex-1 min-w-[70px] py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
                                     activeTab === 'SURVEYS' 
                                         ? 'bg-white dark:bg-slate-700 text-slate-850 dark:text-white shadow-sm' 
                                         : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
@@ -1888,14 +2083,14 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                             </button>
                             <button
                                 onClick={() => setActiveTab('DOCUMENTS')}
-                                className={`flex-1 py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
+                                className={`flex-1 min-w-[70px] py-2 text-[10px] sm:text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 ${
                                     activeTab === 'DOCUMENTS' 
                                         ? 'bg-white dark:bg-slate-700 text-slate-850 dark:text-white shadow-sm' 
                                         : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
                                 }`}
                             >
                                 <CloudUpload className="w-4 h-4 text-sky-500" />
-                                <span>مدارک هویتی</span>
+                                <span>مدارک</span>
                             </button>
                         </div>
                     </header>
@@ -1960,89 +2155,102 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                         {activeTab === 'COMBINED_HISTORY' && (
                             <div className="space-y-4">
                                 {/* Customer Header Info */}
-                                <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-150 dark:border-slate-850 shadow-sm space-y-3">
+                                <div className="p-3.5 bg-gradient-to-br from-white to-slate-50/80 dark:from-slate-900 dark:to-slate-900/90 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-3">
                                     <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
                                         <div className="flex items-center gap-2">
-                                            <span className="w-2.5 h-2.5 rounded-full bg-sky-500 animate-pulse" />
-                                            <span className="text-xs font-black text-slate-800 dark:text-white">مشخصات و اطلاعات سرنخ مشتری</span>
+                                            <span className="w-2.5 h-2.5 rounded-full bg-indigo-500 animate-pulse" />
+                                            <span className="text-xs font-black text-slate-800 dark:text-white tracking-wide">مشخصات و اطلاعات سرنخ مشتری</span>
                                         </div>
                                         <button
                                             type="button"
                                             onClick={() => setActiveTab('EDIT_LEAD')}
-                                            className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center gap-1.5 bg-indigo-50 dark:bg-indigo-950/50 px-2.5 py-1.5 rounded-xl border border-indigo-200/80 dark:border-indigo-850 transition hover:bg-indigo-100 dark:hover:bg-indigo-900"
+                                            className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center gap-1.5 bg-indigo-50/80 dark:bg-indigo-950/50 px-3 py-1.5 rounded-xl border border-indigo-200/80 dark:border-indigo-800 transition shadow-xs hover:bg-indigo-100"
                                             title="ویرایش مشخصات، خودرو، شهر، استان، مرجع و توضیحات"
                                         >
                                             <Edit className="w-3.5 h-3.5" />
-                                            <span>ویرایش مشخصات و توضیحات</span>
+                                            <span>ویرایش مشخصات</span>
                                         </button>
                                     </div>
 
                                     {targetUser && (targetUser.FullName || targetUser.Number || targetUser.id) ? (
-                                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 text-xs">
-                                            <DetailItem label="خودروی درخواستی" value={targetUser.CarModel || (targetUser as any).carModel || '-'} />
-                                            <DetailItem label="پاسخگوی تماس" value={
-                                                <span className="inline-flex items-center gap-1 font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 rounded-md border border-sky-200/80 dark:border-sky-800/80">
-                                                    <Headphones className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                                                    {targetUser.crmPerson || 'ثبت نشده'}
-                                                </span>
-                                            } />
-                                            <DetailItem label="تماس‌های موفق" value={
-                                                <span className="inline-flex items-center gap-1 font-bold font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-200/80 dark:border-emerald-800/80">
-                                                    <PhoneCall className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                                                    {(() => {
-                                                        const voipSuccessCount = getUniqueTelephonyGroups().filter(g => g.isAnswered).length;
-                                                        const count = (targetUser.successful_calls !== null && targetUser.successful_calls !== undefined && targetUser.successful_calls > 0)
-                                                            ? targetUser.successful_calls
-                                                            : (voipSuccessCount > 0 ? voipSuccessCount : (targetUser.successful_calls ?? 0));
-                                                        return count.toLocaleString('fa-IR');
-                                                    })()} تماس
-                                                </span>
-                                            } />
-                                            <DetailItem label="آخرین تماس موفق" value={(() => {
-                                                if (targetUser.last_successful_call) return formatDate(targetUser.last_successful_call);
-                                                const latestVoip = getUniqueTelephonyGroups().find(g => g.isAnswered)?.primary;
-                                                if (latestVoip?.callTime) return formatDate(latestVoip.callTime);
-                                                return '-';
-                                            })()} />
-                                            {telephonyLogs.length > 0 && (
-                                                <DetailItem label="سوابق سانترال VoIP" value={
-                                                    <span className="inline-flex items-center gap-1 font-bold font-mono text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 rounded-md border border-sky-200/80 dark:border-sky-800/80">
-                                                        <Headphones className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                                                        {telephonyLogs.length.toLocaleString('fa-IR')} رکورد تماس
+                                        <div className="space-y-3">
+                                            {/* Primary Info Chips Grid */}
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 text-xs">
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">خودروی درخواستی</span>
+                                                    <span className="font-bold text-slate-800 dark:text-white text-xs truncate block">{targetUser.CarModel || (targetUser as any).carModel || '-'}</span>
+                                                </div>
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">پاسخگوی تماس</span>
+                                                    <span className="inline-flex items-center gap-1 font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 rounded-md border border-sky-200/80 dark:border-sky-800/80 text-[11px]">
+                                                        <Headphones className="w-3 h-3 text-sky-500 shrink-0" />
+                                                        {targetUser.crmPerson || 'ثبت نشده'}
                                                     </span>
-                                                } />
-                                            )}
-                                            <DetailItem label="آخرین ویرایش توسط" value={
-                                                targetUser.lastEditedBy ? (
-                                                    <span className="font-semibold text-slate-800 dark:text-slate-200">
-                                                        {targetUser.lastEditedBy}
+                                                </div>
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">تماس‌های موفق</span>
+                                                    <span className="inline-flex items-center gap-1 font-bold font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-200/80 dark:border-emerald-800/80 text-[11px]">
+                                                        <PhoneCall className="w-3 h-3 text-emerald-500 shrink-0" />
+                                                        {(() => {
+                                                            const voipSuccessCount = getUniqueTelephonyGroups().filter(g => g.isAnswered).length;
+                                                            const count = (targetUser.successful_calls !== null && targetUser.successful_calls !== undefined && targetUser.successful_calls > 0)
+                                                                ? targetUser.successful_calls
+                                                                : (voipSuccessCount > 0 ? voipSuccessCount : (targetUser.successful_calls ?? 0));
+                                                            return count.toLocaleString('fa-IR');
+                                                        })()} تماس
                                                     </span>
-                                                ) : '-'
-                                            } />
-                                            <DetailItem label="استان" value={targetUser.Province || (targetUser as any).province || '-'} />
-                                            <DetailItem label="شهر" value={targetUser.City || (targetUser as any).city || '-'} />
-                                            <DetailItem label="مرجع" value={targetUser.reference || (targetUser as any).Reference || '-'} />
-                                            <DetailItem label="زمان ثبت" value={formatDate(targetUser.RegisterTime || targetUser.createdAt || (targetUser as any).crmDate)} />
-                                            <DetailItem label="آخرین فعالیت" value={formatDate(targetUser.LastAction || targetUser.updatedAt)} />
+                                                </div>
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">استان / شهر</span>
+                                                    <span className="font-semibold text-slate-800 dark:text-slate-200 text-xs truncate block">
+                                                        {targetUser.Province || (targetUser as any).province || '-'} / {targetUser.City || (targetUser as any).city || '-'}
+                                                    </span>
+                                                </div>
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">مرجع جذب</span>
+                                                    <span className="font-semibold text-indigo-600 dark:text-indigo-400 text-xs truncate block">
+                                                        {targetUser.reference || (targetUser as any).Reference || '-'}
+                                                    </span>
+                                                </div>
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">زمان ثبت</span>
+                                                    <span className="font-mono text-slate-700 dark:text-slate-300 text-[11px]">
+                                                        {formatDate(targetUser.RegisterTime || targetUser.createdAt || (targetUser as any).crmDate)}
+                                                    </span>
+                                                </div>
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">آخرین فعالیت</span>
+                                                    <span className="font-mono text-slate-700 dark:text-slate-300 text-[11px]">
+                                                        {formatDate(targetUser.LastAction || targetUser.updatedAt)}
+                                                    </span>
+                                                </div>
+                                                <div className="bg-white dark:bg-slate-850 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 shadow-2xs">
+                                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mb-0.5">آخرین ویرایش</span>
+                                                    <span className="font-semibold text-slate-700 dark:text-slate-300 text-xs truncate block">
+                                                        {targetUser.lastEditedBy || '-'}
+                                                    </span>
+                                                </div>
+                                            </div>
+
                                             {targetUser.failReason && (
-                                                <DetailItem label="علت شکست معامله" value={
-                                                    <span className="font-extrabold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 px-2 py-0.5 rounded border border-red-100 dark:border-red-900/30">
+                                                <div className="bg-red-50/80 dark:bg-red-950/40 p-2.5 rounded-xl border border-red-200 dark:border-red-900/50 flex items-center justify-between text-xs">
+                                                    <span className="text-red-700 dark:text-red-300 font-bold">علت شکست معامله:</span>
+                                                    <span className="font-extrabold text-red-600 dark:text-red-400 bg-white dark:bg-red-900 px-2 py-0.5 rounded shadow-2xs">
                                                         {targetUser.failReason}
                                                     </span>
-                                                } />
+                                                </div>
                                             )}
                                             {targetUser.failExplanation && (
-                                                <div className="col-span-full border-t border-slate-100 dark:border-slate-850 pt-2 mt-1">
-                                                    <DetailItem label="توضیحات تکمیلی شکست معامله" value={
-                                                        <span className="whitespace-pre-wrap text-red-600 dark:text-red-400 font-medium">
-                                                            {targetUser.failExplanation}
-                                                        </span>
-                                                    } />
+                                                <div className="bg-red-50/50 dark:bg-red-950/20 p-2.5 rounded-xl border border-red-100 dark:border-red-900/30 text-xs space-y-1">
+                                                    <span className="font-bold text-red-700 dark:text-red-300 block">توضیحات تکمیلی شکست معامله:</span>
+                                                    <p className="whitespace-pre-wrap text-red-600 dark:text-red-400 font-medium leading-relaxed">
+                                                        {targetUser.failExplanation}
+                                                    </p>
                                                 </div>
                                             )}
 
                                             {/* Descriptions Section */}
-                                            <div className="col-span-full border-t border-slate-100 dark:border-slate-800 pt-3 mt-1">
+                                            <div className="border-t border-slate-100 dark:border-slate-800 pt-2.5 mt-2">
                                                 <div className="flex items-center justify-between mb-1.5">
                                                     <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                                                         <FileText className="w-3.5 h-3.5 text-indigo-500" />
@@ -2058,7 +2266,7 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                                     </button>
                                                 </div>
                                                 {(targetUser.Decription || (targetUser as any).Description || (targetUser as any).description) ? (
-                                                    <div className="bg-slate-50/90 dark:bg-slate-850/90 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap font-sans">
+                                                    <div className="bg-slate-50 dark:bg-slate-850 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap font-sans shadow-2xs">
                                                         {targetUser.Decription || (targetUser as any).Description || (targetUser as any).description}
                                                     </div>
                                                 ) : (
@@ -2079,41 +2287,6 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                         <p className="text-slate-500 text-xs">جزئیات کامل کاربر یافت نشد.</p>
                                     )}
                                 </div>
-
-                                {/* CRM Active Date Range Sync Banner for VoIP Analytics */}
-                                {dateRange && (
-                                    <div className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                                        applyParentDateRange
-                                            ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
-                                            : 'bg-slate-100 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                                    }`}>
-                                        <div className="flex items-center gap-2 font-bold">
-                                            <Calendar className="w-4 h-4 text-sky-500 shrink-0" />
-                                            <span>
-                                                {applyParentDateRange
-                                                    ? `تحلیل مکالمات VoIP بر اساس فیلتر تاریخ فعال: ${dateRange.label}`
-                                                    : `در حال نمایش تحلیل کل سوابق تماس (بازه «${dateRange.label}» لغو شد)`}
-                                            </span>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => setApplyParentDateRange((prev) => !prev)}
-                                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
-                                        >
-                                            {applyParentDateRange ? 'نمایش کل زمان‌ها' : `بازگشت به بازه «${dateRange.label}»`}
-                                        </button>
-                                    </div>
-                                )}
-
-                                {/* VoIP Customer Call Analytics Card */}
-                                <CustomerCallAnalyticsCard
-                                    summary={telephonyAnalyticsSummary}
-                                    customerName={targetUser?.FullName || leadName}
-                                    isLoading={isTelephonyLoading}
-                                    onRefresh={() => fetchJournals(true)}
-                                    staffUsers={effectiveStaffUsers}
-                                    onAliasesChanged={() => setAliasRevision((v) => v + 1)}
-                                />
 
                                 {/* Quick Status Assignment */}
                                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-sm">
@@ -2430,6 +2603,41 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                         </div>
                                     )}
                                 </div>
+
+                                {/* CRM Active Date Range Sync Banner for VoIP Analytics */}
+                                {dateRange && (
+                                    <div className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                                        applyParentDateRange
+                                            ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
+                                            : 'bg-slate-100 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                    }`}>
+                                        <div className="flex items-center gap-2 font-bold">
+                                            <Calendar className="w-4 h-4 text-sky-500 shrink-0" />
+                                            <span>
+                                                {applyParentDateRange
+                                                    ? `تحلیل مکالمات VoIP بر اساس فیلتر تاریخ فعال: ${dateRange.label}`
+                                                    : `در حال نمایش تحلیل کل سوابق تماس (بازه «${dateRange.label}» لغو شد)`}
+                                            </span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => setApplyParentDateRange((prev) => !prev)}
+                                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
+                                        >
+                                            {applyParentDateRange ? 'نمایش کل زمان‌ها' : `بازگشت به بازه «${dateRange.label}»`}
+                                        </button>
+                                    </div>
+                                )}
+
+                                {/* VoIP Customer Call Analytics Card */}
+                                <CustomerCallAnalyticsCard
+                                    summary={telephonyAnalyticsSummary}
+                                    customerName={targetUser?.FullName || leadName}
+                                    isLoading={isTelephonyLoading}
+                                    onRefresh={() => fetchJournals(true)}
+                                    staffUsers={effectiveStaffUsers}
+                                    onAliasesChanged={() => setAliasRevision((v) => v + 1)}
+                                />
 
                                 {/* Combined Activity Timeline */}
                                 <div className="space-y-3.5">
@@ -3199,15 +3407,37 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
 
                                         {/* Reference */}
                                         <div className="space-y-1.5">
-                                            <label htmlFor="editReference" className="block text-xs font-bold text-slate-700 dark:text-slate-300">منبع / مرجع جذب:</label>
+                                            <label htmlFor="editReference" className="block text-xs font-bold text-slate-700 dark:text-slate-300">منبع تبلیغاتی / مرجع جذب:</label>
                                             <input 
                                                 type="text" 
                                                 id="editReference" 
+                                                list="lead-ad-channels-datalist"
                                                 value={editReference} 
-                                                onChange={(e) => setEditReference(e.target.value)}
+                                                onChange={(e) => setEditReference(e.target.value)} 
                                                 className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-750 rounded-xl dark:bg-slate-800 dark:text-white" 
                                                 placeholder="مثال: سایت، اینستاگرام، دیوار..."
                                             />
+                                            <datalist id="lead-ad-channels-datalist">
+                                                {availableAdChannels.map((ch) => (
+                                                    <option key={ch.id} value={ch.name} />
+                                                ))}
+                                            </datalist>
+                                            <div className="flex flex-wrap gap-1 pt-0.5">
+                                                {availableAdChannels.slice(0, 6).map((ch) => (
+                                                    <button
+                                                        key={ch.id}
+                                                        type="button"
+                                                        onClick={() => setEditReference(ch.name)}
+                                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                                                            editReference === ch.name
+                                                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                                                : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-indigo-50'
+                                                        }`}
+                                                    >
+                                                        {ch.name}
+                                                    </button>
+                                                ))}
+                                            </div>
                                         </div>
 
                                         {/* Province */}
@@ -3481,46 +3711,71 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                         {/* TAB 2: Customer Surveys */}
                         {activeTab === 'SURVEYS' && (
                             <div className="space-y-4">
-                                {/* Survey Type Selector */}
-                                <div className="flex bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200 dark:border-slate-800 gap-1">
+                                {/* Survey Type Selector + Settings button */}
+                                <div className="flex flex-wrap items-center gap-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200 dark:border-slate-800">
                                     <button
                                         type="button"
                                         onClick={() => setSurveySubTab('REGISTRATION')}
-                                        className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${
+                                        className={`flex-1 min-w-[110px] py-2 px-2 text-xs font-bold rounded-lg transition-colors ${
                                             surveySubTab === 'REGISTRATION' 
                                                 ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 shadow-xs border border-sky-150 dark:border-sky-800' 
                                                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
                                         }`}
                                     >
-                                        📝 نظرسنجی ثبت‌نام / خرید
+                                        📝 نظرسنجی ثبت‌نام
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => setSurveySubTab('DELIVERY')}
-                                        className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors ${
+                                        className={`flex-1 min-w-[110px] py-2 px-2 text-xs font-bold rounded-lg transition-colors ${
                                             surveySubTab === 'DELIVERY' 
                                                 ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 shadow-xs border border-emerald-150 dark:border-emerald-800' 
                                                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
                                         }`}
                                     >
-                                        🚗 فرم نظرسنجی تحویل
+                                        🚗 تحویل (۰ تا ۱۰)
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (customSurveyTemplates.length > 0 && !selectedCustomTemplateId) {
+                                                setSelectedCustomTemplateId(customSurveyTemplates[0].id);
+                                            }
+                                            setSurveySubTab('CUSTOM');
+                                        }}
+                                        className={`flex-1 min-w-[110px] py-2 px-2 text-xs font-bold rounded-lg transition-colors ${
+                                            surveySubTab === 'CUSTOM' 
+                                                ? 'bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 shadow-xs border border-violet-200 dark:border-violet-800' 
+                                                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+                                        }`}
+                                    >
+                                        📋 سفارشی ({customSurveyTemplates.length.toLocaleString('fa-IR')})
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => setSurveySubTab('DELIVERY_STATS')}
-                                        className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
+                                        className={`flex-1 min-w-[110px] py-2 px-2 text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1 ${
                                             surveySubTab === 'DELIVERY_STATS' 
                                                 ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 shadow-xs border border-indigo-150 dark:border-indigo-800' 
                                                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
                                         }`}
                                     >
                                         <BarChart3 className="w-3.5 h-3.5" />
-                                        <span>📊 گزارشات آماری تحویل</span>
+                                        <span>آمار تحویل</span>
                                         {parsedDeliverySurveys.length > 0 && (
                                             <span className="bg-indigo-600 text-white text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold">
                                                 {parsedDeliverySurveys.length}
                                             </span>
                                         )}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsQuestionnaireSettingsOpen(true)}
+                                        className="py-2 px-2.5 text-xs font-bold rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-indigo-50 hover:text-indigo-700 flex items-center gap-1"
+                                        title="تنظیم پرسشنامه‌ها و سوالات مقیاس ۰ تا ۱۰"
+                                    >
+                                        <Sliders className="w-3.5 h-3.5" />
+                                        <span className="hidden sm:inline">تنظیمات</span>
                                     </button>
                                 </div>
 
@@ -3864,67 +4119,64 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                     </div>
                                 )}
 
-                                {/* Survey B: Vehicle Delivery Form */}
+                                {/* Survey B: Vehicle Delivery Form (0-10 Scale + Dynamic Questions) */}
                                 {surveySubTab === 'DELIVERY' && (
                                     <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-                                        <div className="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                                            <Compass className="w-5 h-5 text-emerald-500" />
-                                            <h4 className="text-xs font-extrabold text-slate-800 dark:text-white">فرم نظرسنجی تحویل خودرو (رضایت‌سنجی خدمات)</h4>
+                                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                            <div className="flex items-center gap-2">
+                                                <Compass className="w-5 h-5 text-emerald-500" />
+                                                <h4 className="text-xs font-extrabold text-slate-800 dark:text-white">
+                                                    {deliveryTemplateConfig?.title || 'فرم نظرسنجی تحویل خودرو (مقیاس ۰ تا ۱۰)'}
+                                                </h4>
+                                            </div>
+                                            <button type="button" onClick={() => setIsQuestionnaireSettingsOpen(true)} className="text-[11px] font-bold text-indigo-600 hover:underline">
+                                                ویرایش سوالات
+                                            </button>
                                         </div>
 
                                         <div className="space-y-4 text-xs">
                                             <div className="bg-emerald-50 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-400 p-3 rounded-xl border border-emerald-150 flex items-start gap-2">
                                                 <Info className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
-                                                <span>لطفا برای هر یک از شاخص‌های زیر به مشتری گزینه ۱ تا ۱۰ را پیشنهاد داده و نمره انتخابی او را مشخص کنید.</span>
+                                                <span>لطفا برای هر یک از شاخص‌های زیر امتیاز مشتری را در مقیاس ۰ (کاملاً ناراضی) تا ۱۰ (کاملاً راضی) انتخاب کنید.</span>
                                             </div>
 
-                                            {/* Q1 */}
-                                            <div className="space-y-1.5">
-                                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                                                    ۱. رضایت از سرعت خدمات نمایندگی (از ۱ تا ۱۰):
-                                                </span>
-                                                <RatingSelector value={delQ1} onChange={setDelQ1} />
-                                            </div>
+                                            {[
+                                                { metricKey: 'q1Speed', val: delQ1, setter: setDelQ1, fallback: '۱. رضایت از سرعت خدمات نمایندگی' },
+                                                { metricKey: 'q2Process', val: delQ2, setter: setDelQ2, fallback: '۲. رضایت از فرایند تحویل خودرو (مدارک، زمان، توضیحات هنگام تحویل)' },
+                                                { metricKey: 'q3Staff', val: delQ3, setter: setDelQ3, fallback: '۳. رضایت از برخورد و پاسخگویی پرسنل نمایندگی' },
+                                                { metricKey: 'q4Quality', val: delQ4, setter: setDelQ4, fallback: '۴. رضایت از سلامت و کیفیت خودرو تحویل‌شده' },
+                                                { metricKey: 'q5Info', val: delQ5, setter: setDelQ5, fallback: '۵. رضایت از اطلاع‌رسانی نمایندگی (تماس‌ها، پیامک‌ها و توضیحات)' },
+                                                { metricKey: 'q6Facilities', val: delQ6, setter: setDelQ6, fallback: '۶. رضایت از امکانات رفاهی نمایندگی (اتاق انتظار، نوشیدنی، پارکینگ)' },
+                                            ].map((dim, idx) => {
+                                                const cfg = deliveryTemplateConfig?.questions.find((q) => q.metricKey === dim.metricKey);
+                                                if (cfg && !cfg.enabled) return null;
+                                                return (
+                                                    <div key={dim.metricKey} className={`space-y-1.5 ${idx > 0 ? 'border-t border-slate-100 dark:border-slate-800/60 pt-3' : ''}`}>
+                                                        <span className="font-bold text-slate-700 dark:text-slate-300 block">
+                                                            {cfg?.text || dim.fallback} (از ۰ تا ۱۰):
+                                                        </span>
+                                                        <RatingSelector value={dim.val} onChange={dim.setter} />
+                                                    </div>
+                                                );
+                                            })}
 
-                                            {/* Q2 */}
-                                            <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/60 pt-3">
-                                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                                                    ۲. رضایت از فرایند تحویل خودرو (مدارک، زمان، توضیحات هنگام تحویل) (از ۱ تا ۱۰):
-                                                </span>
-                                                <RatingSelector value={delQ2} onChange={setDelQ2} />
-                                            </div>
-
-                                            {/* Q3 */}
-                                            <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/60 pt-3">
-                                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                                                    ۳. رضایت از برخورد و پاسخگویی پرسنل نمایندگی (از ۱ تا ۱۰):
-                                                </span>
-                                                <RatingSelector value={delQ3} onChange={setDelQ3} />
-                                            </div>
-
-                                            {/* Q4 */}
-                                            <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/60 pt-3">
-                                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                                                    ۴. رضایت از سلامت و کیفیت خودرو تحویل‌شده (از ۱ تا ۱۰):
-                                                </span>
-                                                <RatingSelector value={delQ4} onChange={setDelQ4} />
-                                            </div>
-
-                                            {/* Q5 */}
-                                            <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/60 pt-3">
-                                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                                                    ۵. رضایت از اطلاع‌رسانی نمایندگی (تماس‌ها، پیامک‌ها و توضیحات) (از ۱ تا ۱۰):
-                                                </span>
-                                                <RatingSelector value={delQ5} onChange={setDelQ5} />
-                                            </div>
-
-                                            {/* Q6 */}
-                                            <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/60 pt-3">
-                                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
-                                                    ۶. رضایت از امکانات رفاهی نمایندگی (اتاق انتظار، نوشیدنی، پارکینگ) (از ۱ تا ۱۰):
-                                                </span>
-                                                <RatingSelector value={delQ6} onChange={setDelQ6} />
-                                            </div>
+                                            {(deliveryTemplateConfig?.questions || []).filter((q) => q.enabled && !q.metricKey).map((eq) => (
+                                                <div key={eq.id} className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/60 pt-3">
+                                                    <span className="font-bold text-slate-700 dark:text-slate-300 block">{eq.text}</span>
+                                                    {eq.type === 'scale_0_10' ? (
+                                                        <RatingSelector
+                                                            value={typeof extraDelAnswers[eq.id] === 'number' ? (extraDelAnswers[eq.id] as number) : null}
+                                                            onChange={(v) => setExtraDelAnswers((prev) => ({ ...prev, [eq.id]: v }))}
+                                                        />
+                                                    ) : (
+                                                        <input
+                                                            value={String(extraDelAnswers[eq.id] ?? '')}
+                                                            onChange={(e) => setExtraDelAnswers((prev) => ({ ...prev, [eq.id]: e.target.value }))}
+                                                            className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 dark:text-white rounded-lg text-xs"
+                                                        />
+                                                    )}
+                                                </div>
+                                            ))}
 
                                             {/* Extra comment */}
                                             <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/60 pt-3">
@@ -3954,23 +4206,124 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                     </div>
                                 )}
 
+                                {/* Survey D: Custom Configurable Surveys */}
+                                {surveySubTab === 'CUSTOM' && (
+                                    <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+                                        {customSurveyTemplates.length === 0 ? (
+                                            <div className="text-center py-6 space-y-3">
+                                                <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                                                    هنوز پرسشنامه سفارشی تعریف نشده است.
+                                                </p>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setIsQuestionnaireSettingsOpen(true)}
+                                                    className="px-4 py-2 rounded-xl text-xs font-black bg-indigo-600 text-white"
+                                                >
+                                                    ساخت پرسشنامه جدید (مقیاس ۰ تا ۱۰)
+                                                </button>
+                                            </div>
+                                        ) : (() => {
+                                            const activeTpl = customSurveyTemplates.find((t) => t.id === selectedCustomTemplateId) || customSurveyTemplates[0];
+                                            return (
+                                                <>
+                                                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                                        <select
+                                                            value={activeTpl.id}
+                                                            onChange={(e) => {
+                                                                setSelectedCustomTemplateId(e.target.value);
+                                                                setCustomAnswers({});
+                                                            }}
+                                                            className="px-3 py-1.5 rounded-xl text-xs font-black border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 dark:text-white"
+                                                        >
+                                                            {customSurveyTemplates.map((t) => (
+                                                                <option key={t.id} value={t.id}>{t.title}</option>
+                                                            ))}
+                                                        </select>
+                                                        <button type="button" onClick={() => setIsQuestionnaireSettingsOpen(true)} className="text-[11px] font-bold text-indigo-600 hover:underline">
+                                                            تنظیمات پرسشنامه
+                                                        </button>
+                                                    </div>
+                                                    <div className="space-y-4 text-xs">
+                                                        {activeTpl.questions.filter((q) => q.enabled).map((q) => (
+                                                            <div key={q.id} className="space-y-1.5">
+                                                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
+                                                                    {q.text} {q.required && <span className="text-rose-500">*</span>}
+                                                                </span>
+                                                                {q.type === 'scale_0_10' && (
+                                                                    <RatingSelector
+                                                                        value={typeof customAnswers[q.id] === 'number' ? (customAnswers[q.id] as number) : null}
+                                                                        onChange={(v) => setCustomAnswers((prev) => ({ ...prev, [q.id]: v }))}
+                                                                    />
+                                                                )}
+                                                                {(q.type === 'yes_no' || q.type === 'single_choice') && (
+                                                                    <div className="flex flex-wrap gap-2">
+                                                                        {(q.options && q.options.length > 0 ? q.options : ['بله', 'خیر']).map((opt) => (
+                                                                            <button
+                                                                                key={opt}
+                                                                                type="button"
+                                                                                onClick={() => setCustomAnswers((prev) => ({ ...prev, [q.id]: opt }))}
+                                                                                className={`px-3 py-1.5 rounded-xl border text-xs font-bold ${
+                                                                                    customAnswers[q.id] === opt
+                                                                                        ? 'bg-violet-600 text-white border-violet-600'
+                                                                                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                                                                }`}
+                                                                            >
+                                                                                {opt}
+                                                                            </button>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+                                                                {q.type === 'text' && (
+                                                                    <input
+                                                                        value={String(customAnswers[q.id] ?? '')}
+                                                                        onChange={(e) => setCustomAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                                                                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 dark:text-white rounded-lg text-xs"
+                                                                    />
+                                                                )}
+                                                            </div>
+                                                        ))}
+                                                        <textarea
+                                                            value={customComment}
+                                                            onChange={(e) => setCustomComment(e.target.value)}
+                                                            placeholder="توضیحات تکمیلی..."
+                                                            rows={2}
+                                                            className="w-full p-2.5 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 dark:text-white rounded-lg text-xs"
+                                                        />
+                                                    </div>
+                                                    <div className="flex justify-end">
+                                                        <button
+                                                            type="button"
+                                                            onClick={handleSaveCustomSurvey}
+                                                            disabled={isJournalSending}
+                                                            className="bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs py-2 px-5 rounded-xl transition-all shadow disabled:opacity-50"
+                                                        >
+                                                            {isJournalSending ? 'در حال ذخیره‌سازی...' : 'ثبت پرسشنامه'}
+                                                        </button>
+                                                    </div>
+                                                </>
+                                            );
+                                        })()}
+                                    </div>
+                                )}
+
                                 {/* Survey History Logs */}
                                 <div className="space-y-2 pt-2">
                                     <div className="flex justify-between items-center px-1">
                                         <h4 className="text-xs font-bold text-slate-500 dark:text-slate-400">سوابق نظرسنجی‌های ثبت‌شده برای این مشتری:</h4>
                                         <span className="text-[10px] text-slate-400 font-mono">
-                                            {(historicalRegSurveys.length + historicalDelSurveys.length).toLocaleString('fa-IR')} مورد
+                                            {(historicalRegSurveys.length + historicalDelSurveys.length + historicalCustomSurveys.length).toLocaleString('fa-IR')} مورد
                                         </span>
                                     </div>
                                     
-                                    {historicalRegSurveys.length === 0 && historicalDelSurveys.length === 0 ? (
+                                    {historicalRegSurveys.length === 0 && historicalDelSurveys.length === 0 && historicalCustomSurveys.length === 0 ? (
                                         <div className="text-center text-slate-400 py-6 text-xs bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-850 rounded-2xl">
                                             هیچ سابقه نظرسنجی هنوز برای این مشتری ثبت نشده است. با تکمیل فرم بالا اولین نظرسنجی را ثبت کنید.
                                         </div>
                                     ) : (
                                         <div className="space-y-3">
-                                            {[...historicalRegSurveys, ...historicalDelSurveys].map((s) => {
+                                            {[...historicalRegSurveys, ...historicalDelSurveys, ...historicalCustomSurveys].map((s) => {
                                                 const isDel = s.content.includes('🚗 نظرسنجی تحویل خودرو');
+                                                const isCustom = s.content.includes('📋 گزارش نظرسنجی');
                                                 const parsed = isDel ? parseDeliverySurvey(s) : null;
 
                                                 return (
@@ -3981,13 +4334,15 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                                                 <span className={`px-2 py-0.5 rounded-full font-bold text-[9px] ${
                                                                     isDel 
                                                                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' 
+                                                                        : isCustom
+                                                                        ? 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300'
                                                                         : 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
                                                                 }`}>
-                                                                    {isDel ? 'نظرسنجی تحویل' : 'نظرسنجی خرید'}
+                                                                    {isDel ? 'نظرسنجی تحویل' : isCustom ? 'پرسشنامه سفارشی' : 'نظرسنجی خرید'}
                                                                 </span>
                                                             </div>
                                                             <div className="flex items-center gap-2">
-                                                                {parsed && parsed.averageScore > 0 && (
+                                                                {parsed && parsed.hasNumericScores && (
                                                                     <span className="font-bold font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 text-[10px]">
                                                                         CSI: {parsed.averageScore}/۱۰ ({parsed.csiPercentage}٪)
                                                                     </span>
@@ -3998,30 +4353,21 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
 
                                                         {parsed && (
                                                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-1">
-                                                                <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg text-[11px] flex justify-between items-center border border-slate-100 dark:border-slate-800">
-                                                                    <span className="text-slate-600 dark:text-slate-400">۱. سرعت:</span>
-                                                                    <span className="font-black font-mono text-slate-800 dark:text-white">{parsed.q1Speed}/۱۰</span>
-                                                                </div>
-                                                                <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg text-[11px] flex justify-between items-center border border-slate-100 dark:border-slate-800">
-                                                                    <span className="text-slate-600 dark:text-slate-400">۲. فرایند تحویل:</span>
-                                                                    <span className="font-black font-mono text-slate-800 dark:text-white">{parsed.q2Process}/۱۰</span>
-                                                                </div>
-                                                                <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg text-[11px] flex justify-between items-center border border-slate-100 dark:border-slate-800">
-                                                                    <span className="text-slate-600 dark:text-slate-400">۳. پرسنل:</span>
-                                                                    <span className="font-black font-mono text-slate-800 dark:text-white">{parsed.q3Staff}/۱۰</span>
-                                                                </div>
-                                                                <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg text-[11px] flex justify-between items-center border border-slate-100 dark:border-slate-800">
-                                                                    <span className="text-slate-600 dark:text-slate-400">۴. کیفیت خودرو:</span>
-                                                                    <span className="font-black font-mono text-slate-800 dark:text-white">{parsed.q4Quality}/۱۰</span>
-                                                                </div>
-                                                                <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg text-[11px] flex justify-between items-center border border-slate-100 dark:border-slate-800">
-                                                                    <span className="text-slate-600 dark:text-slate-400">۵. اطلاع‌رسانی:</span>
-                                                                    <span className="font-black font-mono text-slate-800 dark:text-white">{parsed.q5Info}/۱۰</span>
-                                                                </div>
-                                                                <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg text-[11px] flex justify-between items-center border border-slate-100 dark:border-slate-800">
-                                                                    <span className="text-slate-600 dark:text-slate-400">۶. امکانات:</span>
-                                                                    <span className="font-black font-mono text-slate-800 dark:text-white">{parsed.q6Facilities}/۱۰</span>
-                                                                </div>
+                                                                {[
+                                                                    { label: '۱. سرعت:', val: parsed.rawScores[0] },
+                                                                    { label: '۲. فرایند تحویل:', val: parsed.rawScores[1] },
+                                                                    { label: '۳. پرسنل:', val: parsed.rawScores[2] },
+                                                                    { label: '۴. کیفیت خودرو:', val: parsed.rawScores[3] },
+                                                                    { label: '۵. اطلاع‌رسانی:', val: parsed.rawScores[4] },
+                                                                    { label: '۶. امکانات:', val: parsed.rawScores[5] },
+                                                                ].map((d) => (
+                                                                    <div key={d.label} className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg text-[11px] flex justify-between items-center border border-slate-100 dark:border-slate-800">
+                                                                        <span className="text-slate-600 dark:text-slate-400">{d.label}</span>
+                                                                        <span className="font-black font-mono text-slate-800 dark:text-white">
+                                                                            {d.val !== null ? `${d.val}/۱۰` : '-'}
+                                                                        </span>
+                                                                    </div>
+                                                                ))}
                                                             </div>
                                                         )}
 
@@ -4035,6 +4381,22 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                     )}
                                 </div>
                             </div>
+                        )}
+
+                        {activeTab === 'REQUESTS_COMPLAINTS' && targetUser && (
+                            <CustomerRequestsTab
+                                user={targetUser}
+                                staffUsers={effectiveStaffUsers}
+                                currentUser={currentUser}
+                                onJournalLogged={() => {
+                                    fetchJournals();
+                                    window.dispatchEvent(new Event('crm_customer_journals_updated'));
+                                }}
+                                onToast={(msg, t) => {
+                                    setToastType(t === 'error' ? 'error' : 'success');
+                                    setToastMessage(msg);
+                                }}
+                            />
                         )}
 
                         {activeTab === 'DOCUMENTS' && targetUser && (
@@ -4062,6 +4424,14 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                     cars={cars}
                     conditions={conditions}
                     onSendMessage={onSendMessage}
+                />
+            )}
+
+            {isQuestionnaireSettingsOpen && (
+                <QuestionnaireSettingsModal
+                    isOpen={isQuestionnaireSettingsOpen}
+                    onClose={() => setIsQuestionnaireSettingsOpen(false)}
+                    onSaved={() => setSurveyTemplates(getSurveyTemplates())}
                 />
             )}
 

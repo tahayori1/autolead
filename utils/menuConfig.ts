@@ -81,6 +81,7 @@ export const MENU_GROUPS_REGISTRY: MenuGroupDefinition[] = [
         description: 'کمپین‌ها، پیام‌رسان هوشمند، تبلیغ‌نویسی و تولید محتوا',
         isCollapsible: true,
         items: [
+            { id: 'marketing-planning', label: 'برنامه فروش، محتوا و کانال‌ها', description: 'برنامه سالانه فروش، اهداف، بازار هدف، تقویم انتشار و گزارش فروش کانال‌ها' },
             { id: 'notification-center', label: 'پیام‌رسان هوشمند', description: 'ارسال انبوه پیامک، واتساپ و بله به مشتریان' },
             { id: 'advertising-report', label: 'گزارش عملکرد تبلیغات', description: 'تحلیل بازخورد و نرخ جذب کمپین‌های تبلیغاتی' },
             { id: 'advertising-campaigns', label: 'آنالیز کمپین‌ها', description: 'بررسی بودجه، ورودی و نرخ بازگشت کمپین‌ها', adminOnly: true },
@@ -143,7 +144,6 @@ export const DEFAULT_HIDDEN_MENU_ITEMS: string[] = [
     'attendance',
     'meeting-minutes',
     'anonymous-feedback',
-    'advertising-group',
     'notification-center',
     'advertising-report',
     'advertising-campaigns',

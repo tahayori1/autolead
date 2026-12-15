@@ -662,9 +662,25 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
                             </div>
                         )}
                          <div>
-                            <label htmlFor="reference" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">مرجع</label>
-                            <input type="text" id="reference" value={formState.reference} onChange={(e) => handleChange('reference', e.target.value)}
-                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300" />
+                            <label htmlFor="reference" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">مرجع / کانال تبلیغاتی</label>
+                            <input
+                                type="text"
+                                id="reference"
+                                list="usermodal-ad-channels"
+                                value={formState.reference}
+                                onChange={(e) => handleChange('reference', e.target.value)}
+                                placeholder="مثلاً: اینستاگرام، دیوار، وب‌سایت، مراجعه حضوری..."
+                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300"
+                            />
+                            <datalist id="usermodal-ad-channels">
+                                <option value="اینستاگرام" />
+                                <option value="دیوار" />
+                                <option value="وب‌سایت نمایندگی" />
+                                <option value="تلگرام" />
+                                <option value="بله و واتساپ" />
+                                <option value="پیامک انبوه" />
+                                <option value="مراجعه حضوری و معرفی مشتریان" />
+                            </datalist>
                         </div>
                         <div>
                             <label htmlFor="Province" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">استان</label>

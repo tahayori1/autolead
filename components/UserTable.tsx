@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users, ArrowUpDown, ArrowDown, ArrowUp, Flame, ClipboardCheck } from 'lucide-react';
+import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users, ArrowUpDown, ArrowDown, ArrowUp, Flame, ClipboardCheck, MessageSquareWarning } from 'lucide-react';
 import { LeadStatus } from '../types';
 import type { User, MyProfile, StaffUser } from '../types';
 import { EditIcon } from './icons/EditIcon';
@@ -40,6 +40,8 @@ interface UserTableProps {
     onAliasesChanged?: () => void;
     surveyByUserId?: Record<number, CustomerSurveyProfile>;
     onOpenCustomerSurvey?: (user: User) => void;
+    ticketStatsByUserId?: Record<number, { openCount: number; overdueCount: number; totalCount: number }>;
+    onOpenCustomerTickets?: (user: User) => void;
 }
 
 const UserTable: React.FC<UserTableProps> = ({ 
@@ -47,7 +49,8 @@ const UserTable: React.FC<UserTableProps> = ({
     selectedUserIds, onSelectionChange, onSelectAllChange,
     onRegisterOrder, loggedInUser, crmStatus,
     callAnalyticsByPhone10, hotNumbersByPhone10, loadingCallAnalyticsPhone10, onLoadCallAnalytics,
-    staffUsers = [], onAliasesChanged, surveyByUserId, onOpenCustomerSurvey
+    staffUsers = [], onAliasesChanged, surveyByUserId, onOpenCustomerSurvey,
+    ticketStatsByUserId, onOpenCustomerTickets
 }) => {
     const [expandedCallRowIds, setExpandedCallRowIds] = useState<Set<number>>(new Set());
 
@@ -524,6 +527,46 @@ const UserTable: React.FC<UserTableProps> = ({
                                                             return null;
                                                         })()}
 
+                                                        {/* ⚠️ درخواست‌ها و شکایات مشتری */}
+                                                        {(() => {
+                                                            const tStat = ticketStatsByUserId ? ticketStatsByUserId[Number(user.id)] : undefined;
+                                                            if (tStat && tStat.openCount > 0) {
+                                                                return (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => onOpenCustomerTickets ? onOpenCustomerTickets(user) : onViewDetails(user)}
+                                                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black border transition cursor-pointer shrink-0 ${
+                                                                            tStat.overdueCount > 0
+                                                                                ? 'bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800 animate-pulse'
+                                                                                : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                                                        }`}
+                                                                        title="مشاهده یا پیگیری درخواست‌ها و شکایات مشتری"
+                                                                    >
+                                                                        <MessageSquareWarning className="w-3 h-3 shrink-0" />
+                                                                        <span>
+                                                                            {tStat.overdueCount > 0
+                                                                                ? `${tStat.overdueCount.toLocaleString('fa-IR')} مورد تاخیر پاسخ`
+                                                                                : `${tStat.openCount.toLocaleString('fa-IR')} پیگیری باز`}
+                                                                        </span>
+                                                                    </button>
+                                                                );
+                                                            }
+                                                            if (onOpenCustomerTickets) {
+                                                                return (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => onOpenCustomerTickets(user)}
+                                                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-amber-50 dark:bg-slate-700/70 dark:hover:bg-amber-950/40 text-slate-600 hover:text-amber-700 dark:text-slate-300 dark:hover:text-amber-300 border border-slate-200 dark:border-slate-600 transition cursor-pointer shrink-0"
+                                                                        title="ثبت درخواست یا شکایت جدید"
+                                                                    >
+                                                                        <MessageSquareWarning className="w-3 h-3 shrink-0" />
+                                                                        <span>درخواست/شکایت</span>
+                                                                    </button>
+                                                                );
+                                                            }
+                                                            return null;
+                                                        })()}
+
                                                         {/* 📞 VoIP Call Analytics Action / Inline Summary */}
                                                         {callSummary ? (
                                                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -738,6 +781,34 @@ const UserTable: React.FC<UserTableProps> = ({
                                                 >
                                                     <ClipboardCheck className="w-3 h-3" />
                                                     <span>ثبت نظرسنجی</span>
+                                                </button>
+                                            );
+                                        }
+                                        return null;
+                                    })()}
+                                    {(() => {
+                                        const tStat = ticketStatsByUserId ? ticketStatsByUserId[Number(user.id)] : undefined;
+                                        if (tStat && tStat.openCount > 0) {
+                                            return (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        if (onOpenCustomerTickets) onOpenCustomerTickets(user);
+                                                        else onViewDetails(user);
+                                                    }}
+                                                    className={`inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-md border ${
+                                                        tStat.overdueCount > 0
+                                                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                                                            : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                                    }`}
+                                                >
+                                                    <MessageSquareWarning className="w-3 h-3" />
+                                                    <span>
+                                                        {tStat.overdueCount > 0
+                                                            ? `${tStat.overdueCount.toLocaleString('fa-IR')} تاخیر پاسخ`
+                                                            : `${tStat.openCount.toLocaleString('fa-IR')} پیگیری باز`}
+                                                    </span>
                                                 </button>
                                             );
                                         }

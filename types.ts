@@ -1241,6 +1241,170 @@ export interface CallScoreItem {
     successful_calls_24_weeks: number;
 }
 
+// --- 7.4 Marketing & Product Introduction Strategy Types ---
+
+export interface AnnualSalesPlan {
+    id: string;
+    fiscalYear: string; // e.g., '1405'
+    title: string;
+    totalUnitsTarget: number;
+    totalRevenueTarget: number; // Tomans
+    q1UnitsTarget: number;
+    q2UnitsTarget: number;
+    q3UnitsTarget: number;
+    q4UnitsTarget: number;
+    status: 'ACTIVE' | 'DRAFT' | 'CLOSED';
+    strategicNotes?: string;
+    createdBy?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface SalesTarget {
+    id: string;
+    planId?: string;
+    title: string;
+    periodType: 'ANNUAL' | 'SEASONAL' | 'MONTHLY';
+    periodLabel: string; // e.g. '1405' or 'بهار 1405' or 'مرداد 1405'
+    carModel?: string; // Empty / 'ALL' means all models
+    channelName?: string; // Empty / 'ALL' means all channels
+    targetUnits: number;
+    targetRevenue: number; // Tomans
+    responsibleOwner?: string;
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface TargetMarket {
+    id: string;
+    name: string;
+    segmentType: string; // e.g., 'مصرف‌کننده نهایی', 'سرمایه‌گذار', 'سازمانی / ناوگان', 'خرید اقساطی'
+    targetRegions: string; // Provinces / Cities
+    ageIncomeProfile: string;
+    preferredCarModels: string[];
+    preferredChannels: string[];
+    valueProposition: string;
+    priority: 'HIGH' | 'MEDIUM' | 'LOW';
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface AdChannel {
+    id: string;
+    name: string;
+    platformCategory: 'SOCIAL' | 'CLASSIFIEDS' | 'WEBSITE' | 'MESSENGER' | 'SMS' | 'SHOWROOM' | 'REFERRAL' | 'OTHER';
+    sourceKeywords: string[]; // Matches User.reference values for attribution
+    monthlyBudget: number;
+    costModel: 'FIXED' | 'CPL' | 'CPC' | 'ORGANIC';
+    ownerName?: string;
+    handleOrUrl?: string;
+    isActive: boolean;
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface PublishedContent {
+    id: string;
+    title: string;
+    contentType: 'INSTAGRAM_POST' | 'INSTAGRAM_REEL' | 'INSTAGRAM_STORY' | 'TELEGRAM' | 'BALE' | 'WHATSAPP' | 'WEBSITE_ARTICLE' | 'DIVAR_AD' | 'SMS' | 'VIDEO' | 'OTHER';
+    channelId?: string;
+    channelName: string;
+    campaignId?: number;
+    campaignTitle?: string;
+    carModel?: string;
+    publishDate: string; // Jalali YYYY/MM/DD
+    publishTime?: string; // HH:mm
+    status: 'SCHEDULED' | 'PUBLISHED' | 'ARCHIVED';
+    contentUrl?: string;
+    summary?: string;
+    viewsCount?: number;
+    leadsCount?: number;
+    author: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface WeeklyDigitalReport {
+    id: string;
+    weekTitle: string; // e.g., 'هفته سوم شهریور ۱۴۰۵'
+    weekStartDate: string; // Jalali YYYY/MM/DD
+    weekEndDate: string; // Jalali YYYY/MM/DD
+    updatedChannels: string[]; // ['وب‌سایت نمایندگی', 'صفحه بخشنامه‌ها و قیمت روز', 'اینستاگرام', ...]
+    websiteUpdated: boolean;
+    socialUpdated: boolean;
+    updatesChecklist: string[]; // ['به‌روزرسانی قیمت روز', 'درج بخشنامه‌های فروش', ...]
+    summary: string;
+    publishedLinks?: string;
+    trafficOrFollowerDelta?: string;
+    nextWeekPlan?: string;
+    status: 'DRAFT' | 'SUBMITTED' | 'REVIEWED';
+    author: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+// --- 7.5 Customer Requests, Complaints & Configurable Surveys Types ---
+
+export type CustomerTicketType = 'REQUEST' | 'COMPLAINT';
+export type CustomerTicketStatus = 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
+export type CustomerTicketPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export interface CustomerRequestComplaint {
+    id: string;
+    ticketCode: string;
+    type: CustomerTicketType;
+    category: string;
+    priority: CustomerTicketPriority;
+    status: CustomerTicketStatus;
+    userId?: number;
+    customerName: string;
+    customerNumber: string;
+    carModel?: string;
+    subject: string;
+    description: string;
+    assigneeName: string;
+    responseDeadlineDate: string; // Jalali YYYY/MM/DD or ISO
+    responseDeadlineTime?: string; // HH:mm
+    responseDeadlineMs: number | null;
+    resolutionOutcome?: string;
+    resolvedAt?: string;
+    resolvedAtMs?: number | null;
+    resolvedBy?: string;
+    satisfactionScore?: number | null; // 0 to 10
+    satisfactionNote?: string;
+    createdBy: string;
+    createdAt: string;
+    createdAtMs: number;
+    updatedAt: string;
+}
+
+export type SurveyQuestionType = 'scale_0_10' | 'yes_no' | 'single_choice' | 'text';
+
+export interface SurveyQuestionConfig {
+    id: string;
+    text: string;
+    type: SurveyQuestionType;
+    options?: string[];
+    required: boolean;
+    enabled: boolean;
+    metricKey?: string; // e.g. 'q1Speed'..'q6Facilities', 'regQ1'..'regQ5'
+}
+
+export interface SurveyTemplate {
+    id: string;
+    kind: 'registration' | 'delivery' | 'custom';
+    title: string;
+    description: string;
+    enabled: boolean;
+    isSystem?: boolean;
+    questions: SurveyQuestionConfig[];
+    updatedAt: string;
+}
+
+
 
 
 

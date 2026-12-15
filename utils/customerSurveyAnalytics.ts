@@ -14,7 +14,7 @@ export type SurveyFilterMode =
     | 'reg_survey'
     | 'delivery_survey';
 
-export type SurveyCategory = 'delivery' | 'registration' | 'other';
+export type SurveyCategory = 'delivery' | 'registration' | 'custom' | 'other';
 
 export interface ParsedDeliverySurveyEntry {
     journalId: number | string;
@@ -29,9 +29,31 @@ export interface ParsedDeliverySurveyEntry {
     q4Quality: number;
     q5Info: number;
     q6Facilities: number;
+    rawScores: (number | null)[];
+    answeredCount: number;
+    hasNumericScores: boolean;
     averageScore: number;
     csiPercentage: number;
     satisfactionBucket: 'excellent' | 'good' | 'medium' | 'weak';
+    comment: string;
+    rawContent: string;
+}
+
+export interface ParsedCustomSurveyEntry {
+    journalId: number | string;
+    userId?: number;
+    phone10: string;
+    author: string;
+    createdAt: string;
+    timestampMs: number | null;
+    templateTitle: string;
+    answers: Array<{
+        question: string;
+        answer: string;
+        numericScore: number | null;
+    }>;
+    averageScore: number | null;
+    csiPercentage: number | null;
     comment: string;
     rawContent: string;
 }
@@ -62,6 +84,7 @@ export interface CustomerSurveyRecord {
     rawContent: string;
     delivery?: ParsedDeliverySurveyEntry;
     registration?: ParsedRegistrationSurveyEntry;
+    custom?: ParsedCustomSurveyEntry;
 }
 
 export interface CustomerSurveyProfile {
@@ -69,13 +92,16 @@ export interface CustomerSurveyProfile {
     hasSurvey: boolean;
     hasDeliverySurvey: boolean;
     hasRegistrationSurvey: boolean;
+    hasCustomSurvey: boolean;
     totalSurveys: number;
     deliveryCount: number;
     registrationCount: number;
+    customCount: number;
     latestSurveyAt: string;
     latestDeliveryCsi?: number;
     latestDeliveryAvgScore?: number;
     latestRegSatisfied?: 'yes' | 'no' | 'unknown';
+    latestCustomAvgScore?: number | null;
     records: CustomerSurveyRecord[];
 }
 
@@ -136,6 +162,7 @@ export interface SurveyedCustomerReportRow {
     deliveryAvgScore: number | null;
     deliveryCsiPercent: number | null;
     regSatisfied: 'yes' | 'no' | 'unknown' | null;
+    customAvgScore: number | null;
     needsAttention: boolean;
 }
 
@@ -148,6 +175,8 @@ export interface ComprehensiveSurveyReport {
     totalSurveysCount: number;
     deliverySurveysCount: number;
     registrationSurveysCount: number;
+    customSurveysCount: number;
+    customAvgScore: number | null;
     otherSurveysCount: number;
     deliverySummary: {
         count: number;
@@ -218,6 +247,9 @@ export const classifySurveyJournalCategory = (content?: string | null): SurveyCa
     ) {
         return 'registration';
     }
+    if (text.includes('📋 گزارش نظرسنجی')) {
+        return 'custom';
+    }
     return 'other';
 };
 
@@ -229,21 +261,21 @@ export const parseDeliverySurveyJournal = (
 
     const normalizedContent = toEnglishDigits(content);
     const lines = normalizedContent.split('\n');
-    let q1 = 0;
-    let q2 = 0;
-    let q3 = 0;
-    let q4 = 0;
-    let q5 = 0;
-    let q6 = 0;
+    let q1: number | null = null;
+    let q2: number | null = null;
+    let q3: number | null = null;
+    let q4: number | null = null;
+    let q5: number | null = null;
+    let q6: number | null = null;
     let comment = '';
 
-    const extractScore = (str: string): number => {
+    const extractScore = (str: string): number | null => {
         const match =
             str.match(/\[(\d+)\s*(?:از|\/)\s*10\]/) ||
             str.match(/(\d+)\s*(?:از|\/)\s*10/);
-        if (!match) return 0;
+        if (!match) return null;
         const val = parseInt(match[1], 10);
-        return Number.isFinite(val) && val >= 1 && val <= 10 ? val : 0;
+        return Number.isFinite(val) && val >= 0 && val <= 10 ? val : null;
     };
 
     lines.forEach((rawLine) => {
@@ -280,18 +312,20 @@ export const parseDeliverySurveyJournal = (
         }
     });
 
-    if (q1 === 0 && q2 === 0 && q3 === 0 && q4 === 0 && q5 === 0 && q6 === 0) {
+    if (q1 === null && q2 === null && q3 === null && q4 === null && q5 === null && q6 === null) {
         const allMatches = [...normalizedContent.matchAll(/\[(\d+)\s*(?:از|\/)\s*10\]/g)]
             .map((m) => parseInt(m[1], 10))
-            .filter((n) => Number.isFinite(n) && n >= 1 && n <= 10);
+            .filter((n) => Number.isFinite(n) && n >= 0 && n <= 10);
         if (allMatches.length >= 6) {
             [q1, q2, q3, q4, q5, q6] = allMatches;
         }
     }
 
-    const validScores = [q1, q2, q3, q4, q5, q6].filter((s) => s > 0);
+    const rawScores: (number | null)[] = [q1, q2, q3, q4, q5, q6];
+    const validScores = rawScores.filter((s): s is number => s !== null && s >= 0 && s <= 10);
+    const hasNumericScores = validScores.length > 0;
     const averageScore =
-        validScores.length > 0
+        hasNumericScores
             ? Number((validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(1))
             : 0;
     const csiPercentage = Math.round((averageScore / 10) * 100);
@@ -312,17 +346,93 @@ export const parseDeliverySurveyJournal = (
         author: (journal.author || 'کاربر سیستم').trim(),
         createdAt: journal.createdAt || '',
         timestampMs: parseFlexibleDateMs(journal.createdAt),
-        q1Speed: q1,
-        q2Process: q2,
-        q3Staff: q3,
-        q4Quality: q4,
-        q5Info: q5,
-        q6Facilities: q6,
+        q1Speed: q1 ?? 0,
+        q2Process: q2 ?? 0,
+        q3Staff: q3 ?? 0,
+        q4Quality: q4 ?? 0,
+        q5Info: q5 ?? 0,
+        q6Facilities: q6 ?? 0,
+        rawScores,
+        answeredCount: validScores.length,
+        hasNumericScores,
         averageScore,
         csiPercentage,
         satisfactionBucket,
         comment,
         rawContent: String(journal.content || ''),
+    };
+};
+
+export const parseCustomSurveyJournal = (
+    journal: CustomerJournal
+): ParsedCustomSurveyEntry | null => {
+    const content = String(journal?.content || '');
+    if (classifySurveyJournalCategory(content) !== 'custom') return null;
+
+    const normalized = toEnglishDigits(content);
+    const lines = normalized.split('\n');
+    let templateTitle = 'پرسشنامه سفارشی';
+    let comment = '';
+    const answers: Array<{ question: string; answer: string; numericScore: number | null }> = [];
+    const numericScores: number[] = [];
+
+    lines.forEach((rawLine, idx) => {
+        const l = rawLine.trim();
+        if (!l) return;
+        if (idx === 0 && l.includes('📋 گزارش نظرسنجی')) {
+            const titlePart = l.replace(/📋 گزارش نظرسنجی(?:\s*سفارشی)?\s*[:：]?/, '').trim();
+            if (titlePart) templateTitle = titlePart;
+            return;
+        }
+        if (l.startsWith('📊') || l.startsWith('⭐️')) return;
+        if (l.includes('توضیحات تکمیلی') || l.startsWith('توضیحات:')) {
+            comment = l
+                .replace(/💬\s*/g, '')
+                .replace(/توضیحات تکمیلی مشتری:|توضیحات تکمیلی:|توضیحات:/g, '')
+                .trim();
+            return;
+        }
+        if (l.startsWith('-') || l.startsWith('•')) {
+            const clean = l.replace(/^[-•]\s*/, '').trim();
+            const scoreMatch = clean.match(/\[(\d+)\s*(?:از|\/)\s*10\]/) || clean.match(/(\d+)\s*(?:از|\/)\s*10/);
+            const colonIdx = clean.indexOf(':');
+            const question = colonIdx >= 0 ? clean.slice(0, colonIdx).trim() : clean;
+            const answer = colonIdx >= 0 ? clean.slice(colonIdx + 1).trim() : '';
+            let numericScore: number | null = null;
+            if (scoreMatch) {
+                const val = parseInt(scoreMatch[1], 10);
+                if (Number.isFinite(val) && val >= 0 && val <= 10) {
+                    numericScore = val;
+                    numericScores.push(val);
+                }
+            }
+            answers.push({ question, answer, numericScore });
+        }
+    });
+
+    const averageScore =
+        numericScores.length > 0
+            ? Number((numericScores.reduce((a, b) => a + b, 0) / numericScores.length).toFixed(1))
+            : null;
+    const csiPercentage = averageScore !== null ? Math.round((averageScore / 10) * 100) : null;
+
+    const rawId = journal.userId ?? journal.customerId ?? journal.customer_id;
+    const userIdNum = rawId !== undefined && rawId !== null ? Number(rawId) : undefined;
+    const phone10 = normalizePhone10(journal.customerNumber || journal.number);
+
+    return {
+        journalId: journal.id ?? `${userIdNum || phone10}_${journal.createdAt}`,
+        userId: userIdNum && Number.isFinite(userIdNum) ? userIdNum : undefined,
+        phone10,
+        author: (journal.author || 'کاربر سیستم').trim(),
+        createdAt: journal.createdAt || '',
+        timestampMs: parseFlexibleDateMs(journal.createdAt),
+        templateTitle,
+        answers,
+        averageScore,
+        csiPercentage,
+        comment,
+        rawContent: content,
     };
 };
 
@@ -432,6 +542,19 @@ const toSurveyRecord = (journal: CustomerJournal): CustomerSurveyRecord | null =
         };
     }
 
+    if (category === 'custom') {
+        const custom = parseCustomSurveyJournal(journal) || undefined;
+        return {
+            journalId: journal.id ?? fallbackId,
+            category,
+            author,
+            createdAt,
+            timestampMs,
+            rawContent,
+            custom,
+        };
+    }
+
     return {
         journalId: journal.id ?? fallbackId,
         category: 'other',
@@ -519,10 +642,12 @@ export const buildCustomerSurveyIndex = (
 
         const deliveryRecords = records.filter((r) => r.category === 'delivery');
         const registrationRecords = records.filter((r) => r.category === 'registration');
+        const customRecords = records.filter((r) => r.category === 'custom');
 
         const hasSurvey = records.length > 0;
         const hasDeliverySurvey = deliveryRecords.length > 0;
         const hasRegistrationSurvey = registrationRecords.length > 0;
+        const hasCustomSurvey = customRecords.length > 0;
 
         if (hasSurvey) withSurvey += 1;
         if (hasDeliverySurvey) withDeliverySurvey += 1;
@@ -530,19 +655,23 @@ export const buildCustomerSurveyIndex = (
 
         const latestDelivery = deliveryRecords[0]?.delivery;
         const latestReg = registrationRecords[0]?.registration;
+        const latestCustom = customRecords[0]?.custom;
 
         byUserId[uid] = {
             userId: uid,
             hasSurvey,
             hasDeliverySurvey,
             hasRegistrationSurvey,
+            hasCustomSurvey,
             totalSurveys: records.length,
             deliveryCount: deliveryRecords.length,
             registrationCount: registrationRecords.length,
+            customCount: customRecords.length,
             latestSurveyAt: records[0]?.createdAt || '',
             latestDeliveryCsi: latestDelivery ? latestDelivery.csiPercentage : undefined,
             latestDeliveryAvgScore: latestDelivery ? latestDelivery.averageScore : undefined,
             latestRegSatisfied: latestReg ? latestReg.satisfiedWithStaff : undefined,
+            latestCustomAvgScore: latestCustom ? latestCustom.averageScore : undefined,
             records,
         };
     });
@@ -573,6 +702,7 @@ export const analyzeComprehensiveSurveys = (
 
     const allDeliveryEntries: ParsedDeliverySurveyEntry[] = [];
     const allRegEntries: ParsedRegistrationSurveyEntry[] = [];
+    const allCustomEntries: ParsedCustomSurveyEntry[] = [];
     let otherSurveysCount = 0;
 
     const carModelMap = new Map<
@@ -611,13 +741,15 @@ export const analyzeComprehensiveSurveys = (
         let customerDelAvgSum = 0;
         let customerDelCount = 0;
         let customerRegSatisfied: 'yes' | 'no' | 'unknown' | null = null;
+        let customerCustomAvgSum = 0;
+        let customerCustomCount = 0;
         let latestComment = '';
 
         profile.records.forEach((rec) => {
             modelAcc!.totalSurveys += 1;
             if (rec.category === 'delivery' && rec.delivery) {
                 allDeliveryEntries.push(rec.delivery);
-                if (rec.delivery.averageScore > 0) {
+                if (rec.delivery.hasNumericScores) {
                     modelAcc!.deliveryScores.push(rec.delivery.averageScore);
                     customerDelAvgSum += rec.delivery.averageScore;
                     customerDelCount += 1;
@@ -640,6 +772,15 @@ export const analyzeComprehensiveSurveys = (
                 if (!latestComment && rec.registration.comment) {
                     latestComment = rec.registration.comment;
                 }
+            } else if (rec.category === 'custom' && rec.custom) {
+                allCustomEntries.push(rec.custom);
+                if (rec.custom.averageScore !== null) {
+                    customerCustomAvgSum += rec.custom.averageScore;
+                    customerCustomCount += 1;
+                }
+                if (!latestComment && rec.custom.comment) {
+                    latestComment = rec.custom.comment;
+                }
             } else {
                 otherSurveysCount += 1;
             }
@@ -651,9 +792,14 @@ export const analyzeComprehensiveSurveys = (
                 : null;
         const deliveryCsiPercent =
             deliveryAvgScore !== null ? Math.round((deliveryAvgScore / 10) * 100) : null;
+        const customAvgScore =
+            customerCustomCount > 0
+                ? Number((customerCustomAvgSum / customerCustomCount).toFixed(1))
+                : null;
 
         const needsAttention =
             (deliveryAvgScore !== null && deliveryAvgScore < 6) ||
+            (customAvgScore !== null && customAvgScore < 6) ||
             customerRegSatisfied === 'no';
 
         const latestRecord = profile.records[0];
@@ -667,6 +813,7 @@ export const analyzeComprehensiveSurveys = (
             deliveryAvgScore,
             deliveryCsiPercent,
             regSatisfied: customerRegSatisfied,
+            customAvgScore,
             needsAttention,
         });
     });
@@ -678,9 +825,11 @@ export const analyzeComprehensiveSurveys = (
             id: DeliveryDimensionSummary['id'],
             title: string,
             shortTitle: string,
-            getter: (e: ParsedDeliverySurveyEntry) => number
+            dimIdx: number
         ): DeliveryDimensionSummary => {
-            const vals = allDeliveryEntries.map(getter).filter((v) => v > 0);
+            const vals = allDeliveryEntries
+                .map((e) => e.rawScores?.[dimIdx] ?? null)
+                .filter((v): v is number => v !== null && v >= 0 && v <= 10);
             const avgScore =
                 vals.length > 0
                     ? Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1))
@@ -696,12 +845,12 @@ export const analyzeComprehensiveSurveys = (
         };
 
         const dimensions: DeliveryDimensionSummary[] = [
-            calcDim('q1', '۱. سرعت خدمات نمایندگی', 'سرعت خدمات', (e) => e.q1Speed),
-            calcDim('q2', '۲. فرایند تحویل خودرو', 'فرایند تحویل', (e) => e.q2Process),
-            calcDim('q3', '۳. برخورد و پاسخگویی پرسنل', 'برخورد پرسنل', (e) => e.q3Staff),
-            calcDim('q4', '۴. سلامت و کیفیت خودرو تحویل‌شده', 'سلامت خودرو', (e) => e.q4Quality),
-            calcDim('q5', '۵. اطلاع‌رسانی نمایندگی', 'اطلاع‌رسانی', (e) => e.q5Info),
-            calcDim('q6', '۶. امکانات رفاهی نمایندگی', 'امکانات رفاهی', (e) => e.q6Facilities),
+            calcDim('q1', '۱. سرعت خدمات نمایندگی', 'سرعت خدمات', 0),
+            calcDim('q2', '۲. فرایند تحویل خودرو', 'فرایند تحویل', 1),
+            calcDim('q3', '۳. برخورد و پاسخگویی پرسنل', 'برخورد پرسنل', 2),
+            calcDim('q4', '۴. سلامت و کیفیت خودرو تحویل‌شده', 'سلامت خودرو', 3),
+            calcDim('q5', '۵. اطلاع‌رسانی نمایندگی', 'اطلاع‌رسانی', 4),
+            calcDim('q6', '۶. امکانات رفاهی نمایندگی', 'امکانات رفاهی', 5),
         ];
 
         const validDims = dimensions.filter((d) => d.answeredCount > 0);
@@ -727,7 +876,7 @@ export const analyzeComprehensiveSurveys = (
         let mediumCount = 0;
         let weakCount = 0;
         allDeliveryEntries.forEach((e) => {
-            if (e.averageScore <= 0) return;
+            if (!e.hasNumericScores) return;
             if (e.averageScore >= 9) excellentCount += 1;
             else if (e.averageScore >= 7) goodCount += 1;
             else if (e.averageScore >= 5) mediumCount += 1;
@@ -864,8 +1013,16 @@ export const analyzeComprehensiveSurveys = (
         return tb - ta;
     });
 
+    const customNumericScores = allCustomEntries
+        .map((e) => e.averageScore)
+        .filter((s): s is number => s !== null && s >= 0 && s <= 10);
+    const customAvgScore =
+        customNumericScores.length > 0
+            ? Number((customNumericScores.reduce((a, b) => a + b, 0) / customNumericScores.length).toFixed(1))
+            : null;
+
     const totalSurveysCount =
-        allDeliveryEntries.length + allRegEntries.length + otherSurveysCount;
+        allDeliveryEntries.length + allRegEntries.length + allCustomEntries.length + otherSurveysCount;
     const coveragePercent =
         users.length > 0 ? Math.round((index.counts.withSurvey / users.length) * 100) : 0;
 
@@ -878,6 +1035,8 @@ export const analyzeComprehensiveSurveys = (
         totalSurveysCount,
         deliverySurveysCount: allDeliveryEntries.length,
         registrationSurveysCount: allRegEntries.length,
+        customSurveysCount: allCustomEntries.length,
+        customAvgScore,
         otherSurveysCount,
         deliverySummary,
         registrationSummary,

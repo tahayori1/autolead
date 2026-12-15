@@ -17,6 +17,7 @@ import {
     MessageSquare,
     RefreshCw,
     Search,
+    Sliders,
     ThumbsDown,
     ThumbsUp,
     TrendingUp,
@@ -31,6 +32,7 @@ import {
     analyzeComprehensiveSurveys,
 } from '../utils/customerSurveyAnalytics';
 import { DateRangeMs } from '../utils/customerCallAnalytics';
+import { QuestionnaireSettingsModal } from './QuestionnaireSettingsModal';
 
 interface CustomerSurveyReportPanelProps {
     users: User[];
@@ -62,9 +64,10 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
     const [activeSubTab, setActiveSubTab] = useState<'all' | 'overview' | 'customers'>('all');
     const [searchQuery, setSearchQuery] = useState('');
     const [categoryFilter, setCategoryFilter] = useState<
-        'all' | 'delivery' | 'registration' | 'attention'
+        'all' | 'delivery' | 'registration' | 'custom' | 'attention'
     >('all');
     const [copiedSummary, setCopiedSummary] = useState(false);
+    const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
     const scopeUsers = useMemo(
         () => (allFilteredUsers && allFilteredUsers.length > 0 ? allFilteredUsers : users),
@@ -81,6 +84,7 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
         return report.customerRows.filter((row) => {
             if (categoryFilter === 'delivery' && !row.profile.hasDeliverySurvey) return false;
             if (categoryFilter === 'registration' && !row.profile.hasRegistrationSurvey) return false;
+            if (categoryFilter === 'custom' && !row.profile.hasCustomSurvey) return false;
             if (categoryFilter === 'attention' && !row.needsAttention) return false;
             if (!q) return true;
             return (
@@ -233,6 +237,15 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
                     </span>
                 </span>
             )}
+            {row.profile.hasCustomSurvey && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800">
+                    <ClipboardCheck className="w-3 h-3" />
+                    <span>
+                        سفارشی
+                        {row.customAvgScore !== null ? `: ${row.customAvgScore}/۱۰` : ''}
+                    </span>
+                </span>
+            )}
             {row.needsAttention && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-600 text-white">
                     <AlertTriangle className="w-3 h-3" />
@@ -324,6 +337,16 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
 
                     <button
                         type="button"
+                        onClick={() => setIsSettingsModalOpen(true)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition flex items-center gap-1.5 cursor-pointer"
+                        title="تنظیم پرسشنامه‌ها و مقیاس امتیازدهی ۰ تا ۱۰"
+                    >
+                        <Sliders className="w-3.5 h-3.5" />
+                        <span>تنظیمات پرسشنامه (۰ تا ۱۰)</span>
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={handleExportCsv}
                         disabled={filteredRows.length === 0}
                         className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-900 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
@@ -382,6 +405,7 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
                             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                                 تحویل: {report.deliverySurveysCount.toLocaleString('fa-IR')} • خرید:{' '}
                                 {report.registrationSurveysCount.toLocaleString('fa-IR')}
+                                {report.customSurveysCount > 0 && ` • سفارشی: ${report.customSurveysCount.toLocaleString('fa-IR')}`}
                             </span>
                         </div>
                         <p className="mt-2 text-[11px] text-slate-400 font-medium">
@@ -390,6 +414,11 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
                                 {report.unsurveyedCustomersCount.toLocaleString('fa-IR')}
                             </span>{' '}
                             مشتری
+                            {report.customAvgScore !== null && (
+                                <span className="mr-2 text-purple-600 dark:text-purple-300 font-bold">
+                                    • میانگین سفارشی: {report.customAvgScore.toLocaleString('fa-IR')}/۱۰
+                                </span>
+                            )}
                         </p>
                     </div>
 
@@ -916,6 +945,7 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
                                     { id: 'all', label: 'همه' },
                                     { id: 'delivery', label: 'تحویل خودرو' },
                                     { id: 'registration', label: 'ثبت‌نام / خرید' },
+                                    ...(report.customSurveysCount > 0 ? [{ id: 'custom' as const, label: `سفارشی (${report.customSurveysCount.toLocaleString('fa-IR')})` }] : []),
                                     { id: 'attention', label: `نیازمند پیگیری (${report.attentionCount.toLocaleString('fa-IR')})` },
                                 ] as const).map((tab) => (
                                     <button
@@ -982,13 +1012,13 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
                                                             if (rec.category === 'delivery' && rec.delivery) {
                                                                 const d = rec.delivery;
                                                                 const scoreItems = [
-                                                                    { label: 'سرعت', val: d.q1Speed },
-                                                                    { label: 'فرایند تحویل', val: d.q2Process },
-                                                                    { label: 'برخورد پرسنل', val: d.q3Staff },
-                                                                    { label: 'سلامت خودرو', val: d.q4Quality },
-                                                                    { label: 'اطلاع‌رسانی', val: d.q5Info },
-                                                                    { label: 'امکانات رفاهی', val: d.q6Facilities },
-                                                                ].filter((x) => x.val > 0);
+                                                                    { label: 'سرعت', val: d.q1Speed, raw: d.rawScores?.[0] },
+                                                                    { label: 'فرایند تحویل', val: d.q2Process, raw: d.rawScores?.[1] },
+                                                                    { label: 'برخورد پرسنل', val: d.q3Staff, raw: d.rawScores?.[2] },
+                                                                    { label: 'سلامت خودرو', val: d.q4Quality, raw: d.rawScores?.[3] },
+                                                                    { label: 'اطلاع‌رسانی', val: d.q5Info, raw: d.rawScores?.[4] },
+                                                                    { label: 'امکانات رفاهی', val: d.q6Facilities, raw: d.rawScores?.[5] },
+                                                                ].filter((x) => (x.raw !== undefined ? x.raw !== null : x.val > 0));
                                                                 return (
                                                                     <div
                                                                         key={rec.journalId || recIdx}
@@ -1057,6 +1087,36 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
                                                                     </div>
                                                                 );
                                                             }
+                                                            if (rec.category === 'custom' && rec.custom) {
+                                                                const c = rec.custom;
+                                                                return (
+                                                                    <div
+                                                                        key={rec.journalId || recIdx}
+                                                                        className="p-2 rounded-xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-200/70 dark:border-purple-800/40 text-[11px] space-y-1"
+                                                                    >
+                                                                        <div className="flex items-center justify-between gap-2 font-bold text-purple-800 dark:text-purple-300">
+                                                                            <span>📋 {c.templateTitle}</span>
+                                                                            {c.averageScore !== null && (
+                                                                                <span className="font-mono">
+                                                                                    میانگین: {c.averageScore.toLocaleString('fa-IR')}/۱۰ ({c.csiPercentage?.toLocaleString('fa-IR')}٪)
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                        {c.answers.length > 0 && (
+                                                                            <div className="flex flex-wrap gap-1">
+                                                                                {c.answers.slice(0, 4).map((ans, aIdx) => (
+                                                                                    <span
+                                                                                        key={aIdx}
+                                                                                        className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-purple-200/70 dark:border-purple-800/50 text-[10px] text-slate-700 dark:text-slate-200 font-bold"
+                                                                                    >
+                                                                                        {ans.question}: <span className="font-mono text-purple-700 dark:text-purple-300">{ans.answer}</span>
+                                                                                    </span>
+                                                                                ))}
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                );
+                                                            }
                                                             return (
                                                                 <div
                                                                     key={rec.journalId || recIdx}
@@ -1111,6 +1171,11 @@ export const CustomerSurveyReportPanel: React.FC<CustomerSurveyReportPanelProps>
                     </div>
                 )}
             </div>
+            <QuestionnaireSettingsModal
+                isOpen={isSettingsModalOpen}
+                onClose={() => setIsSettingsModalOpen(false)}
+                onSaved={() => onRefreshJournals?.()}
+            />
         </section>
     );
 };

@@ -27,10 +27,12 @@ import {
     FileText,
     Globe,
     PenLine,
-    ClipboardCheck
+    ClipboardCheck,
+    MessageSquareWarning
 } from 'lucide-react';
 
 export type ItemsLimitType = 200 | 500 | 1000 | 2000 | 'all';
+export type TicketFilterMode = 'all' | 'has_open_ticket' | 'overdue_ticket';
 
 export interface UserFilters { 
     query: string; 
@@ -42,6 +44,7 @@ export interface UserFilters {
     activityFilter?: 'all' | 'no_activity' | 'has_activity';
     meetingFilter?: 'all' | 'has_meeting' | 'no_meeting';
     surveyFilter?: SurveyFilterMode;
+    ticketFilter?: TicketFilterMode;
     province?: string;
     city?: string;
     crmPerson?: string;
@@ -78,6 +81,10 @@ interface UserFilterPanelProps {
         withoutSurvey: number;
         withDeliverySurvey: number;
         withRegistrationSurvey: number;
+    };
+    ticketCounts?: {
+        totalOpen: number;
+        overdue: number;
     };
     isLoadingSurveyData?: boolean;
 
@@ -125,6 +132,7 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
     totalLoadedCount,
     statusCounts,
     surveyCounts,
+    ticketCounts,
     isLoadingSurveyData = false,
     onOpenAdvanced,
     isLoadingFilterOptions = false,
@@ -212,6 +220,13 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
         onFilterChange(updated);
     };
 
+    const toggleTicketFilter = (mode: TicketFilterMode) => {
+        const nextMode: TicketFilterMode = draftFilters.ticketFilter === mode && mode !== 'all' ? 'all' : mode;
+        const updated: UserFilters = { ...draftFilters, ticketFilter: nextMode };
+        setDraftFilters(updated);
+        onFilterChange(updated);
+    };
+
     // Check if there are unapplied changes in draft
     const hasPendingChanges = useMemo(() => {
         return (
@@ -227,6 +242,7 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             draftFilters.activityFilter !== filters.activityFilter ||
             draftFilters.meetingFilter !== filters.meetingFilter ||
             (draftFilters.surveyFilter || 'all') !== (filters.surveyFilter || 'all') ||
+            (draftFilters.ticketFilter || 'all') !== (filters.ticketFilter || 'all') ||
             (draftFilters.datePreset || 'all') !== (filters.datePreset || 'all') ||
             (draftFilters.dateFrom || '') !== (filters.dateFrom || '') ||
             (draftFilters.dateTo || '') !== (filters.dateTo || '') ||
@@ -254,17 +270,19 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
         if (filters.activityFilter && filters.activityFilter !== 'all') count++;
         if (filters.meetingFilter && filters.meetingFilter !== 'all') count++;
         if (filters.surveyFilter && filters.surveyFilter !== 'all') count++;
+        if (filters.ticketFilter && filters.ticketFilter !== 'all') count++;
         if (filters.datePreset && filters.datePreset !== 'all') count++;
         return count;
     }, [filters]);
 
-    // Count active filters inside Quick Filters drawer (status, activity, meeting, survey, date)
+    // Count active filters inside Quick Filters drawer (status, activity, meeting, survey, ticket, date)
     const activeQuickFilterCount = useMemo(() => {
         let count = 0;
         if (filters.status && filters.status !== 'all') count++;
         if (filters.activityFilter && filters.activityFilter !== 'all') count++;
         if (filters.meetingFilter && filters.meetingFilter !== 'all') count++;
         if (filters.surveyFilter && filters.surveyFilter !== 'all') count++;
+        if (filters.ticketFilter && filters.ticketFilter !== 'all') count++;
         if (filters.datePreset && filters.datePreset !== 'all') count++;
         return count;
     }, [filters]);
@@ -296,6 +314,7 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             activityFilter: 'all',
             meetingFilter: 'all',
             surveyFilter: 'all',
+            ticketFilter: 'all',
             province: '',
             city: '',
             crmPerson: 'all',
@@ -761,6 +780,46 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                                             >
                                                 <span>{item.label}</span>
                                                 {item.count !== undefined && (
+                                                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums ${
+                                                        isActive
+                                                            ? 'bg-white/20 text-white'
+                                                            : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                                    }`}>
+                                                        {item.count.toLocaleString('fa-IR')}
+                                                    </span>
+                                                )}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {/* Requests, Complaints & SLA Filter Group */}
+                            <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 space-y-1.5">
+                                <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                    <MessageSquareWarning className="w-3.5 h-3.5 text-amber-600" />
+                                    <span>درخواست‌ها و شکایات مشتری (SLA)</span>
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    {[
+                                        { id: 'all' as TicketFilterMode, label: 'همه', count: undefined, activeCls: 'bg-slate-800 text-white border-slate-800' },
+                                        { id: 'has_open_ticket' as TicketFilterMode, label: 'دارای درخواست/شکایت باز', count: ticketCounts?.totalOpen, activeCls: 'bg-amber-600 text-white border-amber-600' },
+                                        { id: 'overdue_ticket' as TicketFilterMode, label: 'تأخیر در مهلت پاسخ', count: ticketCounts?.overdue, activeCls: 'bg-rose-600 text-white border-rose-600' },
+                                    ].map(item => {
+                                        const isActive = (draftFilters.ticketFilter || 'all') === item.id;
+                                        return (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                onClick={() => toggleTicketFilter(item.id)}
+                                                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                                                    isActive
+                                                        ? `${item.activeCls} shadow-xs`
+                                                        : 'bg-white dark:bg-slate-800 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-700/80'
+                                                }`}
+                                            >
+                                                <span>{item.label}</span>
+                                                {item.count !== undefined && item.count > 0 && (
                                                     <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums ${
                                                         isActive
                                                             ? 'bg-white/20 text-white'
@@ -1306,6 +1365,27 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                             <button
                                 type="button"
                                 onClick={() => handleRemoveSingleFilter('surveyFilter', 'all')}
+                                className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
+                            >
+                                <X className="w-3 h-3" />
+                            </button>
+                        </span>
+                    )}
+
+                    {filters.ticketFilter && filters.ticketFilter !== 'all' && (
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                            filters.ticketFilter === 'overdue_ticket'
+                                ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        }`}>
+                            <span>
+                                {filters.ticketFilter === 'overdue_ticket'
+                                    ? 'شکایت/درخواست: تأخیر در مهلت پاسخ'
+                                    : 'شکایت/درخواست: دارای مورد باز'}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => handleRemoveSingleFilter('ticketFilter', 'all')}
                                 className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
                             >
                                 <X className="w-3 h-3" />

@@ -17,6 +17,7 @@ import {
     sendBaleMessage,
     createCustomerJournal,
     updateUser,
+    adCampaignsService,
 } from '../services/api';
 import type {
     User,
@@ -30,6 +31,7 @@ import type {
     TelephonyCallLog,
     LeadMessage,
     MyProfile,
+    AdCampaign,
 } from '../types';
 import { OrderStatus, LeadStatus } from '../types';
 import Spinner from '../components/Spinner';
@@ -38,6 +40,7 @@ import { OperatorCallScoresPage } from './OperatorCallScoresPage';
 import CustomerCallAnalyticsPanel from '../components/CustomerCallAnalyticsPanel';
 import CustomerSurveyReportPanel from '../components/CustomerSurveyReportPanel';
 import UnansweredCallsReportPanel from '../components/UnansweredCallsReportPanel';
+import ComplaintsSlaReportPanel from '../components/ComplaintsSlaReportPanel';
 import LeadDetailHistoryModal from '../components/LeadHistoryModal';
 import {
     CrmDatePreset,
@@ -53,6 +56,9 @@ import {
     parseFlexibleDateMs,
     resolveCrmDateRange,
 } from '../utils/customerCallAnalytics';
+import { CRM_TICKETS_UPDATED_EVENT, analyzeTicketsSla, getCustomerTickets } from '../utils/crmRequestsStore';
+import { MARKETING_STRATEGY_EVENT, getAdChannels } from '../utils/marketingStrategyStore';
+import { analyzeChannelSalesAttribution } from '../utils/marketingAnalytics';
 
 import { motion } from 'framer-motion';
 import { 
@@ -65,7 +71,8 @@ import {
     Copy, Check, FileText, Layers, Award, BarChart3, HelpCircle,
     PhoneCall, CheckCircle2, Flame, Share2, FileSpreadsheet, Phone, PhoneMissed,
     Trophy, Search, ArrowUpRight, ArrowDownLeft, Clock,
-    Loader2, RefreshCw, Download, Headphones, Hourglass, Eye, ClipboardCheck
+    Loader2, RefreshCw, Download, Headphones, Hourglass, Eye, ClipboardCheck,
+    MessageSquareWarning
 } from 'lucide-react';
 
 // Declare moment from global scope
@@ -131,6 +138,9 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
     const [meetings, setMeetings] = useState<CrmMeeting[]>([]);
     const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
     const [customerJournals, setCustomerJournals] = useState<CustomerJournal[]>([]);
+    const [campaigns, setCampaigns] = useState<AdCampaign[]>([]);
+    const [ticketsRevision, setTicketsRevision] = useState<number>(0);
+    const [channelsRevision, setChannelsRevision] = useState<number>(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
@@ -143,7 +153,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
     const hasAutoLoadedVoipRef = useRef<boolean>(false);
 
     // Sub-tab selection and notifications
-    const [activeSubTab, setActiveSubTab] = useState<'kpis' | 'analytics' | 'meetings' | 'callLogs' | 'missedCalls' | 'voipAnalytics' | 'surveyReport' | 'staffPerformance' | 'operatorScores'>('kpis');
+    const [activeSubTab, setActiveSubTab] = useState<'kpis' | 'analytics' | 'meetings' | 'callLogs' | 'missedCalls' | 'voipAnalytics' | 'surveyReport' | 'complaintsSla' | 'staffPerformance' | 'operatorScores'>('kpis');
 
     // VoIP Analytics date filter state (for CustomerCallAnalyticsPanel)
     const [voipDatePreset, setVoipDatePreset] = useState<CrmDatePreset>('all');
@@ -151,14 +161,14 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
     const [voipDateTo, setVoipDateTo] = useState<string>('');
     const [isRefreshingJournals, setIsRefreshingJournals] = useState<boolean>(false);
 
-    // Lead Detail Modal state for opening customer files from VoIP analytics / Call Logs / Surveys
+    // Lead Detail Modal state for opening customer files from VoIP analytics / Call Logs / Surveys / Complaints
     const [isDetailModalOpen, setIsDetailModalOpen] = useState<boolean>(false);
     const [selectedLead, setSelectedLead] = useState<User | null>(null);
     const [modalMessages, setModalMessages] = useState<LeadMessage[]>([]);
     const [modalFullUser, setModalFullUser] = useState<User | null>(null);
     const [modalLoading, setModalLoading] = useState<boolean>(false);
     const [modalError, setModalError] = useState<string | null>(null);
-    const [modalInitialTab, setModalInitialTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS'>('COMBINED_HISTORY');
+    const [modalInitialTab, setModalInitialTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'REQUESTS_COMPLAINTS'>('COMBINED_HISTORY');
 
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -378,7 +388,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
         setLoading(true);
         setError(null);
         try {
-            const [usersData, carsData, conditionsData, ordersData, logsData, meetingsData, staffData, journalsData] = await Promise.all([
+            const [usersData, carsData, conditionsData, ordersData, logsData, meetingsData, staffData, journalsData, campaignsData] = await Promise.all([
                 getUsers({ items: 'all' }),
                 getCars(),
                 getConditions().catch(() => []),
@@ -386,7 +396,8 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                 getCallLogs().catch(() => []),
                 getCrmMeetings().catch(() => []),
                 getStaffUsers().catch(() => []),
-                getAllCustomerJournals().catch(() => [])
+                getAllCustomerJournals().catch(() => []),
+                adCampaignsService.getAll().catch(() => [] as AdCampaign[])
             ]);
             setUsers(usersData);
             setCars(carsData);
@@ -396,6 +407,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
             setMeetings(meetingsData);
             setStaffUsers(staffData);
             setCustomerJournals(journalsData);
+            setCampaigns(Array.isArray(campaignsData) ? campaignsData : []);
         } catch (err) {
             setError('خطا در دریافت اطلاعات گزارشات');
         } finally {
@@ -411,8 +423,16 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
         const handleRefresh = () => {
             fetchData();
         };
+        const handleTicketsUpdated = () => setTicketsRevision((v) => v + 1);
+        const handleChannelsUpdated = () => setChannelsRevision((v) => v + 1);
         window.addEventListener('app-refresh', handleRefresh);
-        return () => window.removeEventListener('app-refresh', handleRefresh);
+        window.addEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdated);
+        window.addEventListener(MARKETING_STRATEGY_EVENT, handleChannelsUpdated);
+        return () => {
+            window.removeEventListener('app-refresh', handleRefresh);
+            window.removeEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdated);
+            window.removeEventListener(MARKETING_STRATEGY_EVENT, handleChannelsUpdated);
+        };
     }, [fetchData]);
 
     const handleTimeRangeChange = (range: TimeRange) => {
@@ -815,7 +835,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
 
     const handleViewCustomerDetails = async (
         lead: User,
-        initialTab: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' = 'COMBINED_HISTORY'
+        initialTab: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' | 'REQUESTS_COMPLAINTS' = 'COMBINED_HISTORY'
     ) => {
         setModalInitialTab(initialTab);
         setIsDetailModalOpen(true);
@@ -997,6 +1017,16 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
             .map(([name, count]) => ({ name, value: count }))
             .sort((a, b) => b.value - a.value);
     }, [filteredUsers]);
+
+    const ticketsSlaSummary = useMemo(
+        () => analyzeTicketsSla(getCustomerTickets()),
+        [ticketsRevision]
+    );
+
+    const channelAttributionReport = useMemo(
+        () => analyzeChannelSalesAttribution(filteredUsers, orders, campaigns, getAdChannels()),
+        [filteredUsers, orders, campaigns, channelsRevision]
+    );
 
     // --- Dynamic Synchronous Report Text Generator ---
     const getReportTextForPeriod = (
@@ -1438,6 +1468,28 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                             </span>
                         )}
                     </button>
+                    <button
+                        onClick={() => setActiveSubTab('complaintsSla')}
+                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                            activeSubTab === 'complaintsSla'
+                            ? 'bg-amber-600 text-white shadow-md'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <MessageSquareWarning className="w-4 h-4" />
+                        <span>شکایات و تأخیر رسیدگی</span>
+                        {(ticketsSlaSummary.overdueOpenCount > 0 || ticketsSlaSummary.openCount > 0) && (
+                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
+                                activeSubTab === 'complaintsSla'
+                                    ? 'bg-white/20 text-white'
+                                    : ticketsSlaSummary.overdueOpenCount > 0
+                                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300'
+                                    : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                            }`}>
+                                {(ticketsSlaSummary.overdueOpenCount > 0 ? ticketsSlaSummary.overdueOpenCount : ticketsSlaSummary.openCount).toLocaleString('fa-IR')}
+                            </span>
+                        )}
+                    </button>
                 </div>
             </div>
 
@@ -1477,7 +1529,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
             )}
 
             {/* Global Date Filters Card (shown for general KPIs, analytics, meetings, callLogs) */}
-            {activeSubTab !== 'staffPerformance' && activeSubTab !== 'operatorScores' && activeSubTab !== 'voipAnalytics' && (
+            {activeSubTab !== 'staffPerformance' && activeSubTab !== 'operatorScores' && activeSubTab !== 'voipAnalytics' && activeSubTab !== 'complaintsSla' && (
 
             <motion.div 
                 initial={{ opacity: 0, y: -10 }}
@@ -2373,6 +2425,69 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                         </motion.div>
                     </div>
 
+                    {/* Channel-to-Sale Attribution Report */}
+                    {channelAttributionReport.rows.length > 0 && (
+                        <motion.div
+                            initial={{ opacity: 0, y: 20 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ delay: 0.85 }}
+                            className="bg-white dark:bg-slate-800 p-6 rounded-[32px] shadow-sm border border-slate-100 dark:border-slate-700"
+                        >
+                            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                                <div>
+                                    <h3 className="text-lg font-black text-slate-800 dark:text-white flex items-center gap-2">
+                                        <Megaphone className="w-5 h-5 text-emerald-500" />
+                                        گزارش فروش و نرخ تبدیل حاصل از هر کانال تبلیغاتی
+                                    </h3>
+                                    <p className="text-xs text-slate-400 mt-1 font-bold">
+                                        تطبیق خودکار منبع ورودی سرنخ‌های CRM با سفارش‌های فروش واقعی هر کانال
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-xs text-right">
+                                    <thead>
+                                        <tr className="text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                                            <th className="py-2.5 px-3 font-bold">کانال / منبع تبلیغاتی</th>
+                                            <th className="py-2.5 px-3 font-bold">تعداد سرنخ</th>
+                                            <th className="py-2.5 px-3 font-bold">فروش موفق / سفارش</th>
+                                            <th className="py-2.5 px-3 font-bold">نرخ تبدیل</th>
+                                            <th className="py-2.5 px-3 font-bold">جمع مبلغ فروش (تومان)</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
+                                        {channelAttributionReport.rows.slice(0, 12).map((row) => (
+                                            <tr key={row.channelId} className="hover:bg-slate-50/80 dark:hover:bg-slate-700/30">
+                                                <td className="py-2.5 px-3 font-black text-slate-800 dark:text-white">
+                                                    {row.channelName}
+                                                    {row.isConfiguredChannel && (
+                                                        <span className="mr-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-300">
+                                                            کانال ثبت‌شده
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="py-2.5 px-3 font-mono font-bold text-slate-700 dark:text-slate-200">
+                                                    {row.totalLeads.toLocaleString('fa-IR')}
+                                                </td>
+                                                <td className="py-2.5 px-3 font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                                                    {row.effectiveSalesUnits.toLocaleString('fa-IR')} فروش ({row.matchedOrdersCount.toLocaleString('fa-IR')} سفارش)
+                                                </td>
+                                                <td className="py-2.5 px-3">
+                                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-mono font-bold">
+                                                        {row.conversionRatePercent.toLocaleString('fa-IR')}٪
+                                                    </span>
+                                                </td>
+                                                <td className="py-2.5 px-3 font-mono font-bold text-slate-700 dark:text-slate-200">
+                                                    {row.totalRevenue > 0 ? row.totalRevenue.toLocaleString('fa-IR') : '-'}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </motion.div>
+                    )}
+
                     {/* CRM Interactions & Activities Breakdown */}
                     <motion.div
                         initial={{ opacity: 0, y: 20 }}
@@ -2976,6 +3091,16 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                     isLoadingJournals={isRefreshingJournals}
                     onRefreshJournals={handleRefreshJournals}
                     onOpenCustomerSurvey={(user) => handleViewCustomerDetails(user, 'SURVEYS')}
+                />
+            )}
+
+            {/* Open Complaints & SLA Delay Report Tab */}
+            {activeSubTab === 'complaintsSla' && (
+                <ComplaintsSlaReportPanel
+                    users={users}
+                    staffUsers={staffUsers}
+                    currentUser={loggedInUser}
+                    onOpenCustomerComplaints={(user) => handleViewCustomerDetails(user, 'REQUESTS_COMPLAINTS')}
                 />
             )}
 
