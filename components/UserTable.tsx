@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users, ArrowUpDown, ArrowDown, ArrowUp, Flame } from 'lucide-react';
+import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users, ArrowUpDown, ArrowDown, ArrowUp, Flame, ClipboardCheck } from 'lucide-react';
 import { LeadStatus } from '../types';
 import type { User, MyProfile, StaffUser } from '../types';
 import { EditIcon } from './icons/EditIcon';
@@ -10,6 +10,7 @@ import { PhoneIcon } from './icons/PhoneIcon';
 import { UsersIcon } from './icons/UsersIcon';
 import { CustomerCallAnalyticsCard } from './CustomerCallAnalyticsCard';
 import { CustomerCallAnalyticsSummary, HotCustomerNumberItem, formatPercentFa, normalizePhone10 } from '../utils/customerCallAnalytics';
+import { CustomerSurveyProfile } from '../utils/customerSurveyAnalytics';
 
 export type UserSortKey =
     | keyof User
@@ -37,6 +38,8 @@ interface UserTableProps {
     onLoadCallAnalytics?: (phone: string) => void;
     staffUsers?: StaffUser[];
     onAliasesChanged?: () => void;
+    surveyByUserId?: Record<number, CustomerSurveyProfile>;
+    onOpenCustomerSurvey?: (user: User) => void;
 }
 
 const UserTable: React.FC<UserTableProps> = ({ 
@@ -44,7 +47,7 @@ const UserTable: React.FC<UserTableProps> = ({
     selectedUserIds, onSelectionChange, onSelectAllChange,
     onRegisterOrder, loggedInUser, crmStatus,
     callAnalyticsByPhone10, hotNumbersByPhone10, loadingCallAnalyticsPhone10, onLoadCallAnalytics,
-    staffUsers = [], onAliasesChanged
+    staffUsers = [], onAliasesChanged, surveyByUserId, onOpenCustomerSurvey
 }) => {
     const [expandedCallRowIds, setExpandedCallRowIds] = useState<Set<number>>(new Set());
 
@@ -478,6 +481,49 @@ const UserTable: React.FC<UserTableProps> = ({
                                                             </div>
                                                         )}
 
+                                                        {/* 📋 وضعیت نظرسنجی مشتری */}
+                                                        {(() => {
+                                                            const survey = surveyByUserId ? surveyByUserId[Number(user.id)] : undefined;
+                                                            if (survey?.hasSurvey) {
+                                                                const isAttention = (survey.latestDeliveryCsi !== undefined && survey.latestDeliveryCsi < 60) || survey.latestRegSatisfied === 'no';
+                                                                return (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => onOpenCustomerSurvey ? onOpenCustomerSurvey(user) : onViewDetails(user)}
+                                                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black border transition cursor-pointer shrink-0 ${
+                                                                            isAttention
+                                                                                ? 'bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                                                                : 'bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800'
+                                                                        }`}
+                                                                        title="مشاهده یا ثبت نظرسنجی مشتری"
+                                                                    >
+                                                                        <ClipboardCheck className="w-3 h-3 shrink-0" />
+                                                                        <span>
+                                                                            {survey.latestDeliveryCsi !== undefined
+                                                                                ? `نظرسنجی تحویل (${Math.round(survey.latestDeliveryCsi).toLocaleString('fa-IR')}٪)`
+                                                                                : survey.hasRegistrationSurvey
+                                                                                ? `نظرسنجی خرید (${survey.latestRegSatisfied === 'no' ? 'ناراضی' : 'راضی'})`
+                                                                                : `دارای نظرسنجی (${survey.totalSurveys.toLocaleString('fa-IR')})`}
+                                                                        </span>
+                                                                    </button>
+                                                                );
+                                                            }
+                                                            if (onOpenCustomerSurvey) {
+                                                                return (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => onOpenCustomerSurvey(user)}
+                                                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-teal-50 dark:bg-slate-700/70 dark:hover:bg-teal-950/40 text-slate-600 hover:text-teal-700 dark:text-slate-300 dark:hover:text-teal-300 border border-slate-200 dark:border-slate-600 transition cursor-pointer shrink-0"
+                                                                        title="باز کردن بخش نظرسنجی برای ثبت فرم"
+                                                                    >
+                                                                        <ClipboardCheck className="w-3 h-3 shrink-0" />
+                                                                        <span>نظرسنجی</span>
+                                                                    </button>
+                                                                );
+                                                            }
+                                                            return null;
+                                                        })()}
+
                                                         {/* 📞 VoIP Call Analytics Action / Inline Summary */}
                                                         {callSummary ? (
                                                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -651,6 +697,52 @@ const UserTable: React.FC<UserTableProps> = ({
                                         <Headphones className="w-3 h-3 text-sky-500" />
                                         <span>پاسخگو: {user.crmPerson || 'ثبت نشده'}</span>
                                     </span>
+                                    {(() => {
+                                        const survey = surveyByUserId ? surveyByUserId[Number(user.id)] : undefined;
+                                        if (survey?.hasSurvey) {
+                                            const isAttention = (survey.latestDeliveryCsi !== undefined && survey.latestDeliveryCsi < 60) || survey.latestRegSatisfied === 'no';
+                                            return (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        if (onOpenCustomerSurvey) onOpenCustomerSurvey(user);
+                                                        else onViewDetails(user);
+                                                    }}
+                                                    className={`inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-md border ${
+                                                        isAttention
+                                                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                                            : 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800'
+                                                    }`}
+                                                >
+                                                    <ClipboardCheck className="w-3 h-3" />
+                                                    <span>
+                                                        {survey.latestDeliveryCsi !== undefined
+                                                            ? `نظرسنجی (${Math.round(survey.latestDeliveryCsi).toLocaleString('fa-IR')}٪)`
+                                                            : survey.hasRegistrationSurvey
+                                                            ? `نظرسنجی (${survey.latestRegSatisfied === 'no' ? 'ناراضی' : 'راضی'})`
+                                                            : 'دارای نظرسنجی'}
+                                                    </span>
+                                                </button>
+                                            );
+                                        }
+                                        if (onOpenCustomerSurvey) {
+                                            return (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        onOpenCustomerSurvey(user);
+                                                    }}
+                                                    className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-600"
+                                                >
+                                                    <ClipboardCheck className="w-3 h-3" />
+                                                    <span>ثبت نظرسنجی</span>
+                                                </button>
+                                            );
+                                        }
+                                        return null;
+                                    })()}
                                     {user.lastEditedBy && (
                                         <span className="text-[10px] text-slate-400 dark:text-slate-500">
                                             (ویرایش: {user.lastEditedBy})

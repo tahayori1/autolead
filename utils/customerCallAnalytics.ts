@@ -2920,5 +2920,901 @@ export const analyzeHourlyAndOffHoursCalls = (
     };
 };
 
+export interface NormalizedReportCallLog {
+    id: string;
+    cid?: string;
+    userId?: number;
+    customerNumber: string;
+    customerFormatted: string;
+    customerPhone10: string;
+    customerName: string;
+    agentName: string;
+    responderKey: string;
+    callType: 'INBOUND' | 'OUTBOUND';
+    callStatus: 'SUCCESSFUL' | 'MISSED' | 'NO_ANSWER' | 'BUSY' | 'REJECTED';
+    isAnswered: boolean;
+    isNew: boolean;
+    durationSec: number;
+    waitSec: number;
+    timestamp: string;
+    timestampMs: number | null;
+    dateDisplay: string;
+    queueName: string;
+    disconnectionCause: string;
+    notes: string;
+    source: 'voip' | 'crm';
+}
+
+const translateDisconnectionCauseFa = (cause?: string | null): string => {
+    const clean = String(cause || '').trim().toUpperCase();
+    if (!clean) return '';
+    switch (clean) {
+        case 'NORMAL_CLEARING':
+            return 'پایان عادی مکالمه';
+        case 'NO_ANSWER':
+        case 'NO_USER_RESPONSE':
+            return 'پاسخ داده نشد';
+        case 'USER_BUSY':
+            return 'مشغول';
+        case 'CALL_REJECTED':
+            return 'تماس رد شد';
+        case 'ORIGINATOR_CANCEL':
+            return 'لغو توسط تماس‌گیرنده';
+        case 'UNALLOCATED_NUMBER':
+        case 'CHAN_UNAVAILABLE':
+            return 'خط در دسترس نبود';
+        default:
+            return String(cause || '');
+    }
+};
+
+const formatReportDateTimeFa = (timestampMs: number | null, fallbackStr: string): string => {
+    if (timestampMs !== null && Number.isFinite(timestampMs)) {
+        try {
+            const d = new Date(timestampMs);
+            const datePart = new Intl.DateTimeFormat('fa-IR', {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+            }).format(d);
+            const timePart = new Intl.DateTimeFormat('fa-IR', {
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+            }).format(d);
+            return `${datePart} - ${timePart}`;
+        } catch {
+            // fallback
+        }
+    }
+    return fallbackStr || '-';
+};
+
+const mapVoipCauseToStatus = (
+    cause?: string | null,
+    isAnswered?: boolean
+): 'SUCCESSFUL' | 'MISSED' | 'NO_ANSWER' | 'BUSY' | 'REJECTED' => {
+    if (isAnswered) return 'SUCCESSFUL';
+    const clean = String(cause || '').trim().toUpperCase();
+    if (clean.includes('BUSY')) return 'BUSY';
+    if (clean.includes('REJECT')) return 'REJECTED';
+    if (clean.includes('NO_ANSWER') || clean.includes('NO_USER')) return 'NO_ANSWER';
+    return 'MISSED';
+};
+
+export const normalizeReportCallLogs = (
+    rawCallLogs: any[] = [],
+    telephonyLogsByPhone10: Record<string, TelephonyCallLog[]> = {},
+    users: User[] = [],
+    staffUsers: StaffUser[] = [],
+    customAliases?: Record<string, string>
+): NormalizedReportCallLog[] => {
+    const aliases = customAliases ?? getResponderAliases();
+
+    const userByPhone10 = new Map<string, User>();
+    const userById = new Map<number, User>();
+    users.forEach((u) => {
+        if (u.id) userById.set(Number(u.id), u);
+        const p10 = normalizePhone10(u.Number);
+        if (p10 && !userByPhone10.has(p10)) userByPhone10.set(p10, u);
+    });
+
+    const staffPhones10 = new Set<string>();
+    staffUsers.forEach((s) => {
+        const p10 = normalizePhone10(s.mobile);
+        if (p10) staffPhones10.add(p10);
+    });
+
+    // Separate pure CRM logs vs VoIP telephony logs
+    const crmOnlyRows: any[] = [];
+    const voipRows: { log: TelephonyCallLog; hintPhone10?: string }[] = [];
+
+    (rawCallLogs || []).forEach((item) => {
+        if (!item || typeof item !== 'object' || Object.keys(item).length === 0) return;
+        const looksLikeVoip =
+            item.cid !== undefined ||
+            item.callTime !== undefined ||
+            item.callDuration !== undefined ||
+            item.waitingTime !== undefined ||
+            item.disconnectionCause !== undefined ||
+            (item.operator !== undefined && item.destination !== undefined);
+        if (looksLikeVoip) {
+            voipRows.push({ log: item as TelephonyCallLog });
+        } else {
+            crmOnlyRows.push(item);
+        }
+    });
+
+    Object.entries(telephonyLogsByPhone10 || {}).forEach(([hintPhone10, logs]) => {
+        if (!Array.isArray(logs)) return;
+        logs.forEach((log) => {
+            if (!log || typeof log !== 'object' || Object.keys(log).length === 0) return;
+            voipRows.push({ log, hintPhone10 });
+        });
+    });
+
+    // Deduplicate & group VoIP rows by cid or id/signature
+    const seenVoipRowIds = new Set<string>();
+    const uniqueVoipEntries: { log: TelephonyCallLog; hintPhone10?: string }[] = [];
+    voipRows.forEach((entry) => {
+        const l = entry.log as any;
+        const idStr = l.id !== undefined && l.id !== null ? String(l.id).trim() : '';
+        if (idStr) {
+            if (seenVoipRowIds.has(idStr)) return;
+            seenVoipRowIds.add(idStr);
+        }
+        uniqueVoipEntries.push(entry);
+    });
+
+    const cidGroups = new Map<string, { log: TelephonyCallLog; hintPhone10?: string }[]>();
+    uniqueVoipEntries.forEach((entry, idx) => {
+        const cid = entry.log.cid ? String(entry.log.cid).trim() : '';
+        const key = cid ? `cid:${cid}` : `row:${entry.log.id || idx}`;
+        const list = cidGroups.get(key);
+        if (list) list.push(entry);
+        else cidGroups.set(key, [entry]);
+    });
+
+    const normalized: NormalizedReportCallLog[] = [];
+    const seenFinalKeys = new Set<string>();
+
+    // 1. Convert grouped VoIP calls
+    cidGroups.forEach((entries, cidKey) => {
+        const groupLogs = entries.map((e) => e.log);
+        const hintPhone10 = entries.find((e) => e.hintPhone10)?.hintPhone10 || '';
+        const answeredLegs = groupLogs.filter(
+            (l) =>
+                getTelephonyDurationSeconds(l) > ANSWERED_CALL_MIN_SECONDS ||
+                (getTelephonyDurationSeconds(l) > 0 &&
+                    String(l.disconnectionCause || '').toUpperCase() === 'NORMAL_CLEARING')
+        );
+        const isAnswered = answeredLegs.length > 0;
+        const primary = isAnswered ? answeredLegs[0] : groupLogs[0];
+        const durationSec = isAnswered
+            ? answeredLegs.reduce((sum, l) => sum + getTelephonyDurationSeconds(l), 0)
+            : getTelephonyDurationSeconds(primary);
+        const waitSec = groupLogs.reduce((m, l) => Math.max(m, getTelephonyWaitingSeconds(l)), 0);
+
+        const rawTs = (primary as any).callTime || (primary as any).created_at || (primary as any).timestamp || '';
+        const timestampMs = parseFlexibleDateMs(rawTs);
+        const dir = getTelephonyDirection(primary);
+        const callType: 'INBOUND' | 'OUTBOUND' = dir === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND';
+
+        const op = String((primary as any).operator ?? (primary as any).callerNumber ?? '').trim();
+        const dest = String((primary as any).destination ?? (primary as any).calleeNumber ?? '').trim();
+        const expCust = String((primary as any).customerNumber ?? '').trim();
+        const op10 = normalizePhone10(op);
+        const dest10 = normalizePhone10(dest);
+        const exp10 = normalizePhone10(expCust);
+
+        let customerPhone = '';
+        if (exp10) {
+            customerPhone = expCust;
+        } else if (hintPhone10 && (op10 === hintPhone10 || dest10 === hintPhone10)) {
+            customerPhone = op10 === hintPhone10 ? op : dest;
+        } else if (op10 && userByPhone10.has(op10) && !userByPhone10.has(dest10)) {
+            customerPhone = op;
+        } else if (dest10 && userByPhone10.has(dest10) && !userByPhone10.has(op10)) {
+            customerPhone = dest;
+        } else if (op10 && staffPhones10.has(op10) && !staffPhones10.has(dest10)) {
+            customerPhone = dest || op;
+        } else if (dest10 && staffPhones10.has(dest10) && !staffPhones10.has(op10)) {
+            customerPhone = op || dest;
+        } else if (callType === 'OUTBOUND') {
+            customerPhone = dest || op;
+        } else {
+            customerPhone = op || dest;
+        }
+
+        const customerPhone10 = normalizePhone10(customerPhone) || hintPhone10;
+        const matchedUser =
+            (customerPhone10 ? userByPhone10.get(customerPhone10) : undefined) ||
+            ((primary as any).userId ? userById.get(Number((primary as any).userId)) : undefined);
+
+        const rawResponder = extractResponderIdentifier(primary, customerPhone);
+        const resolvedResponder = resolveTelephonyResponderName(rawResponder, staffUsers, aliases);
+        const explicitAgent = String((primary as any).agentName || '').trim();
+        const agentName =
+            explicitAgent && !/^\d+$/.test(explicitAgent)
+                ? explicitAgent
+                : resolvedResponder.name || 'سیستم خودکار';
+
+        const causeRaw = String(primary.disconnectionCause || '').trim();
+        const causeFa = translateDisconnectionCauseFa(causeRaw);
+        const queueName = String(primary.queueName || '').trim();
+        const notes = String((primary as any).notes || '').trim() ||
+            [queueName ? `صف: ${queueName}` : '', causeFa].filter(Boolean).join(' • ');
+
+        const callStatus = (primary as any).callStatus
+            ? ((primary as any).callStatus as NormalizedReportCallLog['callStatus'])
+            : mapVoipCauseToStatus(causeRaw, isAnswered);
+
+        const item: NormalizedReportCallLog = {
+            id: String(primary.id || cidKey),
+            cid: primary.cid ? String(primary.cid) : undefined,
+            userId: matchedUser?.id ?? ((primary as any).userId ? Number((primary as any).userId) : undefined),
+            customerNumber: customerPhone || 'ناشناس',
+            customerFormatted: customerPhone ? formatPhoneDisplay(customerPhone) : 'ناشناس',
+            customerPhone10,
+            customerName: String((primary as any).customerName || '').trim() || matchedUser?.FullName || '',
+            agentName,
+            responderKey: resolvedResponder.normalizedKey,
+            callType,
+            callStatus,
+            isAnswered,
+            isNew: !isAnswered,
+            durationSec,
+            waitSec,
+            timestamp: rawTs,
+            timestampMs,
+            dateDisplay: formatReportDateTimeFa(timestampMs, rawTs),
+            queueName,
+            disconnectionCause: causeRaw,
+            notes,
+            source: 'voip',
+        };
+
+        const dedupSig = item.cid
+            ? `cid:${item.cid}`
+            : `voip:${item.customerPhone10}|${item.timestamp}|${item.durationSec}|${item.agentName}`;
+        if (!seenFinalKeys.has(dedupSig)) {
+            seenFinalKeys.add(dedupSig);
+            normalized.push(item);
+        }
+    });
+
+    // 2. Convert pure CRM call logs
+    crmOnlyRows.forEach((raw, idx) => {
+        const rawTs = String(raw.timestamp || raw.callTime || raw.created_at || raw.createdAt || '').trim();
+        const timestampMs = parseFlexibleDateMs(rawTs);
+        const durationSec = getTelephonyDurationSeconds(raw);
+        const waitSec = getTelephonyWaitingSeconds(raw);
+        const callStatus: NormalizedReportCallLog['callStatus'] =
+            raw.callStatus || (durationSec > 0 ? 'SUCCESSFUL' : 'NO_ANSWER');
+        const isAnswered = callStatus === 'SUCCESSFUL' || durationSec > 0;
+        const callType: 'INBOUND' | 'OUTBOUND' =
+            String(raw.callType || '').toUpperCase() === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND';
+
+        const custNum = String(raw.customerNumber || raw.callerNumber || raw.calleeNumber || '').trim();
+        const customerPhone10 = normalizePhone10(custNum);
+        const matchedUser =
+            (customerPhone10 ? userByPhone10.get(customerPhone10) : undefined) ||
+            (raw.userId ? userById.get(Number(raw.userId)) : undefined);
+
+        const rawAgent = String(raw.agentName || '').trim();
+        const resolvedAgent = rawAgent ? resolveTelephonyResponderName(rawAgent, staffUsers, aliases) : null;
+
+        const item: NormalizedReportCallLog = {
+            id: String(raw.id || `crm-${idx}`),
+            userId: matchedUser?.id ?? (raw.userId ? Number(raw.userId) : undefined),
+            customerNumber: custNum || 'ناشناس',
+            customerFormatted: custNum ? formatPhoneDisplay(custNum) : 'ناشناس',
+            customerPhone10,
+            customerName: String(raw.customerName || '').trim() || matchedUser?.FullName || '',
+            agentName: resolvedAgent?.name || rawAgent || 'کاربر سیستم',
+            responderKey: resolvedAgent?.normalizedKey || rawAgent.toLowerCase(),
+            callType,
+            callStatus,
+            isAnswered,
+            isNew: !isAnswered,
+            durationSec,
+            waitSec,
+            timestamp: rawTs,
+            timestampMs,
+            dateDisplay: formatReportDateTimeFa(timestampMs, rawTs),
+            queueName: String(raw.queueName || '').trim(),
+            disconnectionCause: String(raw.disconnectionCause || '').trim(),
+            notes: String(raw.notes || '').trim(),
+            source: 'crm',
+        };
+
+        const dedupSig = `crm:${item.id}|${item.customerPhone10}|${item.timestamp}`;
+        if (!seenFinalKeys.has(dedupSig)) {
+            seenFinalKeys.add(dedupSig);
+            normalized.push(item);
+        }
+    });
+
+    normalized.sort((a, b) => {
+        const ta = a.timestampMs ?? 0;
+        const tb = b.timestampMs ?? 0;
+        return tb - ta;
+    });
+
+    return normalized;
+};
+
+export interface UnansweredCallFollowUpInfo {
+    timestampMs: number | null;
+    dateDisplay: string;
+    agentName: string;
+    durationSec: number;
+    callType: 'INBOUND' | 'OUTBOUND';
+}
+
+export interface UnansweredCallEntry extends NormalizedReportCallLog {
+    matchedUser?: User;
+    followedUpLater: boolean;
+    followUpCall: UnansweredCallFollowUpInfo | null;
+    hour: number | null;
+    hasExplicitTime: boolean;
+    isOffHours: boolean;
+    offHoursType: 'before_work' | 'after_work' | null;
+    workPeriodType: 'working_hours' | 'before_work' | 'after_work' | 'unknown';
+    causeLabelFa: string;
+}
+
+export interface UnansweredCustomerSummary {
+    key: string;
+    phone10: string;
+    customerFormatted: string;
+    customerName: string;
+    carModel: string;
+    leadStatus?: string;
+    matchedUser?: User;
+    totalUnanswered: number;
+    inboundUnanswered: number;
+    outboundUnanswered: number;
+    pendingFollowUpCount: number;
+    followedUpLater: boolean;
+    lastFollowUpCall: UnansweredCallFollowUpInfo | null;
+    maxWaitSec: number;
+    latestUnansweredAt: string;
+    latestTimestampMs: number;
+    lastAgentName: string;
+    lastQueueName: string;
+    lastCauseLabelFa: string;
+}
+
+export interface UnansweredHourlyPoint {
+    hour: number;
+    label: string;
+    rangeLabel: string;
+    total: number;
+    inbound: number;
+    outbound: number;
+    pending: number;
+    sharePercent: number;
+    isOffHoursBucket: boolean;
+}
+
+export interface UnansweredShiftBucket {
+    id: 'before_work' | 'morning' | 'afternoon' | 'evening' | 'final_hour' | 'after_work';
+    label: string;
+    timeRange: string;
+    isOffHours: boolean;
+    total: number;
+    inbound: number;
+    outbound: number;
+    pending: number;
+    sharePercent: number;
+}
+
+export interface UnansweredGroupBucket {
+    name: string;
+    total: number;
+    inbound: number;
+    outbound: number;
+    pending: number;
+    avgWaitSec: number;
+}
+
+export interface UnansweredCallsAnalyticsSummary {
+    periodLabel: string;
+    totalCallsInPeriod: number;
+    totalUnanswered: number;
+    unansweredRatePercent: number;
+    inboundUnansweredCount: number;
+    outboundUnansweredCount: number;
+    pendingFollowUpCount: number;
+    followedUpCount: number;
+    recoveryRatePercent: number;
+    uniqueCustomersCount: number;
+    uniquePendingCustomersCount: number;
+    callsWithTimeCount: number;
+    workingHoursUnansweredCount: number;
+    workingHoursInboundCount: number;
+    workingHoursPendingCount: number;
+    workingHoursPercent: number;
+    offHoursUnansweredCount: number;
+    offHoursInboundCount: number;
+    offHoursPendingCount: number;
+    offHoursPercent: number;
+    beforeWorkUnansweredCount: number;
+    beforeWorkPercent: number;
+    afterWorkUnansweredCount: number;
+    afterWorkPercent: number;
+    avgWaitSec: number;
+    maxWaitSec: number;
+    statusBreakdown: Array<{
+        status: NormalizedReportCallLog['callStatus'];
+        label: string;
+        count: number;
+        color: string;
+    }>;
+    hourlyBreakdown: UnansweredHourlyPoint[];
+    topUnansweredHours: UnansweredHourlyPoint[];
+    peakUnansweredHour: UnansweredHourlyPoint | null;
+    peakWorkingHour: UnansweredHourlyPoint | null;
+    peakOffHoursHour: UnansweredHourlyPoint | null;
+    shiftBreakdown: UnansweredShiftBucket[];
+    queueBreakdown: UnansweredGroupBucket[];
+    responderBreakdown: UnansweredGroupBucket[];
+    calls: UnansweredCallEntry[];
+    customerSummaries: UnansweredCustomerSummary[];
+}
+
+export const analyzeUnansweredCalls = (
+    allNormalizedLogs: NormalizedReportCallLog[] = [],
+    users: User[] = [],
+    dateRange?: DateRangeMs | null
+): UnansweredCallsAnalyticsSummary => {
+    const hasActiveDateRange = Boolean(dateRange && (dateRange.startMs !== null || dateRange.endMs !== null));
+    const periodLabel = (hasActiveDateRange && dateRange?.label) || 'همه زمان‌ها';
+
+    const userByPhone10 = new Map<string, User>();
+    const userById = new Map<number, User>();
+    users.forEach((u) => {
+        if (u.id) userById.set(Number(u.id), u);
+        const p10 = normalizePhone10(u.Number);
+        if (p10 && !userByPhone10.has(p10)) userByPhone10.set(p10, u);
+    });
+
+    // Build chronological index of answered calls by phone10 across ALL logs (to detect follow-ups after the missed call)
+    const answeredByPhone10 = new Map<string, NormalizedReportCallLog[]>();
+    allNormalizedLogs.forEach((c) => {
+        if (!c.isAnswered || !c.customerPhone10) return;
+        const list = answeredByPhone10.get(c.customerPhone10);
+        if (list) list.push(c);
+        else answeredByPhone10.set(c.customerPhone10, [c]);
+    });
+    answeredByPhone10.forEach((list) => {
+        list.sort((a, b) => (a.timestampMs ?? 0) - (b.timestampMs ?? 0));
+    });
+
+    const periodAllCalls = hasActiveDateRange
+        ? allNormalizedLogs.filter((c) => {
+              if (c.timestampMs === null) return false;
+              if (dateRange!.startMs !== null && c.timestampMs < dateRange!.startMs) return false;
+              if (dateRange!.endMs !== null && c.timestampMs > dateRange!.endMs) return false;
+              return true;
+          })
+        : allNormalizedLogs;
+
+    const rawUnanswered = periodAllCalls.filter((c) => !c.isAnswered);
+
+    let inboundUnansweredCount = 0;
+    let outboundUnansweredCount = 0;
+    let pendingFollowUpCount = 0;
+    let followedUpCount = 0;
+    let callsWithTimeCount = 0;
+    let workingHoursUnansweredCount = 0;
+    let workingHoursInboundCount = 0;
+    let workingHoursPendingCount = 0;
+    let offHoursUnansweredCount = 0;
+    let offHoursInboundCount = 0;
+    let offHoursPendingCount = 0;
+    let beforeWorkUnansweredCount = 0;
+    let afterWorkUnansweredCount = 0;
+    let waitSum = 0;
+    let waitSamples = 0;
+    let maxWaitSec = 0;
+
+    const statusCounts: Record<NormalizedReportCallLog['callStatus'], number> = {
+        SUCCESSFUL: 0,
+        NO_ANSWER: 0,
+        MISSED: 0,
+        BUSY: 0,
+        REJECTED: 0,
+    };
+
+    const hourlyBuckets: UnansweredHourlyPoint[] = Array.from({ length: 24 }, (_, hour) => ({
+        hour,
+        label: formatHourShortFa(hour),
+        rangeLabel: formatHourRangeFa(hour),
+        total: 0,
+        inbound: 0,
+        outbound: 0,
+        pending: 0,
+        sharePercent: 0,
+        isOffHoursBucket: hour <= 8 || hour >= 20,
+    }));
+
+    const shiftAccMap: Record<
+        UnansweredShiftBucket['id'],
+        Omit<UnansweredShiftBucket, 'sharePercent'>
+    > = {
+        before_work: {
+            id: 'before_work',
+            label: 'قبل از شروع کار نمایندگی',
+            timeRange: '۰۰:۰۰ تا ۰۸:۳۰',
+            isOffHours: true,
+            total: 0,
+            inbound: 0,
+            outbound: 0,
+            pending: 0,
+        },
+        morning: {
+            id: 'morning',
+            label: 'نوبت صبح',
+            timeRange: '۰۸:۳۰ تا ۱۳:۰۰',
+            isOffHours: false,
+            total: 0,
+            inbound: 0,
+            outbound: 0,
+            pending: 0,
+        },
+        afternoon: {
+            id: 'afternoon',
+            label: 'ظهر و بعدازظهر',
+            timeRange: '۱۳:۰۰ تا ۱۷:۳۰',
+            isOffHours: false,
+            total: 0,
+            inbound: 0,
+            outbound: 0,
+            pending: 0,
+        },
+        evening: {
+            id: 'evening',
+            label: 'نوبت عصر',
+            timeRange: '۱۷:۳۰ تا ۱۹:۰۰',
+            isOffHours: false,
+            total: 0,
+            inbound: 0,
+            outbound: 0,
+            pending: 0,
+        },
+        final_hour: {
+            id: 'final_hour',
+            label: 'ساعت پایانی کار',
+            timeRange: '۱۹:۰۰ تا ۲۰:۰۰',
+            isOffHours: false,
+            total: 0,
+            inbound: 0,
+            outbound: 0,
+            pending: 0,
+        },
+        after_work: {
+            id: 'after_work',
+            label: 'پس از پایان کار نمایندگی',
+            timeRange: '۲۰:۰۰ تا ۲۴:۰۰',
+            isOffHours: true,
+            total: 0,
+            inbound: 0,
+            outbound: 0,
+            pending: 0,
+        },
+    };
+
+    const queueAcc = new Map<string, { total: number; inbound: number; outbound: number; pending: number; waitSum: number; waitSamples: number }>();
+    const responderAcc = new Map<string, { total: number; inbound: number; outbound: number; pending: number; waitSum: number; waitSamples: number }>();
+    const customerAcc = new Map<string, UnansweredCustomerSummary>();
+
+    const entries: UnansweredCallEntry[] = rawUnanswered.map((c) => {
+        const matchedUser =
+            (c.userId ? userById.get(Number(c.userId)) : undefined) ||
+            (c.customerPhone10 ? userByPhone10.get(c.customerPhone10) : undefined);
+
+        // Find earliest answered call for this phone AFTER this unanswered call
+        let followUpCall: UnansweredCallFollowUpInfo | null = null;
+        if (c.customerPhone10) {
+            const ansList = answeredByPhone10.get(c.customerPhone10);
+            if (ansList && ansList.length > 0) {
+                const match =
+                    c.timestampMs !== null
+                        ? ansList.find((a) => a.timestampMs !== null && a.timestampMs > c.timestampMs!)
+                        : ansList[ansList.length - 1];
+                if (match) {
+                    followUpCall = {
+                        timestampMs: match.timestampMs,
+                        dateDisplay: match.dateDisplay,
+                        agentName: match.agentName,
+                        durationSec: match.durationSec,
+                        callType: match.callType,
+                    };
+                }
+            }
+        }
+
+        const followedUpLater = Boolean(followUpCall);
+        if (followedUpLater) followedUpCount += 1;
+        else pendingFollowUpCount += 1;
+
+        if (c.callType === 'INBOUND') inboundUnansweredCount += 1;
+        else outboundUnansweredCount += 1;
+
+        if (statusCounts[c.callStatus] !== undefined) {
+            statusCounts[c.callStatus] += 1;
+        }
+
+        if (c.waitSec > 0) {
+            waitSum += c.waitSec;
+            waitSamples += 1;
+            if (c.waitSec > maxWaitSec) maxWaitSec = c.waitSec;
+        }
+
+        let hour: number | null = null;
+        let isOffHours = false;
+        let offHoursType: 'before_work' | 'after_work' | null = null;
+        let workPeriodType: UnansweredCallEntry['workPeriodType'] = 'unknown';
+        const hasExplicitTime =
+            c.timestampMs !== null &&
+            Number.isFinite(c.timestampMs) &&
+            hasExplicitTimeComponent(c.timestamp || c.timestampMs);
+
+        if (hasExplicitTime && c.timestampMs !== null) {
+            callsWithTimeCount += 1;
+            const d = new Date(c.timestampMs);
+            hour = d.getHours();
+            const minute = d.getMinutes();
+            offHoursType = classifyOffHoursLocalTime(hour, minute);
+            isOffHours = offHoursType !== null;
+
+            if (offHoursType === 'before_work') {
+                workPeriodType = 'before_work';
+                offHoursUnansweredCount += 1;
+                beforeWorkUnansweredCount += 1;
+                if (c.callType === 'INBOUND') offHoursInboundCount += 1;
+                if (!followedUpLater) offHoursPendingCount += 1;
+            } else if (offHoursType === 'after_work') {
+                workPeriodType = 'after_work';
+                offHoursUnansweredCount += 1;
+                afterWorkUnansweredCount += 1;
+                if (c.callType === 'INBOUND') offHoursInboundCount += 1;
+                if (!followedUpLater) offHoursPendingCount += 1;
+            } else {
+                workPeriodType = 'working_hours';
+                workingHoursUnansweredCount += 1;
+                if (c.callType === 'INBOUND') workingHoursInboundCount += 1;
+                if (!followedUpLater) workingHoursPendingCount += 1;
+            }
+
+            // Shift classification
+            const totalMin = hour * 60 + minute;
+            let shiftId: UnansweredShiftBucket['id'];
+            if (totalMin < 8 * 60 + 30) shiftId = 'before_work';
+            else if (totalMin < 13 * 60) shiftId = 'morning';
+            else if (totalMin < 17 * 60 + 30) shiftId = 'afternoon';
+            else if (totalMin < 19 * 60) shiftId = 'evening';
+            else if (totalMin < 20 * 60) shiftId = 'final_hour';
+            else shiftId = 'after_work';
+
+            const sBucket = shiftAccMap[shiftId];
+            sBucket.total += 1;
+            if (c.callType === 'INBOUND') sBucket.inbound += 1;
+            else sBucket.outbound += 1;
+            if (!followedUpLater) sBucket.pending += 1;
+
+            const hb = hourlyBuckets[hour];
+            if (hb) {
+                hb.total += 1;
+                if (c.callType === 'INBOUND') hb.inbound += 1;
+                else hb.outbound += 1;
+                if (!followedUpLater) hb.pending += 1;
+            }
+        }
+
+        const causeLabelFa =
+            translateDisconnectionCauseFa(c.disconnectionCause) ||
+            (c.callStatus === 'NO_ANSWER'
+                ? 'پاسخ داده نشد'
+                : c.callStatus === 'BUSY'
+                ? 'خط مشغول'
+                : c.callStatus === 'REJECTED'
+                ? 'تماس رد شد'
+                : 'تماس از دست رفته');
+
+        // Queue bucket
+        const qName = c.queueName?.trim() || 'تماس مستقیم / بدون صف';
+        const qEntry = queueAcc.get(qName) || { total: 0, inbound: 0, outbound: 0, pending: 0, waitSum: 0, waitSamples: 0 };
+        qEntry.total += 1;
+        if (c.callType === 'INBOUND') qEntry.inbound += 1;
+        else qEntry.outbound += 1;
+        if (!followedUpLater) qEntry.pending += 1;
+        if (c.waitSec > 0) {
+            qEntry.waitSum += c.waitSec;
+            qEntry.waitSamples += 1;
+        }
+        queueAcc.set(qName, qEntry);
+
+        // Responder / Extension bucket
+        const rName = c.agentName?.trim() || 'سیستم خودکار';
+        const rEntry = responderAcc.get(rName) || { total: 0, inbound: 0, outbound: 0, pending: 0, waitSum: 0, waitSamples: 0 };
+        rEntry.total += 1;
+        if (c.callType === 'INBOUND') rEntry.inbound += 1;
+        else rEntry.outbound += 1;
+        if (!followedUpLater) rEntry.pending += 1;
+        if (c.waitSec > 0) {
+            rEntry.waitSum += c.waitSec;
+            rEntry.waitSamples += 1;
+        }
+        responderAcc.set(rName, rEntry);
+
+        // Customer grouping
+        const custKey = c.customerPhone10 || c.customerNumber || c.id;
+        const existingCust = customerAcc.get(custKey);
+        const callTs = c.timestampMs ?? 0;
+        const resolvedName = c.customerName || matchedUser?.FullName || 'مشتری ناشناس';
+        if (!existingCust) {
+            customerAcc.set(custKey, {
+                key: custKey,
+                phone10: c.customerPhone10,
+                customerFormatted: c.customerFormatted,
+                customerName: resolvedName,
+                carModel: matchedUser?.CarModel || '-',
+                leadStatus: matchedUser?.leadStatus,
+                matchedUser,
+                totalUnanswered: 1,
+                inboundUnanswered: c.callType === 'INBOUND' ? 1 : 0,
+                outboundUnanswered: c.callType === 'OUTBOUND' ? 1 : 0,
+                pendingFollowUpCount: followedUpLater ? 0 : 1,
+                followedUpLater,
+                lastFollowUpCall: followUpCall,
+                maxWaitSec: c.waitSec,
+                latestUnansweredAt: c.dateDisplay,
+                latestTimestampMs: callTs,
+                lastAgentName: rName,
+                lastQueueName: qName,
+                lastCauseLabelFa: causeLabelFa,
+            });
+        } else {
+            existingCust.totalUnanswered += 1;
+            if (c.callType === 'INBOUND') existingCust.inboundUnanswered += 1;
+            else existingCust.outboundUnanswered += 1;
+            if (!followedUpLater) {
+                existingCust.pendingFollowUpCount += 1;
+                existingCust.followedUpLater = false;
+            }
+            if (followUpCall && (!existingCust.lastFollowUpCall || (followUpCall.timestampMs ?? 0) > (existingCust.lastFollowUpCall.timestampMs ?? 0))) {
+                existingCust.lastFollowUpCall = followUpCall;
+            }
+            if (c.waitSec > existingCust.maxWaitSec) existingCust.maxWaitSec = c.waitSec;
+            if (callTs > existingCust.latestTimestampMs) {
+                existingCust.latestTimestampMs = callTs;
+                existingCust.latestUnansweredAt = c.dateDisplay;
+                existingCust.lastAgentName = rName;
+                existingCust.lastQueueName = qName;
+                existingCust.lastCauseLabelFa = causeLabelFa;
+            }
+            if (!existingCust.matchedUser && matchedUser) {
+                existingCust.matchedUser = matchedUser;
+                existingCust.carModel = matchedUser.CarModel || '-';
+                existingCust.leadStatus = matchedUser.leadStatus;
+                if (matchedUser.FullName) existingCust.customerName = matchedUser.FullName;
+            }
+        }
+
+        return {
+            ...c,
+            matchedUser,
+            followedUpLater,
+            followUpCall,
+            hour,
+            hasExplicitTime,
+            isOffHours,
+            offHoursType,
+            workPeriodType,
+            causeLabelFa,
+        };
+    });
+
+    hourlyBuckets.forEach((h) => {
+        h.sharePercent = callsWithTimeCount > 0 ? roundPercent((h.total / callsWithTimeCount) * 100) : 0;
+    });
+
+    const topUnansweredHours = [...hourlyBuckets]
+        .filter((h) => h.total > 0)
+        .sort((a, b) => (b.total !== a.total ? b.total - a.total : b.inbound - a.inbound));
+
+    const peakUnansweredHour = topUnansweredHours[0] || null;
+    const peakWorkingHour = topUnansweredHours.find((h) => h.hour >= 8 && h.hour <= 19) || null;
+    const peakOffHoursHour = topUnansweredHours.find((h) => h.hour < 8 || h.hour >= 20) || null;
+
+    const shiftBreakdown: UnansweredShiftBucket[] = (
+        ['before_work', 'morning', 'afternoon', 'evening', 'final_hour', 'after_work'] as UnansweredShiftBucket['id'][]
+    ).map((id) => {
+        const b = shiftAccMap[id];
+        return {
+            ...b,
+            sharePercent: callsWithTimeCount > 0 ? roundPercent((b.total / callsWithTimeCount) * 100) : 0,
+        };
+    });
+
+    const customerSummaries = Array.from(customerAcc.values()).sort((a, b) => {
+        const aPending = a.pendingFollowUpCount > 0 ? 1 : 0;
+        const bPending = b.pendingFollowUpCount > 0 ? 1 : 0;
+        if (bPending !== aPending) return bPending - aPending;
+        if (b.inboundUnanswered !== a.inboundUnanswered) return b.inboundUnanswered - a.inboundUnanswered;
+        if (b.totalUnanswered !== a.totalUnanswered) return b.totalUnanswered - a.totalUnanswered;
+        return b.latestTimestampMs - a.latestTimestampMs;
+    });
+
+    const toGroupBuckets = (map: Map<string, { total: number; inbound: number; outbound: number; pending: number; waitSum: number; waitSamples: number }>): UnansweredGroupBucket[] =>
+        Array.from(map.entries())
+            .map(([name, val]) => ({
+                name,
+                total: val.total,
+                inbound: val.inbound,
+                outbound: val.outbound,
+                pending: val.pending,
+                avgWaitSec: val.waitSamples > 0 ? Math.round(val.waitSum / val.waitSamples) : 0,
+            }))
+            .sort((a, b) => b.total - a.total);
+
+    const rawStatusBreakdown: UnansweredCallsAnalyticsSummary['statusBreakdown'] = [
+        { status: 'NO_ANSWER', label: 'بدون پاسخ', count: statusCounts.NO_ANSWER, color: '#f59e0b' },
+        { status: 'MISSED', label: 'از دست رفته', count: statusCounts.MISSED, color: '#f43f5e' },
+        { status: 'BUSY', label: 'خط مشغول', count: statusCounts.BUSY, color: '#8b5cf6' },
+        { status: 'REJECTED', label: 'رد شده', count: statusCounts.REJECTED, color: '#64748b' },
+    ];
+    const statusBreakdown = rawStatusBreakdown.filter((s) => s.count > 0);
+
+    const totalUnanswered = entries.length;
+    const totalCallsInPeriod = periodAllCalls.length;
+    const uniquePendingCustomersCount = customerSummaries.filter((c) => c.pendingFollowUpCount > 0).length;
+
+    return {
+        periodLabel,
+        totalCallsInPeriod,
+        totalUnanswered,
+        unansweredRatePercent: totalCallsInPeriod > 0 ? roundPercent((totalUnanswered / totalCallsInPeriod) * 100) : 0,
+        inboundUnansweredCount,
+        outboundUnansweredCount,
+        pendingFollowUpCount,
+        followedUpCount,
+        recoveryRatePercent: totalUnanswered > 0 ? roundPercent((followedUpCount / totalUnanswered) * 100) : 0,
+        uniqueCustomersCount: customerSummaries.length,
+        uniquePendingCustomersCount,
+        callsWithTimeCount,
+        workingHoursUnansweredCount,
+        workingHoursInboundCount,
+        workingHoursPendingCount,
+        workingHoursPercent: callsWithTimeCount > 0 ? roundPercent((workingHoursUnansweredCount / callsWithTimeCount) * 100) : 0,
+        offHoursUnansweredCount,
+        offHoursInboundCount,
+        offHoursPendingCount,
+        offHoursPercent: callsWithTimeCount > 0 ? roundPercent((offHoursUnansweredCount / callsWithTimeCount) * 100) : 0,
+        beforeWorkUnansweredCount,
+        beforeWorkPercent: callsWithTimeCount > 0 ? roundPercent((beforeWorkUnansweredCount / callsWithTimeCount) * 100) : 0,
+        afterWorkUnansweredCount,
+        afterWorkPercent: callsWithTimeCount > 0 ? roundPercent((afterWorkUnansweredCount / callsWithTimeCount) * 100) : 0,
+        avgWaitSec: waitSamples > 0 ? Math.round(waitSum / waitSamples) : 0,
+        maxWaitSec,
+        statusBreakdown,
+        hourlyBreakdown: hourlyBuckets,
+        topUnansweredHours: topUnansweredHours.slice(0, 6),
+        peakUnansweredHour,
+        peakWorkingHour,
+        peakOffHoursHour,
+        shiftBreakdown,
+        queueBreakdown: toGroupBuckets(queueAcc),
+        responderBreakdown: toGroupBuckets(responderAcc),
+        calls: entries,
+        customerSummaries,
+    };
+};
+
+
+
 
 

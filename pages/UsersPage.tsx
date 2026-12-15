@@ -20,7 +20,6 @@ import Pagination from '../components/Pagination';
 import LeadDetailHistoryModal from '../components/LeadHistoryModal';
 import BroadcastModal from '../components/BroadcastModal';
 import CarOrderModal from '../components/CarOrderModal';
-import CustomerCallAnalyticsPanel from '../components/CustomerCallAnalyticsPanel';
 import { BroadcastIcon } from '../components/icons/BroadcastIcon';
 import { CloseIcon } from '../components/icons/CloseIcon';
 import UserFilterPanel, { type UserFilters, type ItemsLimitType } from '../components/UserFilterPanel';
@@ -28,7 +27,7 @@ import { PlusIcon } from '../components/icons/PlusIcon';
 import { ExportIcon } from '../components/icons/ExportIcon';
 import { CopyIcon } from '../components/icons/CopyIcon';
 import { ClipboardListIcon } from '../components/icons/ClipboardListIcon'; // Reused for list icon
-import { FileSpreadsheet, PhoneCall } from 'lucide-react';
+import { FileSpreadsheet } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import FailReasonModal from '../components/FailReasonModal';
 import {
@@ -41,6 +40,7 @@ import {
     normalizePhone10,
     resolveCrmDateRange,
 } from '../utils/customerCallAnalytics';
+import { buildCustomerSurveyIndex } from '../utils/customerSurveyAnalytics';
 
 // Declare moment from global scope (loaded via CDN in index.html)
 declare const moment: any;
@@ -112,6 +112,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         staffUserId: 'all',
         activityFilter: 'all',
         meetingFilter: 'all',
+        surveyFilter: 'all',
         province: '',
         city: '',
         crmPerson: 'all',
@@ -141,6 +142,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const hasRequestedActivityData = useRef<boolean>(Boolean(cachedCallLogs && cachedCustomerJournals));
     const [isLoadingMeetingData, setIsLoadingMeetingData] = useState<boolean>(false);
     const hasRequestedMeetingData = useRef<boolean>(Boolean(cachedCrmMeetings));
+    const [isLoadingSurveyData, setIsLoadingSurveyData] = useState<boolean>(false);
+    const hasRequestedSurveyData = useRef<boolean>(Boolean(cachedCustomerJournals));
 
     // Auto-refresh states
     const [refreshMode, setRefreshMode] = useState<'off' | '5s' | '30s' | '1m' | 'custom'>('off');
@@ -158,7 +161,6 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         ...cachedTelephonyLogsByPhone10,
     }));
     const [loadingPhone10Set, setLoadingPhone10Set] = useState<Set<string>>(new Set());
-    const [showCallAnalyticsPanel, setShowCallAnalyticsPanel] = useState<boolean>(false);
     const [isBatchAnalyticsLoading, setIsBatchAnalyticsLoading] = useState<boolean>(false);
     const [batchAnalyticsProgress, setBatchAnalyticsProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
     const [aliasRevision, setAliasRevision] = useState<number>(0);
@@ -304,6 +306,44 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         }
     }, []);
 
+    // 4b. Background & on-demand loader for Survey / Customer Journals
+    const loadSurveyData = useCallback(async (force = false) => {
+        if (!force && hasRequestedSurveyData.current) {
+            if (cachedCustomerJournals) {
+                setCustomerJournals(cachedCustomerJournals);
+            }
+            return;
+        }
+        hasRequestedSurveyData.current = true;
+
+        if (!force && cachedCustomerJournals) {
+            setCustomerJournals(cachedCustomerJournals);
+            return;
+        }
+
+        setIsLoadingSurveyData(true);
+        try {
+            const journals = await getAllCustomerJournals().catch(() => []);
+            cachedCustomerJournals = journals;
+            setCustomerJournals(journals);
+        } catch (err) {
+            console.error('Error loading customer journals for surveys:', err);
+        } finally {
+            setIsLoadingSurveyData(false);
+        }
+    }, []);
+
+    // Silently preload customer journals on CRM mount so "دارای نظرسنجی" filter & counts work right from the start
+    useEffect(() => {
+        loadSurveyData(false);
+        const handleJournalsUpdated = () => {
+            cachedCustomerJournals = null;
+            loadSurveyData(true);
+        };
+        window.addEventListener('crm_customer_journals_updated', handleJournalsUpdated);
+        return () => window.removeEventListener('crm_customer_journals_updated', handleJournalsUpdated);
+    }, [loadSurveyData]);
+
     // 5. Lazy-load cars & conditions ONLY when a modal needing them opens
     const loadCarsAndConditions = useCallback(async () => {
         if (cars.length > 0 && conditions.length > 0) return;
@@ -341,6 +381,9 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         if (filters.meetingFilter && filters.meetingFilter !== 'all') {
             loadMeetingData();
         }
+        if (filters.surveyFilter && filters.surveyFilter !== 'all') {
+            loadSurveyData(false);
+        }
         if (filters.staffUserId && filters.staffUserId !== 'all') {
             loadActivityData();
             loadAdvancedFilterOptions();
@@ -352,7 +395,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             loadActivityData();
             loadMeetingData();
         }
-    }, [filters.activityFilter, filters.meetingFilter, filters.staffUserId, filters.reference, filters.datePreset, loadActivityData, loadMeetingData, loadAdvancedFilterOptions]);
+    }, [filters.activityFilter, filters.meetingFilter, filters.surveyFilter, filters.staffUserId, filters.reference, filters.datePreset, loadActivityData, loadMeetingData, loadSurveyData, loadAdvancedFilterOptions]);
 
     // Auto-refresh timer mappings
     const getIntervalSeconds = useCallback(() => {
@@ -462,6 +505,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             if (hasRequestedActivityData.current) {
                 promises.push(getCallLogs().catch(() => []));
                 promises.push(getAllCustomerJournals().catch(() => []));
+            } else if (hasRequestedSurveyData.current) {
+                promises.push(getAllCustomerJournals().catch(() => []));
             }
             if (hasRequestedMeetingData.current) {
                 promises.push(getCrmMeetings().catch(() => []));
@@ -486,6 +531,10 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 cachedCallLogs = calls;
                 cachedCustomerJournals = journals;
                 setCallLogs(calls);
+                setCustomerJournals(journals);
+            } else if (hasRequestedSurveyData.current) {
+                const journals = results[curIdx++];
+                cachedCustomerJournals = journals;
                 setCustomerJournals(journals);
             }
             if (hasRequestedMeetingData.current) {
@@ -634,6 +683,10 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const activeDateRange = useMemo<DateRangeMs | null>(() => {
         return resolveCrmDateRange(filters.datePreset || 'all', filters.dateFrom, filters.dateTo);
     }, [filters.datePreset, filters.dateFrom, filters.dateTo]);
+
+    const surveyIndex = useMemo(() => {
+        return buildCustomerSurveyIndex(users, customerJournals, activeDateRange);
+    }, [users, customerJournals, activeDateRange]);
 
     const callAnalyticsByPhone10 = useMemo<Record<string, CustomerCallAnalyticsSummary>>(() => {
         const aliases = getResponderAliases();
@@ -852,9 +905,22 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 }
             }
 
-            return queryMatch && carModelMatch && referenceMatch && statusMatch && provinceMatch && cityMatch && crmPersonMatch && lastEditedByMatch && myLeadsMatch && staffMatch && activityMatch && meetingMatch && dateMatch;
+            // Survey Filter logic
+            const surveyProfile = surveyIndex.byUserId[Number(user.id)];
+            let surveyMatch = true;
+            if (filters.surveyFilter === 'has_survey') {
+                surveyMatch = Boolean(surveyProfile?.hasSurvey);
+            } else if (filters.surveyFilter === 'no_survey') {
+                surveyMatch = !surveyProfile?.hasSurvey;
+            } else if (filters.surveyFilter === 'delivery_survey') {
+                surveyMatch = Boolean(surveyProfile?.hasDeliverySurvey);
+            } else if (filters.surveyFilter === 'reg_survey') {
+                surveyMatch = Boolean(surveyProfile?.hasRegistrationSurvey);
+            }
+
+            return queryMatch && carModelMatch && referenceMatch && statusMatch && provinceMatch && cityMatch && crmPersonMatch && lastEditedByMatch && myLeadsMatch && staffMatch && activityMatch && meetingMatch && dateMatch && surveyMatch;
         });
-    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10]);
+    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10, surveyIndex]);
 
     const sortedUsers = useMemo(() => {
         let usersCopy = [...filteredUsers];
@@ -1070,14 +1136,6 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         }
     }, [isBatchAnalyticsLoading, ensureStaffUsersLoaded]);
 
-    const loadPagePhoneAnalytics = useCallback(async () => {
-        await loadUsersPhoneAnalytics(paginatedUsers, false);
-    }, [loadUsersPhoneAnalytics, paginatedUsers]);
-
-    const loadAllFilteredPhoneAnalytics = useCallback(async () => {
-        await loadUsersPhoneAnalytics(filteredUsers, true);
-    }, [loadUsersPhoneAnalytics, filteredUsers]);
-
     const showToast = (message: string, type: 'success' | 'error') => {
         setToast({ message, type });
         setTimeout(() => setToast(null), 3000);
@@ -1089,8 +1147,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     }, []);
 
     const handleEdit = (user: User) => {
-        setModalInitialTab('EDIT_LEAD');
-        handleViewDetails(user);
+        handleViewDetails(user, 'EDIT_LEAD');
     };
 
     const handleDelete = (id: number) => {
@@ -1098,10 +1155,11 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         setIsDeleteModalOpen(true);
     };
 
-    const handleViewDetails = async (lead: User) => {
-        if (modalInitialTab !== 'EDIT_LEAD') {
-            setModalInitialTab('COMBINED_HISTORY');
-        }
+    const handleViewDetails = async (
+        lead: User,
+        initialTab: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' = 'COMBINED_HISTORY'
+    ) => {
+        setModalInitialTab(initialTab);
         setIsDetailModalOpen(true);
         setSelectedLead(lead);
         setModalLoading(true);
@@ -1704,24 +1762,6 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
 
                         <div className="flex flex-wrap gap-2">
                             <button
-                                type="button"
-                                onClick={() => {
-                                    setShowCallAnalyticsPanel((prev) => {
-                                        const next = !prev;
-                                        if (next) ensureStaffUsersLoaded();
-                                        return next;
-                                    });
-                                }}
-                                className={`font-semibold px-4 py-2 rounded-lg transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm border ${
-                                    showCallAnalyticsPanel
-                                        ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
-                                        : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800 hover:bg-sky-100'
-                                }`}
-                            >
-                                <PhoneCall className="w-4 h-4" />
-                                <span>تحلیل مکالمات مشتریان (VoIP)</span>
-                            </button>
-                            <button
                                 onClick={() => setIsImportModalOpen(true)}
                                 className="bg-emerald-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-emerald-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
                             >
@@ -1749,10 +1789,13 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                         isFetching={isFetchingUsers || isRefreshing}
                         totalLoadedCount={users.length}
                         statusCounts={statusCounts}
+                        surveyCounts={surveyIndex.counts}
+                        isLoadingSurveyData={isLoadingSurveyData}
                         onOpenAdvanced={loadAdvancedFilterOptions}
                         isLoadingFilterOptions={isLoadingFilterOptions}
                         onNeedActivityData={loadActivityData}
                         onNeedMeetingData={loadMeetingData}
+                        onNeedSurveyData={() => loadSurveyData(false)}
                         onClear={() => {
                             setFilters({ 
                                 query: '', 
@@ -1763,6 +1806,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                                 staffUserId: 'all', 
                                 activityFilter: 'all', 
                                 meetingFilter: 'all',
+                                surveyFilter: 'all',
                                 province: '',
                                 city: '',
                                 crmPerson: 'all',
@@ -1792,36 +1836,11 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                     <p className="text-center text-red-500 flex-grow">{error}</p>
                 ) : (
                     <>
-                        {showCallAnalyticsPanel && (
-                            <CustomerCallAnalyticsPanel
-                                users={paginatedUsers}
-                                allFilteredUsers={filteredUsers}
-                                analyticsByPhone10={callAnalyticsByPhone10}
-                                telephonyLogsByPhone10={telephonyLogsByPhone10}
-                                crmCallLogs={callLogs}
-                                loadingPhone10Set={loadingPhone10Set}
-                                isBatchLoading={isBatchAnalyticsLoading}
-                                batchProgress={batchAnalyticsProgress}
-                                onLoadPageAnalytics={loadPagePhoneAnalytics}
-                                onLoadAllFilteredAnalytics={loadAllFilteredPhoneAnalytics}
-                                onLoadSingleAnalytics={loadSinglePhoneAnalytics}
-                                onViewCustomerDetails={handleViewDetails}
-                                onClose={() => setShowCallAnalyticsPanel(false)}
-                                staffUsers={staffUsers}
-                                datePreset={filters.datePreset || 'all'}
-                                dateFrom={filters.dateFrom || ''}
-                                dateTo={filters.dateTo || ''}
-                                activeDateRangeLabel={activeDateRange?.label}
-                                onDateFilterChange={(patch) => setFilters(prev => ({ ...prev, ...patch }))}
-                                onAliasesChanged={() => setAliasRevision((v) => v + 1)}
-                                initialViewMode="responders"
-                            />
-                        )}
                         <UserTable 
                             users={paginatedUsers} 
                             onEdit={handleEdit} 
                             onDelete={handleDelete}
-                            onViewDetails={handleViewDetails}
+                            onViewDetails={(u) => handleViewDetails(u, 'COMBINED_HISTORY')}
                             onSort={handleSort}
                             sortConfig={sortConfig}
                             selectedUserIds={selectedUserIds}
@@ -1836,6 +1855,8 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             onLoadCallAnalytics={loadSinglePhoneAnalytics}
                             staffUsers={staffUsers}
                             onAliasesChanged={() => setAliasRevision((v) => v + 1)}
+                            surveyByUserId={surveyIndex.byUserId}
+                            onOpenCustomerSurvey={(u) => handleViewDetails(u, 'SURVEYS')}
                         />
                         {totalPages > 1 && (
                             <Pagination

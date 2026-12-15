@@ -57,7 +57,7 @@ interface CustomerCallAnalyticsPanelProps {
     onLoadAllFilteredAnalytics?: () => void;
     onLoadSingleAnalytics: (phone: string) => void;
     onViewCustomerDetails: (user: User) => void;
-    onClose: () => void;
+    onClose?: () => void;
     staffUsers?: StaffUser[];
     datePreset?: CrmDatePreset;
     dateFrom?: string;
@@ -340,7 +340,7 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
                             تحلیل مکالمات تلفنی به تفکیک هر شماره تماس (سانترال VoIP)
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            مشاهده پاسخ‌دهندگان با نام کامل، سهم درصدی هر پاسخ‌دهنده، مجموع زمان مکالمه، طولانی‌ترین مکالمه و زمان انتظار در صف برای مشتریان صفحه فعلی ({loadedCount.toLocaleString('fa-IR')} از {users.length.toLocaleString('fa-IR')} شماره بارگذاری شده)
+                            مشاهده پاسخ‌دهندگان با نام کامل، سهم درصدی هر پاسخ‌دهنده، مجموع زمان مکالمه، طولانی‌ترین مکالمه و زمان انتظار در صف ({loadedCount.toLocaleString('fa-IR')} از {users.length.toLocaleString('fa-IR')} شماره بارگذاری شده)
                         </p>
                     </div>
                 </div>
@@ -360,7 +360,7 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
                         <span>
                             {isBatchLoading
                                 ? `در حال دریافت (${batchProgress.done.toLocaleString('fa-IR')} از ${batchProgress.total.toLocaleString('fa-IR')})...`
-                                : 'دریافت آمار مکالمات این صفحه'}
+                                : 'دریافت آمار مکالمات (دسته جدید)'}
                         </span>
                     </button>
 
@@ -374,14 +374,16 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
                         <span>خروجی اکسل/CSV</span>
                     </button>
 
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 transition"
-                        title="بستن پنل آمار مکالمات"
-                    >
-                        <X className="w-4 h-4" />
-                    </button>
+                    {onClose && (
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 transition"
+                            title="بستن پنل آمار مکالمات"
+                        >
+                            <X className="w-4 h-4" />
+                        </button>
+                    )}
                 </div>
             </div>
 
@@ -422,7 +424,7 @@ export const CustomerCallAnalyticsPanel: React.FC<CustomerCallAnalyticsPanelProp
                         <div className="flex flex-wrap items-center gap-1.5">
                             <span className="inline-flex items-center gap-1 text-xs font-black text-slate-700 dark:text-slate-200 ml-1">
                                 <Calendar className="w-4 h-4 text-sky-500" />
-                                <span>بازه زمانی تحلیل مکالمات (متصل به CRM):</span>
+                                <span>بازه زمانی تحلیل مکالمات (VoIP و CRM):</span>
                             </span>
                             {DATE_PRESETS.map((preset) => {
                                 const isActive = datePreset === preset.value;

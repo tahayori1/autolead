@@ -3,6 +3,7 @@ import type { Reference } from '../services/api';
 import { LeadStatus, StaffUser } from '../types';
 import PersianDatePicker from './PersianDatePicker';
 import { CrmDatePreset, resolveCrmDateRange } from '../utils/customerCallAnalytics';
+import { SurveyFilterMode } from '../utils/customerSurveyAnalytics';
 import { 
     Search, 
     RotateCcw, 
@@ -25,7 +26,8 @@ import {
     User as UserIcon,
     FileText,
     Globe,
-    PenLine
+    PenLine,
+    ClipboardCheck
 } from 'lucide-react';
 
 export type ItemsLimitType = 200 | 500 | 1000 | 2000 | 'all';
@@ -39,6 +41,7 @@ export interface UserFilters {
     staffUserId?: string; 
     activityFilter?: 'all' | 'no_activity' | 'has_activity';
     meetingFilter?: 'all' | 'has_meeting' | 'no_meeting';
+    surveyFilter?: SurveyFilterMode;
     province?: string;
     city?: string;
     crmPerson?: string;
@@ -69,12 +72,21 @@ interface UserFilterPanelProps {
         won: number;
         lost: number;
     };
+    surveyCounts?: {
+        totalUsers: number;
+        withSurvey: number;
+        withoutSurvey: number;
+        withDeliverySurvey: number;
+        withRegistrationSurvey: number;
+    };
+    isLoadingSurveyData?: boolean;
 
     // On-demand lazy loading callbacks to minimize initial CRM API calls
     onOpenAdvanced?: () => void;
     isLoadingFilterOptions?: boolean;
     onNeedActivityData?: () => void;
     onNeedMeetingData?: () => void;
+    onNeedSurveyData?: () => void;
 
     // Optional legacy props to maintain backwards compatibility
     refreshMode?: 'off' | '5s' | '30s' | '1m' | 'custom';
@@ -112,10 +124,13 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
     isFetching = false,
     totalLoadedCount,
     statusCounts,
+    surveyCounts,
+    isLoadingSurveyData = false,
     onOpenAdvanced,
     isLoadingFilterOptions = false,
     onNeedActivityData,
     onNeedMeetingData,
+    onNeedSurveyData,
 }) => {
     // Local draft filters: changes will not send requests until "جستجو و اعمال فیلتر" or Enter is pressed
     const [draftFilters, setDraftFilters] = useState<UserFilters>(filters);
@@ -186,6 +201,17 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
         onFilterChange(updated);
     };
 
+    // Survey pill filter toggle
+    const toggleSurveyFilter = (mode: SurveyFilterMode) => {
+        if (onNeedSurveyData) {
+            onNeedSurveyData();
+        }
+        const nextMode: SurveyFilterMode = draftFilters.surveyFilter === mode && mode !== 'all' ? 'all' : mode;
+        const updated: UserFilters = { ...draftFilters, surveyFilter: nextMode };
+        setDraftFilters(updated);
+        onFilterChange(updated);
+    };
+
     // Check if there are unapplied changes in draft
     const hasPendingChanges = useMemo(() => {
         return (
@@ -200,6 +226,7 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             draftFilters.staffUserId !== filters.staffUserId ||
             draftFilters.activityFilter !== filters.activityFilter ||
             draftFilters.meetingFilter !== filters.meetingFilter ||
+            (draftFilters.surveyFilter || 'all') !== (filters.surveyFilter || 'all') ||
             (draftFilters.datePreset || 'all') !== (filters.datePreset || 'all') ||
             (draftFilters.dateFrom || '') !== (filters.dateFrom || '') ||
             (draftFilters.dateTo || '') !== (filters.dateTo || '') ||
@@ -226,16 +253,18 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
         if (filters.staffUserId && filters.staffUserId !== 'all') count++;
         if (filters.activityFilter && filters.activityFilter !== 'all') count++;
         if (filters.meetingFilter && filters.meetingFilter !== 'all') count++;
+        if (filters.surveyFilter && filters.surveyFilter !== 'all') count++;
         if (filters.datePreset && filters.datePreset !== 'all') count++;
         return count;
     }, [filters]);
 
-    // Count active filters inside Quick Filters drawer (status, activity, meeting, date)
+    // Count active filters inside Quick Filters drawer (status, activity, meeting, survey, date)
     const activeQuickFilterCount = useMemo(() => {
         let count = 0;
         if (filters.status && filters.status !== 'all') count++;
         if (filters.activityFilter && filters.activityFilter !== 'all') count++;
         if (filters.meetingFilter && filters.meetingFilter !== 'all') count++;
+        if (filters.surveyFilter && filters.surveyFilter !== 'all') count++;
         if (filters.datePreset && filters.datePreset !== 'all') count++;
         return count;
     }, [filters]);
@@ -266,6 +295,7 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             staffUserId: 'all',
             activityFilter: 'all',
             meetingFilter: 'all',
+            surveyFilter: 'all',
             province: '',
             city: '',
             crmPerson: 'all',
@@ -480,6 +510,35 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                         )}
                     </button>
 
+                    {/* Always-visible 1-Click Surveyed Customers Filter Pill */}
+                    <button
+                        type="button"
+                        onClick={() => toggleSurveyFilter('has_survey')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+                            filters.surveyFilter && filters.surveyFilter !== 'all' && filters.surveyFilter !== 'no_survey'
+                                ? 'bg-teal-600 border-teal-600 text-white shadow-xs'
+                                : 'bg-teal-50/70 dark:bg-teal-950/30 border-teal-200/90 dark:border-teal-800/80 text-teal-800 dark:text-teal-200 hover:bg-teal-100/80 dark:hover:bg-teal-900/40'
+                        }`}
+                        title="نمایش سریع مشتریانی که نظرسنجی برایشان ثبت شده است"
+                    >
+                        {isLoadingSurveyData ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                            <ClipboardCheck className="w-3.5 h-3.5" />
+                        )}
+                        <span>دارای نظرسنجی</span>
+                        {surveyCounts && (
+                            <span className={`min-w-[20px] h-[18px] px-1.5 rounded-full text-[10px] font-mono font-black flex items-center justify-center tabular-nums ${
+                                filters.surveyFilter && filters.surveyFilter !== 'all' && filters.surveyFilter !== 'no_survey'
+                                    ? 'bg-white/25 text-white'
+                                    : 'bg-teal-600/15 dark:bg-teal-400/20 text-teal-800 dark:text-teal-200'
+                            }`}>
+                                {surveyCounts.withSurvey.toLocaleString('fa-IR')}
+                            </span>
+                        )}
+                        {filters.surveyFilter === 'has_survey' && <Check className="w-3 h-3" />}
+                    </button>
+
                     {hasPendingChanges && (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60">
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
@@ -671,6 +730,49 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                                     <span>بدون ملاقات حضوری</span>
                                     {draftFilters.meetingFilter === 'no_meeting' && <Check className="w-3 h-3" />}
                                 </button>
+                            </div>
+
+                            {/* Customer Survey Filter Group */}
+                            <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 space-y-1.5">
+                                <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                    <ClipboardCheck className="w-3.5 h-3.5 text-teal-600" />
+                                    <span>وضعیت نظرسنجی مشتریان</span>
+                                    {isLoadingSurveyData && <Loader2 className="w-3 h-3 animate-spin text-teal-500" />}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    {[
+                                        { id: 'all' as SurveyFilterMode, label: 'همه', count: surveyCounts?.totalUsers, activeCls: 'bg-slate-800 text-white border-slate-800' },
+                                        { id: 'has_survey' as SurveyFilterMode, label: 'دارای نظرسنجی', count: surveyCounts?.withSurvey, activeCls: 'bg-teal-600 text-white border-teal-600' },
+                                        { id: 'delivery_survey' as SurveyFilterMode, label: 'نظرسنجی تحویل (CSI)', count: surveyCounts?.withDeliverySurvey, activeCls: 'bg-emerald-600 text-white border-emerald-600' },
+                                        { id: 'reg_survey' as SurveyFilterMode, label: 'نظرسنجی خرید / ثبت‌نام', count: surveyCounts?.withRegistrationSurvey, activeCls: 'bg-indigo-600 text-white border-indigo-600' },
+                                        { id: 'no_survey' as SurveyFilterMode, label: 'بدون نظرسنجی', count: surveyCounts?.withoutSurvey, activeCls: 'bg-slate-600 text-white border-slate-600' },
+                                    ].map(item => {
+                                        const isActive = (draftFilters.surveyFilter || 'all') === item.id;
+                                        return (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                onClick={() => toggleSurveyFilter(item.id)}
+                                                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                                                    isActive
+                                                        ? `${item.activeCls} shadow-xs`
+                                                        : 'bg-white dark:bg-slate-800 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-700/80'
+                                                }`}
+                                            >
+                                                <span>{item.label}</span>
+                                                {item.count !== undefined && (
+                                                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums ${
+                                                        isActive
+                                                            ? 'bg-white/20 text-white'
+                                                            : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                                    }`}>
+                                                        {item.count.toLocaleString('fa-IR')}
+                                                    </span>
+                                                )}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
                             </div>
                         </div>
 
@@ -1183,6 +1285,27 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                             <button
                                 type="button"
                                 onClick={() => handleRemoveSingleFilter('meetingFilter', 'all')}
+                                className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
+                            >
+                                <X className="w-3 h-3" />
+                            </button>
+                        </span>
+                    )}
+
+                    {filters.surveyFilter && filters.surveyFilter !== 'all' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 text-[11px] font-bold">
+                            <span>
+                                {filters.surveyFilter === 'has_survey'
+                                    ? 'نظرسنجی: دارای نظرسنجی'
+                                    : filters.surveyFilter === 'delivery_survey'
+                                    ? 'نظرسنجی: تحویل خودرو (CSI)'
+                                    : filters.surveyFilter === 'reg_survey'
+                                    ? 'نظرسنجی: خرید / ثبت‌نام'
+                                    : 'نظرسنجی: بدون نظرسنجی'}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => handleRemoveSingleFilter('surveyFilter', 'all')}
                                 className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
                             >
                                 <X className="w-3 h-3" />

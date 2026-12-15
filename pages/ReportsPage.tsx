@@ -1,11 +1,58 @@
 
-import React, { useState, useEffect, useMemo } from 'react';
-import { getUsers, getCars, carOrdersService, getCallLogs, getCrmMeetings, getStaffUsers, getAllCustomerJournals } from '../services/api';
-import type { User, Car, CarOrder, CrmCallLog, CrmMeeting, StaffUser, CustomerJournal } from '../types';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import {
+    getUsers,
+    getCars,
+    getConditions,
+    carOrdersService,
+    getCallLogs,
+    getCrmMeetings,
+    getStaffUsers,
+    getAllCustomerJournals,
+    getTelephonyCallLogs,
+    getLeadHistory,
+    getUserByNumber,
+    sendMessage,
+    sendSMS,
+    sendBaleMessage,
+    createCustomerJournal,
+    updateUser,
+} from '../services/api';
+import type {
+    User,
+    Car,
+    CarSaleCondition,
+    CarOrder,
+    CrmCallLog,
+    CrmMeeting,
+    StaffUser,
+    CustomerJournal,
+    TelephonyCallLog,
+    LeadMessage,
+    MyProfile,
+} from '../types';
 import { OrderStatus, LeadStatus } from '../types';
 import Spinner from '../components/Spinner';
 import { StaffPerformanceReport } from '../components/StaffPerformanceReport';
 import { OperatorCallScoresPage } from './OperatorCallScoresPage';
+import CustomerCallAnalyticsPanel from '../components/CustomerCallAnalyticsPanel';
+import CustomerSurveyReportPanel from '../components/CustomerSurveyReportPanel';
+import UnansweredCallsReportPanel from '../components/UnansweredCallsReportPanel';
+import LeadDetailHistoryModal from '../components/LeadHistoryModal';
+import {
+    CrmDatePreset,
+    CustomerCallAnalyticsSummary,
+    DateRangeMs,
+    NormalizedReportCallLog,
+    analyzeCustomerCalls,
+    formatMinutesSeconds,
+    getResponderAliases,
+    isTimestampInDateRange,
+    normalizePhone10,
+    normalizeReportCallLogs,
+    parseFlexibleDateMs,
+    resolveCrmDateRange,
+} from '../utils/customerCallAnalytics';
 
 import { motion } from 'framer-motion';
 import { 
@@ -16,8 +63,9 @@ import {
     ChartBar, Users, Car as CarIcon, Map, Megaphone, 
     Calendar, Filter, TrendingUp, Activity, ShoppingCart,
     Copy, Check, FileText, Layers, Award, BarChart3, HelpCircle,
-    PhoneCall, CheckCircle2, Flame, Share2, FileSpreadsheet, Phone,
-    Trophy, Search, ArrowUpRight, ArrowDownLeft, Clock
+    PhoneCall, CheckCircle2, Flame, Share2, FileSpreadsheet, Phone, PhoneMissed,
+    Trophy, Search, ArrowUpRight, ArrowDownLeft, Clock,
+    Loader2, RefreshCw, Download, Headphones, Hourglass, Eye, ClipboardCheck
 } from 'lucide-react';
 
 // Declare moment from global scope
@@ -32,8 +80,22 @@ const COLORS = ['#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'
 
 type TimeRange = 'all' | 'today' | 'week' | '28days';
 
-export const isAnsweredCall = (c: CrmCallLog) => c.callStatus === 'SUCCESSFUL' || (c.duration && c.duration > 0);
-export const isNewCall = (c: CrmCallLog) => c.callStatus === 'MISSED' || c.callStatus === 'NO_ANSWER' || c.callStatus === 'REJECTED' || (!c.duration && c.callStatus !== 'SUCCESSFUL');
+let cachedReportTelephonyLogsByPhone10: Record<string, TelephonyCallLog[]> = {};
+
+export const isAnsweredCall = (c: any) =>
+    Boolean(
+        c?.isAnswered ??
+        (c?.callStatus === 'SUCCESSFUL' ||
+            (Number(c?.duration || c?.durationSec || c?.callDuration) > 0))
+    );
+
+export const isNewCall = (c: any) =>
+    c?.isNew !== undefined
+        ? Boolean(c.isNew)
+        : (c?.callStatus === 'MISSED' ||
+            c?.callStatus === 'NO_ANSWER' ||
+            c?.callStatus === 'REJECTED' ||
+            (!Number(c?.duration || c?.durationSec || c?.callDuration) && c?.callStatus !== 'SUCCESSFUL'));
 
 const StatCard = ({ title, value, subtitle, icon: Icon, color, delay }: any) => (
     <motion.div 
@@ -56,9 +118,14 @@ const StatCard = ({ title, value, subtitle, icon: Icon, color, delay }: any) => 
     </motion.div>
 );
 
-const ReportsPage: React.FC = () => {
+interface ReportsPageProps {
+    loggedInUser?: MyProfile | null;
+}
+
+const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
     const [users, setUsers] = useState<User[]>([]);
     const [cars, setCars] = useState<Car[]>([]);
+    const [conditions, setConditions] = useState<CarSaleCondition[]>([]);
     const [orders, setOrders] = useState<CarOrder[]>([]);
     const [callLogs, setCallLogs] = useState<CrmCallLog[]>([]);
     const [meetings, setMeetings] = useState<CrmMeeting[]>([]);
@@ -66,42 +133,39 @@ const ReportsPage: React.FC = () => {
     const [customerJournals, setCustomerJournals] = useState<CustomerJournal[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    
+
+    // VoIP Telephony logs state & batch loader
+    const [telephonyLogsByPhone10, setTelephonyLogsByPhone10] = useState<Record<string, TelephonyCallLog[]>>(cachedReportTelephonyLogsByPhone10);
+    const [loadingPhone10Set, setLoadingPhone10Set] = useState<Set<string>>(new Set());
+    const [isBatchAnalyticsLoading, setIsBatchAnalyticsLoading] = useState<boolean>(false);
+    const [batchAnalyticsProgress, setBatchAnalyticsProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
+    const [aliasRevision, setAliasRevision] = useState<number>(0);
+    const hasAutoLoadedVoipRef = useRef<boolean>(false);
+
     // Sub-tab selection and notifications
-    const [activeSubTab, setActiveSubTab] = useState<'kpis' | 'analytics' | 'meetings' | 'callLogs' | 'staffPerformance' | 'operatorScores'>('kpis');
+    const [activeSubTab, setActiveSubTab] = useState<'kpis' | 'analytics' | 'meetings' | 'callLogs' | 'missedCalls' | 'voipAnalytics' | 'surveyReport' | 'staffPerformance' | 'operatorScores'>('kpis');
+
+    // VoIP Analytics date filter state (for CustomerCallAnalyticsPanel)
+    const [voipDatePreset, setVoipDatePreset] = useState<CrmDatePreset>('all');
+    const [voipDateFrom, setVoipDateFrom] = useState<string>('');
+    const [voipDateTo, setVoipDateTo] = useState<string>('');
+    const [isRefreshingJournals, setIsRefreshingJournals] = useState<boolean>(false);
+
+    // Lead Detail Modal state for opening customer files from VoIP analytics / Call Logs / Surveys
+    const [isDetailModalOpen, setIsDetailModalOpen] = useState<boolean>(false);
+    const [selectedLead, setSelectedLead] = useState<User | null>(null);
+    const [modalMessages, setModalMessages] = useState<LeadMessage[]>([]);
+    const [modalFullUser, setModalFullUser] = useState<User | null>(null);
+    const [modalLoading, setModalLoading] = useState<boolean>(false);
+    const [modalError, setModalError] = useState<string | null>(null);
+    const [modalInitialTab, setModalInitialTab] = useState<'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS'>('COMBINED_HISTORY');
 
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
     // Call logs tab filtering and search state
     const [callLogsFilter, setCallLogsFilter] = useState<'all' | 'new' | 'answered' | 'outbound' | 'inbound'>('all');
     const [callLogsSearch, setCallLogsSearch] = useState<string>('');
-
-    const filteredCallLogsList = useMemo(() => {
-        let list = callLogs;
-        if (callLogsFilter === 'new') {
-            list = list.filter(isNewCall);
-        } else if (callLogsFilter === 'answered') {
-            list = list.filter(isAnsweredCall);
-        } else if (callLogsFilter === 'outbound') {
-            list = list.filter(c => c.callType === 'OUTBOUND');
-        } else if (callLogsFilter === 'inbound') {
-            list = list.filter(c => c.callType === 'INBOUND');
-        }
-
-        if (callLogsSearch.trim()) {
-            const query = callLogsSearch.trim().toLowerCase();
-            list = list.filter(c => 
-                (c.customerNumber && c.customerNumber.toLowerCase().includes(query)) ||
-                (c.customerName && c.customerName.toLowerCase().includes(query)) ||
-                (c.agentName && c.agentName.toLowerCase().includes(query)) ||
-                (c.notes && c.notes.toLowerCase().includes(query)) ||
-                ((c as any).callerNumber && String((c as any).callerNumber).toLowerCase().includes(query)) ||
-                ((c as any).calleeNumber && String((c as any).calleeNumber).toLowerCase().includes(query))
-            );
-        }
-
-        return list;
-    }, [callLogs, callLogsFilter, callLogsSearch]);
+    const [callLogsVisibleCount, setCallLogsVisibleCount] = useState<number>(50);
 
     const showToast = (message: string, type: 'success' | 'error' = 'success') => {
         setToast({ message, type });
@@ -137,106 +201,7 @@ const ReportsPage: React.FC = () => {
         document.body.removeChild(textArea);
     };
 
-    // Calculate KPI Stats
-    const kpiStats = useMemo(() => {
-        const now = moment().locale('fa');
-        const todayStart = now.clone().startOf('day');
-        const weekStart = now.clone().subtract(6, 'days').startOf('day');
-        const month28Start = now.clone().subtract(27, 'days').startOf('day');
-
-        const parseDateMoment = (dateStr?: string) => {
-            if (!dateStr) return null;
-            try {
-                if (dateStr.includes('/')) {
-                    const firstPart = dateStr.split(',')[0].trim();
-                    const parts = firstPart.split('/');
-                    if (parts.length === 3) {
-                        return moment(firstPart, 'jYYYY/jMM/jDD').locale('fa');
-                    }
-                }
-                return moment(dateStr.replace(' ', 'T')).locale('fa');
-            } catch {
-                return null;
-            }
-        };
-
-        const dailyLeads: User[] = [];
-        const weeklyLeads: User[] = [];
-        const month28Leads: User[] = [];
-
-        users.forEach(u => {
-            const dateStr = u.RegisterTime || u.createdAt;
-            const m = parseDateMoment(dateStr);
-            if (m) {
-                if (m.isSameOrAfter(todayStart)) dailyLeads.push(u);
-                if (m.isSameOrAfter(weekStart)) weeklyLeads.push(u);
-                if (m.isSameOrAfter(month28Start)) month28Leads.push(u);
-            }
-        });
-
-        const dailyCalls: CrmCallLog[] = [];
-        const weeklyCalls: CrmCallLog[] = [];
-        const month28Calls: CrmCallLog[] = [];
-
-        callLogs.forEach(c => {
-            const m = parseDateMoment(c.timestamp);
-            if (m) {
-                if (m.isSameOrAfter(todayStart)) dailyCalls.push(c);
-                if (m.isSameOrAfter(weekStart)) weeklyCalls.push(c);
-                if (m.isSameOrAfter(month28Start)) month28Calls.push(c);
-            }
-        });
-
-        const getCallsStats = (logsList: CrmCallLog[]) => {
-            const total = logsList.length;
-            const answered = logsList.filter(isAnsweredCall).length;
-            const newCalls = logsList.filter(isNewCall).length;
-            const outbound = logsList.filter(c => c.callType === 'OUTBOUND').length;
-            const inbound = logsList.filter(c => c.callType === 'INBOUND').length;
-            return { total, answered, newCalls, outbound, inbound };
-        };
-
-        const getStatusCounts = (leadsList: User[]) => {
-            const counts: Record<string, number> = {
-                [LeadStatus.NEW]: 0,
-                [LeadStatus.CONTACTED]: 0,
-                [LeadStatus.MEETING]: 0,
-                [LeadStatus.NEGOTIATION]: 0,
-                [LeadStatus.WON]: 0,
-                [LeadStatus.LOST]: 0,
-                [LeadStatus.NO_ANSWER]: 0,
-            };
-            leadsList.forEach(u => {
-                const status = u.leadStatus || LeadStatus.NEW;
-                if (counts[status] !== undefined) {
-                    counts[status]++;
-                }
-            });
-            return counts;
-        };
-
-        return {
-            daily: {
-                count: dailyLeads.length,
-                status: getStatusCounts(dailyLeads),
-                calls: getCallsStats(dailyCalls)
-            },
-            weekly: {
-                count: weeklyLeads.length,
-                status: getStatusCounts(weeklyLeads),
-                calls: getCallsStats(weeklyCalls)
-            },
-            month28: {
-                count: month28Leads.length,
-                status: getStatusCounts(month28Leads),
-                calls: getCallsStats(month28Calls)
-            },
-            funnel: getStatusCounts(users),
-            allCalls: getCallsStats(callLogs),
-            meetingsCount: meetings.length,
-            journalsCount: customerJournals.length
-        };
-    }, [users, callLogs, meetings, customerJournals]);
+    // Calculate KPI Stats (after normalizedCallLogs is declared below? No—moved below filters, so keep placeholder comment here)
 
     const handleCopyReport = (period: 'today' | 'week' | '28days' | 'all') => {
         const nowStr = moment().locale('fa').format('YYYY/MM/DD');
@@ -409,21 +374,23 @@ const ReportsPage: React.FC = () => {
     const [timeRange, setTimeRange] = useState<TimeRange>('all');
     const [operatorFilter, setOperatorFilter] = useState<string>('');
 
-    const fetchData = React.useCallback(async () => {
+    const fetchData = useCallback(async () => {
         setLoading(true);
         setError(null);
         try {
-            const [usersData, carsData, ordersData, logsData, meetingsData, staffData, journalsData] = await Promise.all([
+            const [usersData, carsData, conditionsData, ordersData, logsData, meetingsData, staffData, journalsData] = await Promise.all([
                 getUsers({ items: 'all' }),
                 getCars(),
+                getConditions().catch(() => []),
                 carOrdersService.getAll(),
-                getCallLogs(operatorFilter || undefined).catch(() => []),
+                getCallLogs().catch(() => []),
                 getCrmMeetings().catch(() => []),
                 getStaffUsers().catch(() => []),
                 getAllCustomerJournals().catch(() => [])
             ]);
             setUsers(usersData);
             setCars(carsData);
+            setConditions(conditionsData);
             setOrders(ordersData);
             setCallLogs(logsData);
             setMeetings(meetingsData);
@@ -434,7 +401,7 @@ const ReportsPage: React.FC = () => {
         } finally {
             setLoading(false);
         }
-    }, [operatorFilter]);
+    }, []);
 
     useEffect(() => {
         fetchData();
@@ -482,40 +449,536 @@ const ReportsPage: React.FC = () => {
         }
     }, [customEndYear, customEndMonth, customEndDay]);
 
+    // Global date range shared across KPIs, analytics, meetings, and callLogs tabs
+    const reportsDateRange = useMemo<DateRangeMs | null>(() => {
+        try {
+            const now = moment().locale('fa');
+            if (useCustomRange) {
+                const startMs = startMoment && startMoment.isValid() ? startMoment.valueOf() : null;
+                const endMs = endMoment && endMoment.isValid() ? endMoment.valueOf() : null;
+                if (startMs === null && endMs === null) return null;
+                return {
+                    startMs,
+                    endMs,
+                    label: `${customStartYear}/${customStartMonth}/${customStartDay} تا ${customEndYear}/${customEndMonth}/${customEndDay}`,
+                };
+            }
+            if (timeRange === 'today') {
+                return {
+                    startMs: now.clone().startOf('day').valueOf(),
+                    endMs: now.clone().endOf('day').valueOf(),
+                    label: 'امروز',
+                };
+            }
+            if (timeRange === 'week') {
+                return {
+                    startMs: now.clone().subtract(6, 'days').startOf('day').valueOf(),
+                    endMs: now.clone().endOf('day').valueOf(),
+                    label: 'هفته اخیر (۷ روز)',
+                };
+            }
+            if (timeRange === '28days') {
+                return {
+                    startMs: now.clone().subtract(27, 'days').startOf('day').valueOf(),
+                    endMs: now.clone().endOf('day').valueOf(),
+                    label: '۲۸ روز اخیر',
+                };
+            }
+            if (selectedMonth !== 'all') {
+                const monthIdx = parseInt(selectedMonth, 10);
+                const jYear = now.jYear();
+                const jMonthNum = monthIdx + 1;
+                if (selectedDay !== 'all') {
+                    const dayM = moment(`${jYear}/${jMonthNum}/${selectedDay}`, 'jYYYY/jM/jD').locale('fa');
+                    if (dayM.isValid()) {
+                        return {
+                            startMs: dayM.clone().startOf('day').valueOf(),
+                            endMs: dayM.clone().endOf('day').valueOf(),
+                            label: `${selectedDay} ${PERSIAN_MONTHS[monthIdx]}`,
+                        };
+                    }
+                } else {
+                    const monthStart = moment(`${jYear}/${jMonthNum}/1`, 'jYYYY/jM/jD').locale('fa').startOf('day');
+                    const daysInMonth = moment.jDaysInMonth(jYear, monthIdx);
+                    const monthEnd = moment(`${jYear}/${jMonthNum}/${daysInMonth}`, 'jYYYY/jM/jD').locale('fa').endOf('day');
+                    if (monthStart.isValid() && monthEnd.isValid()) {
+                        return {
+                            startMs: monthStart.valueOf(),
+                            endMs: monthEnd.valueOf(),
+                            label: PERSIAN_MONTHS[monthIdx],
+                        };
+                    }
+                }
+            }
+        } catch {
+            // fallback
+        }
+        return null;
+    }, [useCustomRange, startMoment, endMoment, customStartYear, customStartMonth, customStartDay, customEndYear, customEndMonth, customEndDay, timeRange, selectedMonth, selectedDay]);
+
+    const voipDateRange = useMemo(
+        () => resolveCrmDateRange(voipDatePreset, voipDateFrom, voipDateTo),
+        [voipDatePreset, voipDateFrom, voipDateTo]
+    );
+
+    // Unified Normalized Call Logs (combines /callLogs + per-customer VoIP telephony logs, properly mapped & deduplicated)
+    const normalizedCallLogs = useMemo<NormalizedReportCallLog[]>(() => {
+        const aliases = getResponderAliases();
+        return normalizeReportCallLogs(callLogs as any[], telephonyLogsByPhone10, users, staffUsers, aliases);
+    }, [callLogs, telephonyLogsByPhone10, users, staffUsers, aliasRevision]);
+
+    const dateFilteredCallLogs = useMemo(() => {
+        if (!reportsDateRange) return normalizedCallLogs;
+        return normalizedCallLogs.filter((c) => {
+            if (c.timestampMs === null) return false;
+            if (reportsDateRange.startMs !== null && c.timestampMs < reportsDateRange.startMs) return false;
+            if (reportsDateRange.endMs !== null && c.timestampMs > reportsDateRange.endMs) return false;
+            return true;
+        });
+    }, [normalizedCallLogs, reportsDateRange]);
+
+    const availableCallResponders = useMemo(() => {
+        const map = new globalThis.Map<string, string>();
+        dateFilteredCallLogs.forEach((c) => {
+            if (!c.agentName || c.agentName === 'سیستم خودکار') return;
+            const key = c.responderKey || c.agentName;
+            if (!map.has(key)) map.set(key, c.agentName);
+        });
+        return Array.from(map.entries())
+            .map(([key, name]) => ({ key, name }))
+            .sort((a, b) => a.name.localeCompare(b.name, 'fa-IR'));
+    }, [dateFilteredCallLogs]);
+
+    const filteredCallLogsList = useMemo(() => {
+        let list = dateFilteredCallLogs;
+
+        if (operatorFilter) {
+            list = list.filter((c) => c.responderKey === operatorFilter || c.agentName === operatorFilter);
+        }
+
+        if (callLogsFilter === 'new') {
+            list = list.filter((c) => c.isNew);
+        } else if (callLogsFilter === 'answered') {
+            list = list.filter((c) => c.isAnswered);
+        } else if (callLogsFilter === 'outbound') {
+            list = list.filter((c) => c.callType === 'OUTBOUND');
+        } else if (callLogsFilter === 'inbound') {
+            list = list.filter((c) => c.callType === 'INBOUND');
+        }
+
+        if (callLogsSearch.trim()) {
+            const query = callLogsSearch.trim().toLowerCase();
+            list = list.filter((c) =>
+                c.customerNumber.toLowerCase().includes(query) ||
+                c.customerFormatted.toLowerCase().includes(query) ||
+                c.customerName.toLowerCase().includes(query) ||
+                c.agentName.toLowerCase().includes(query) ||
+                c.notes.toLowerCase().includes(query) ||
+                c.queueName.toLowerCase().includes(query)
+            );
+        }
+
+        return list;
+    }, [dateFilteredCallLogs, operatorFilter, callLogsFilter, callLogsSearch]);
+
+    const callLogsTotals = useMemo(() => {
+        let answered = 0;
+        let newCalls = 0;
+        let inbound = 0;
+        let outbound = 0;
+        let totalTalkSec = 0;
+        let totalWaitSec = 0;
+        let waitSamples = 0;
+
+        const target = operatorFilter
+            ? dateFilteredCallLogs.filter((c) => c.responderKey === operatorFilter || c.agentName === operatorFilter)
+            : dateFilteredCallLogs;
+
+        target.forEach((c) => {
+            if (c.isAnswered) answered += 1;
+            if (c.isNew) newCalls += 1;
+            if (c.callType === 'INBOUND') inbound += 1;
+            else outbound += 1;
+            totalTalkSec += c.durationSec;
+            if (c.waitSec > 0) {
+                totalWaitSec += c.waitSec;
+                waitSamples += 1;
+            }
+        });
+
+        return {
+            total: target.length,
+            answered,
+            newCalls,
+            inbound,
+            outbound,
+            totalTalkSec,
+            avgWaitSec: waitSamples > 0 ? Math.round(totalWaitSec / waitSamples) : 0,
+        };
+    }, [dateFilteredCallLogs, operatorFilter]);
+
+    const dateFilteredMeetings = useMemo(() => {
+        if (!reportsDateRange) return meetings;
+        return meetings.filter((m) => isTimestampInDateRange(m.meetingDate || m.createdAt, reportsDateRange));
+    }, [meetings, reportsDateRange]);
+
+    const dateFilteredJournals = useMemo(() => {
+        if (!reportsDateRange) return customerJournals;
+        return customerJournals.filter((j) => isTimestampInDateRange(j.createdAt, reportsDateRange));
+    }, [customerJournals, reportsDateRange]);
+
+    // Sort users newest-first and deduplicate by valid 10-digit phone for VoIP analysis
+    const voipScopeUsers = useMemo(() => {
+        const withPhone = users.filter((u) => Boolean(normalizePhone10(u.Number)));
+        return [...withPhone].sort((a, b) => {
+            const ta = parseFlexibleDateMs(a.updatedAt || a.RegisterTime || a.createdAt) ?? 0;
+            const tb = parseFlexibleDateMs(b.updatedAt || b.RegisterTime || b.createdAt) ?? 0;
+            return tb - ta;
+        });
+    }, [users]);
+
+    const voipTableUsers = useMemo(() => {
+        const loaded: User[] = [];
+        const unloaded: User[] = [];
+        voipScopeUsers.forEach((u) => {
+            const p10 = normalizePhone10(u.Number);
+            if (p10 && telephonyLogsByPhone10[p10]) loaded.push(u);
+            else unloaded.push(u);
+        });
+        return [...loaded, ...unloaded].slice(0, Math.max(60, loaded.length));
+    }, [voipScopeUsers, telephonyLogsByPhone10]);
+
+    const callAnalyticsByPhone10 = useMemo<Record<string, CustomerCallAnalyticsSummary>>(() => {
+        const aliases = getResponderAliases();
+        const result: Record<string, CustomerCallAnalyticsSummary> = {};
+        const phoneSamples = new globalThis.Map<string, string>();
+        users.forEach((u) => {
+            const p10 = normalizePhone10(u.Number);
+            if (p10 && !phoneSamples.has(p10)) {
+                phoneSamples.set(p10, u.Number);
+            }
+        });
+        Object.entries(telephonyLogsByPhone10).forEach(([phone10, logs]) => {
+            const rawPhone = phoneSamples.get(phone10) || (phone10.startsWith('9') ? `0${phone10}` : phone10);
+            result[phone10] = analyzeCustomerCalls(rawPhone, logs, staffUsers, aliases, callLogs, voipDateRange);
+        });
+        return result;
+    }, [users, telephonyLogsByPhone10, staffUsers, aliasRevision, callLogs, voipDateRange]);
+
+    const effectiveCallLogsForStaff = useMemo<CrmCallLog[]>(() => {
+        return normalizedCallLogs.map((c) => ({
+            id: c.id,
+            userId: c.userId || 0,
+            customerNumber: c.customerNumber,
+            customerName: c.customerName,
+            agentName: c.agentName,
+            callType: c.callType,
+            callStatus: c.callStatus,
+            duration: c.durationSec,
+            timestamp: c.timestamp,
+            notes: c.notes,
+        }));
+    }, [normalizedCallLogs]);
+
+    const loadSinglePhoneAnalytics = useCallback(async (phone: string) => {
+        const phone10 = normalizePhone10(phone);
+        if (!phone10) return;
+        setLoadingPhone10Set((prev) => {
+            const next = new Set(prev);
+            next.add(phone10);
+            return next;
+        });
+        try {
+            const logs = await getTelephonyCallLogs(phone).catch(() => [] as TelephonyCallLog[]);
+            const safeLogs = Array.isArray(logs) ? logs : [];
+            cachedReportTelephonyLogsByPhone10[phone10] = safeLogs;
+            setTelephonyLogsByPhone10((prev) => ({ ...prev, [phone10]: safeLogs }));
+        } finally {
+            setLoadingPhone10Set((prev) => {
+                const next = new Set(prev);
+                next.delete(phone10);
+                return next;
+            });
+        }
+    }, []);
+
+    const loadUsersPhoneAnalytics = useCallback(async (targetUsers: User[], onlyMissing = false) => {
+        if (isBatchAnalyticsLoading) return;
+        const distinctPhones = new globalThis.Map<string, string>();
+        targetUsers.forEach((u) => {
+            const p10 = normalizePhone10(u.Number);
+            if (!p10 || distinctPhones.has(p10)) return;
+            if (onlyMissing && cachedReportTelephonyLogsByPhone10[p10]) return;
+            distinctPhones.set(p10, u.Number);
+        });
+
+        const queue = Array.from(distinctPhones.entries());
+        if (queue.length === 0) return;
+
+        setIsBatchAnalyticsLoading(true);
+        setBatchAnalyticsProgress({ done: 0, total: queue.length });
+
+        try {
+            const BATCH_SIZE = 5;
+            let completed = 0;
+            for (let i = 0; i < queue.length; i += BATCH_SIZE) {
+                const chunk = queue.slice(i, i + BATCH_SIZE);
+                setLoadingPhone10Set((prev) => {
+                    const next = new Set(prev);
+                    chunk.forEach(([p10]) => next.add(p10));
+                    return next;
+                });
+
+                const results = await Promise.allSettled(
+                    chunk.map(async ([p10, rawNum]) => {
+                        const logs = await getTelephonyCallLogs(rawNum).catch(() => [] as TelephonyCallLog[]);
+                        return { p10, logs: Array.isArray(logs) ? logs : [] };
+                    })
+                );
+
+                const chunkMap: Record<string, TelephonyCallLog[]> = {};
+                results.forEach((res, idx) => {
+                    const p10 = chunk[idx][0];
+                    if (res.status === 'fulfilled') {
+                        chunkMap[res.value.p10] = res.value.logs;
+                        cachedReportTelephonyLogsByPhone10[res.value.p10] = res.value.logs;
+                    } else if (!cachedReportTelephonyLogsByPhone10[p10]) {
+                        chunkMap[p10] = [];
+                        cachedReportTelephonyLogsByPhone10[p10] = [];
+                    }
+                });
+
+                setTelephonyLogsByPhone10((prev) => ({ ...prev, ...chunkMap }));
+                setLoadingPhone10Set((prev) => {
+                    const next = new Set(prev);
+                    chunk.forEach(([p10]) => next.delete(p10));
+                    return next;
+                });
+
+                completed += chunk.length;
+                setBatchAnalyticsProgress({ done: completed, total: queue.length });
+            }
+        } finally {
+            setIsBatchAnalyticsLoading(false);
+        }
+    }, [isBatchAnalyticsLoading]);
+
+    const loadNextVoipBatchAnalytics = useCallback(async () => {
+        const nextUnloaded = voipScopeUsers.filter((u) => {
+            const p10 = normalizePhone10(u.Number);
+            return p10 && !cachedReportTelephonyLogsByPhone10[p10];
+        });
+        const target = nextUnloaded.length > 0 ? nextUnloaded.slice(0, 50) : voipTableUsers.slice(0, 50);
+        await loadUsersPhoneAnalytics(target, nextUnloaded.length > 0);
+    }, [voipScopeUsers, voipTableUsers, loadUsersPhoneAnalytics]);
+
+    const loadAllVoipAnalytics = useCallback(async () => {
+        await loadUsersPhoneAnalytics(voipScopeUsers, true);
+    }, [voipScopeUsers, loadUsersPhoneAnalytics]);
+
+    // Auto-load initial VoIP call logs when opening callLogs, missedCalls, or voipAnalytics tab if not yet loaded
+    useEffect(() => {
+        if (
+            (activeSubTab === 'callLogs' || activeSubTab === 'missedCalls' || activeSubTab === 'voipAnalytics') &&
+            !loading &&
+            !hasAutoLoadedVoipRef.current &&
+            !isBatchAnalyticsLoading &&
+            voipScopeUsers.length > 0 &&
+            Object.keys(telephonyLogsByPhone10).length === 0
+        ) {
+            hasAutoLoadedVoipRef.current = true;
+            const initialLimit = (activeSubTab === 'callLogs' || activeSubTab === 'missedCalls') && callLogs.length === 0 ? 40 : 30;
+            loadUsersPhoneAnalytics(voipScopeUsers.slice(0, initialLimit), true);
+        }
+    }, [activeSubTab, loading, isBatchAnalyticsLoading, voipScopeUsers, telephonyLogsByPhone10, callLogs.length, loadUsersPhoneAnalytics]);
+
+    const handleTelephonyLogsLoadedFromModal = useCallback((phoneNumber: string, logs: TelephonyCallLog[]) => {
+        const phone10 = normalizePhone10(phoneNumber);
+        if (!phone10) return;
+        const safeLogs = Array.isArray(logs) ? logs : [];
+        cachedReportTelephonyLogsByPhone10[phone10] = safeLogs;
+        setTelephonyLogsByPhone10((prev) => ({ ...prev, [phone10]: safeLogs }));
+    }, []);
+
+    const handleRefreshJournals = useCallback(async () => {
+        setIsRefreshingJournals(true);
+        try {
+            const journals = await getAllCustomerJournals();
+            setCustomerJournals(journals);
+            showToast('نتایج نظرسنجی‌ها بروزرسانی شد', 'success');
+        } catch {
+            showToast('خطا در بروزرسانی نظرسنجی‌ها', 'error');
+        } finally {
+            setIsRefreshingJournals(false);
+        }
+    }, []);
+
+    const handleViewCustomerDetails = async (
+        lead: User,
+        initialTab: 'COMBINED_HISTORY' | 'EDIT_LEAD' | 'BEHAVIOR_RATING' | 'SURVEYS' = 'COMBINED_HISTORY'
+    ) => {
+        setModalInitialTab(initialTab);
+        setIsDetailModalOpen(true);
+        setSelectedLead(lead);
+        setModalLoading(true);
+        setModalError(null);
+        setModalMessages([]);
+        setModalFullUser(lead);
+
+        try {
+            const [historyData, userData] = await Promise.all([
+                getLeadHistory(lead.Number).catch(() => []),
+                getUserByNumber(lead.Number).catch(() => null),
+            ]);
+            if (Array.isArray(historyData)) {
+                const parseD = (s: string) => new Date(s.replace(' ', 'T')).getTime() || 0;
+                setModalMessages([...historyData].sort((a, b) => parseD(a.createdAt) - parseD(b.createdAt)));
+            }
+            const isValidUserData = Boolean(
+                userData &&
+                (userData.id || userData.Number || userData.FullName) &&
+                !(userData as any).webhookUrl &&
+                !(userData as any).headers
+            );
+            setModalFullUser(isValidUserData ? { ...lead, ...userData } : lead);
+        } finally {
+            setModalLoading(false);
+        }
+    };
+
+    const handleSendModalMessage = async (message: string, type: 'SMS' | 'WHATSAPP' | 'BALE', botId?: number) => {
+        const target = modalFullUser || selectedLead;
+        if (!target) return;
+        try {
+            if (type === 'SMS') await sendSMS(target.Number, message);
+            else if (type === 'WHATSAPP') await sendMessage(target.Number, message);
+            else if (type === 'BALE') await sendBaleMessage(target.Number, message, botId || 1941315571);
+            await createCustomerJournal({
+                userId: target.id,
+                author: loggedInUser?.full_name || (loggedInUser as any)?.FullName || 'کارشناس',
+                content: `💬 پیام (${type}) ارسال شد:\n${message}`,
+            }).catch(() => {});
+            showToast('پیام با موفقیت ارسال شد', 'success');
+        } catch {
+            showToast('خطا در ارسال پیام', 'error');
+        }
+    };
+
+    const handleModalStatusChange = async (userId: number, newStatus: LeadStatus) => {
+        const target = users.find((u) => u.id === userId);
+        if (!target) return;
+        try {
+            const updated = await updateUser(userId, { ...target, leadStatus: newStatus });
+            setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, ...updated, leadStatus: newStatus } : u)));
+            setModalFullUser((prev) => (prev && prev.id === userId ? { ...prev, ...updated, leadStatus: newStatus } : prev));
+            setSelectedLead((prev) => (prev && prev.id === userId ? { ...prev, ...updated, leadStatus: newStatus } : prev));
+            showToast('وضعیت سرنخ بروزرسانی شد', 'success');
+        } catch {
+            showToast('خطا در تغییر وضعیت سرنخ', 'error');
+        }
+    };
+
+    // Calculate KPI Stats
+    const kpiStats = useMemo(() => {
+        const now = moment().locale('fa');
+        const todayStart = now.clone().startOf('day').valueOf();
+        const weekStart = now.clone().subtract(6, 'days').startOf('day').valueOf();
+        const month28Start = now.clone().subtract(27, 'days').startOf('day').valueOf();
+
+        const dailyLeads: User[] = [];
+        const weeklyLeads: User[] = [];
+        const month28Leads: User[] = [];
+
+        users.forEach((u) => {
+            const ms = parseFlexibleDateMs(u.RegisterTime || u.createdAt);
+            if (ms !== null) {
+                if (ms >= todayStart) dailyLeads.push(u);
+                if (ms >= weekStart) weeklyLeads.push(u);
+                if (ms >= month28Start) month28Leads.push(u);
+            }
+        });
+
+        const dailyCalls: NormalizedReportCallLog[] = [];
+        const weeklyCalls: NormalizedReportCallLog[] = [];
+        const month28Calls: NormalizedReportCallLog[] = [];
+
+        normalizedCallLogs.forEach((c) => {
+            if (c.timestampMs !== null) {
+                if (c.timestampMs >= todayStart) dailyCalls.push(c);
+                if (c.timestampMs >= weekStart) weeklyCalls.push(c);
+                if (c.timestampMs >= month28Start) month28Calls.push(c);
+            }
+        });
+
+        const getCallsStats = (logsList: NormalizedReportCallLog[]) => {
+            const total = logsList.length;
+            const answered = logsList.filter((c) => c.isAnswered).length;
+            const newCalls = logsList.filter((c) => c.isNew).length;
+            const outbound = logsList.filter((c) => c.callType === 'OUTBOUND').length;
+            const inbound = logsList.filter((c) => c.callType === 'INBOUND').length;
+            return { total, answered, newCalls, outbound, inbound };
+        };
+
+        const getStatusCounts = (leadsList: User[]) => {
+            const counts: Record<string, number> = {
+                [LeadStatus.NEW]: 0,
+                [LeadStatus.CONTACTED]: 0,
+                [LeadStatus.MEETING]: 0,
+                [LeadStatus.NEGOTIATION]: 0,
+                [LeadStatus.WON]: 0,
+                [LeadStatus.LOST]: 0,
+                [LeadStatus.NO_ANSWER]: 0,
+            };
+            leadsList.forEach((u) => {
+                const status = u.leadStatus || LeadStatus.NEW;
+                if (counts[status] !== undefined) {
+                    counts[status]++;
+                }
+            });
+            return counts;
+        };
+
+        return {
+            daily: {
+                count: dailyLeads.length,
+                status: getStatusCounts(dailyLeads),
+                calls: getCallsStats(dailyCalls)
+            },
+            weekly: {
+                count: weeklyLeads.length,
+                status: getStatusCounts(weeklyLeads),
+                calls: getCallsStats(weeklyCalls)
+            },
+            month28: {
+                count: month28Leads.length,
+                status: getStatusCounts(month28Leads),
+                calls: getCallsStats(month28Calls)
+            },
+            funnel: getStatusCounts(users),
+            allCalls: getCallsStats(dateFilteredCallLogs),
+            meetingsCount: dateFilteredMeetings.length,
+            journalsCount: dateFilteredJournals.length
+        };
+    }, [users, normalizedCallLogs, dateFilteredCallLogs, dateFilteredMeetings, dateFilteredJournals]);
+
     // --- Filter Users based on Date ---
     const filteredUsers = useMemo(() => {
         return users.filter(u => {
             const dateStr = u.RegisterTime || u.createdAt;
             if (!dateStr) return false;
-            
-            let m;
-            try {
-                m = moment(dateStr.replace(' ', 'T')).locale('fa');
-            } catch (e) {
-                return false;
-            }
 
-            if (useCustomRange) {
-                if (startMoment && !m.isSameOrAfter(startMoment, 'day')) return false;
-                if (endMoment && !m.isSameOrBefore(endMoment, 'day')) return false;
+            const ms = parseFlexibleDateMs(dateStr);
+            if (ms === null) return false;
+
+            if (reportsDateRange) {
+                if (reportsDateRange.startMs !== null && ms < reportsDateRange.startMs) return false;
+                if (reportsDateRange.endMs !== null && ms > reportsDateRange.endMs) return false;
                 return true;
-            }
-
-            if (timeRange !== 'all') {
-                const now = moment().locale('fa');
-                if (timeRange === 'today') return m.isSame(now, 'day');
-                if (timeRange === 'week') return m.isSameOrAfter(now.clone().subtract(6, 'days').startOf('day'));
-                if (timeRange === '28days') return m.isSameOrAfter(now.clone().subtract(27, 'days').startOf('day'));
-            }
-
-            if (selectedMonth !== 'all') {
-                if (m.jMonth() !== parseInt(selectedMonth)) return false;
-                if (selectedDay !== 'all' && m.jDate() !== parseInt(selectedDay)) return false;
             }
 
             return true;
         });
-    }, [users, selectedMonth, selectedDay, timeRange, useCustomRange, startMoment, endMoment]);
+    }, [users, reportsDateRange]);
 
     // --- Process Data for Reference (Source) Distribution ---
     const referenceStats = useMemo(() => {
@@ -923,6 +1386,28 @@ const ReportsPage: React.FC = () => {
                         آمار پاسخگویی اپراتورها 📞
                     </button>
                     <button
+                        onClick={() => setActiveSubTab('voipAnalytics')}
+                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                            activeSubTab === 'voipAnalytics'
+                            ? 'bg-indigo-600 text-white shadow-md'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <Headphones className="w-4 h-4" />
+                        تحلیل مکالمات مشتریان (VoIP)
+                    </button>
+                    <button
+                        onClick={() => setActiveSubTab('surveyReport')}
+                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                            activeSubTab === 'surveyReport'
+                            ? 'bg-teal-600 text-white shadow-md'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <ClipboardCheck className="w-4 h-4" />
+                        گزارش جامع نظرسنجی
+                    </button>
+                    <button
                         onClick={() => setActiveSubTab('callLogs')}
                         className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
                             activeSubTab === 'callLogs'
@@ -933,6 +1418,26 @@ const ReportsPage: React.FC = () => {
                         <Phone className="w-4 h-4" />
                         گزارش تماس‌ها
                     </button>
+                    <button
+                        onClick={() => setActiveSubTab('missedCalls')}
+                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                            activeSubTab === 'missedCalls'
+                            ? 'bg-rose-600 text-white shadow-md'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <PhoneMissed className="w-4 h-4" />
+                        <span>تماس‌های بی‌پاسخ</span>
+                        {kpiStats.allCalls.newCalls > 0 && (
+                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
+                                activeSubTab === 'missedCalls'
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300'
+                            }`}>
+                                {kpiStats.allCalls.newCalls.toLocaleString('fa-IR')}
+                            </span>
+                        )}
+                    </button>
                 </div>
             </div>
 
@@ -941,8 +1446,38 @@ const ReportsPage: React.FC = () => {
                 <OperatorCallScoresPage />
             )}
 
+            {/* Dedicated VoIP Customer Call Analytics Tab (Moved from CRM) */}
+            {activeSubTab === 'voipAnalytics' && (
+                <CustomerCallAnalyticsPanel
+                    users={voipTableUsers}
+                    allFilteredUsers={voipScopeUsers}
+                    analyticsByPhone10={callAnalyticsByPhone10}
+                    telephonyLogsByPhone10={telephonyLogsByPhone10}
+                    crmCallLogs={callLogs}
+                    loadingPhone10Set={loadingPhone10Set}
+                    isBatchLoading={isBatchAnalyticsLoading}
+                    batchProgress={batchAnalyticsProgress}
+                    onLoadPageAnalytics={loadNextVoipBatchAnalytics}
+                    onLoadAllFilteredAnalytics={loadAllVoipAnalytics}
+                    onLoadSingleAnalytics={loadSinglePhoneAnalytics}
+                    onViewCustomerDetails={handleViewCustomerDetails}
+                    staffUsers={staffUsers}
+                    datePreset={voipDatePreset}
+                    dateFrom={voipDateFrom}
+                    dateTo={voipDateTo}
+                    activeDateRangeLabel={voipDateRange?.label}
+                    onDateFilterChange={(patch) => {
+                        setVoipDatePreset(patch.datePreset);
+                        if (patch.dateFrom !== undefined) setVoipDateFrom(patch.dateFrom);
+                        if (patch.dateTo !== undefined) setVoipDateTo(patch.dateTo);
+                    }}
+                    onAliasesChanged={() => setAliasRevision((v) => v + 1)}
+                    initialViewMode="responders"
+                />
+            )}
+
             {/* Global Date Filters Card (shown for general KPIs, analytics, meetings, callLogs) */}
-            {activeSubTab !== 'staffPerformance' && activeSubTab !== 'operatorScores' && (
+            {activeSubTab !== 'staffPerformance' && activeSubTab !== 'operatorScores' && activeSubTab !== 'voipAnalytics' && (
 
             <motion.div 
                 initial={{ opacity: 0, y: -10 }}
@@ -1098,7 +1633,7 @@ const ReportsPage: React.FC = () => {
                 <StaffPerformanceReport
                     users={users}
                     orders={orders}
-                    callLogs={callLogs}
+                    callLogs={effectiveCallLogsForStaff}
                     meetings={meetings}
                     customerJournals={customerJournals}
                     staffUsers={staffUsers}
@@ -1859,25 +2394,25 @@ const ReportsPage: React.FC = () => {
                             <div className="bg-sky-50 dark:bg-sky-950/30 p-4 rounded-2xl border border-sky-100 dark:border-sky-900/40">
                                 <p className="text-[11px] font-bold text-sky-600 dark:text-sky-400">کل تعاملات ثبت شده</p>
                                 <p className="text-2xl font-black text-slate-800 dark:text-white mt-1 font-mono">
-                                    {(callLogs.length + meetings.length + customerJournals.length).toLocaleString('fa-IR')}
+                                    {(dateFilteredCallLogs.length + dateFilteredMeetings.length + dateFilteredJournals.length).toLocaleString('fa-IR')}
                                 </p>
                             </div>
                             <div className="bg-emerald-50 dark:bg-emerald-950/30 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40">
                                 <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">تماس‌های پاسخ داده شده</p>
                                 <p className="text-2xl font-black text-slate-800 dark:text-white mt-1 font-mono">
-                                    {callLogs.filter(isAnsweredCall).length.toLocaleString('fa-IR')}
+                                    {dateFilteredCallLogs.filter((c) => c.isAnswered).length.toLocaleString('fa-IR')}
                                 </p>
                             </div>
                             <div className="bg-rose-50 dark:bg-rose-950/30 p-4 rounded-2xl border border-rose-100 dark:border-rose-900/40">
                                 <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400">تماس‌های جدید (بی‌پاسخ / پیگیری)</p>
                                 <p className="text-2xl font-black text-slate-800 dark:text-white mt-1 font-mono">
-                                    {callLogs.filter(isNewCall).length.toLocaleString('fa-IR')}
+                                    {dateFilteredCallLogs.filter((c) => c.isNew).length.toLocaleString('fa-IR')}
                                 </p>
                             </div>
                             <div className="bg-purple-50 dark:bg-purple-950/30 p-4 rounded-2xl border border-purple-100 dark:border-purple-900/40">
                                 <p className="text-[11px] font-bold text-purple-600 dark:text-purple-400">ملاقات‌ها و یادداشت‌های پرونده</p>
                                 <p className="text-2xl font-black text-slate-800 dark:text-white mt-1 font-mono">
-                                    {(meetings.length + customerJournals.length).toLocaleString('fa-IR')}
+                                    {(dateFilteredMeetings.length + dateFilteredJournals.length).toLocaleString('fa-IR')}
                                 </p>
                             </div>
                         </div>
@@ -1886,10 +2421,10 @@ const ReportsPage: React.FC = () => {
                             <ResponsiveContainer width="100%" height="100%">
                                 <BarChart 
                                     data={[
-                                        { name: 'تماس پاسخ داده شده', value: callLogs.filter(isAnsweredCall).length, fill: '#10b981' },
-                                        { name: 'تماس جدید (بی‌پاسخ)', value: callLogs.filter(isNewCall).length, fill: '#f43f5e' },
-                                        { name: 'جلسه حضوری', value: meetings.length, fill: '#8b5cf6' },
-                                        { name: 'یادداشت پرونده', value: customerJournals.length, fill: '#f59e0b' },
+                                        { name: 'تماس پاسخ داده شده', value: dateFilteredCallLogs.filter((c) => c.isAnswered).length, fill: '#10b981' },
+                                        { name: 'تماس جدید (بی‌پاسخ)', value: dateFilteredCallLogs.filter((c) => c.isNew).length, fill: '#f43f5e' },
+                                        { name: 'جلسه حضوری', value: dateFilteredMeetings.length, fill: '#8b5cf6' },
+                                        { name: 'یادداشت پرونده', value: dateFilteredJournals.length, fill: '#f59e0b' },
                                     ]}
                                     margin={{ top: 20, right: 30, left: 0, bottom: 5 }}
                                 >
@@ -1920,28 +2455,28 @@ const ReportsPage: React.FC = () => {
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                         <StatCard 
                             title="کل ملاقات‌ها" 
-                            value={meetings.length.toLocaleString('fa-IR')} 
+                            value={dateFilteredMeetings.length.toLocaleString('fa-IR')} 
                             icon={Users} 
                             color="text-indigo-500" 
                             delay={0.1} 
                         />
                         <StatCard 
                             title="برگزار شده" 
-                            value={meetings.filter(m => m.stage === 'برگزار شد').length.toLocaleString('fa-IR')} 
+                            value={dateFilteredMeetings.filter(m => m.stage === 'برگزار شد').length.toLocaleString('fa-IR')} 
                             icon={CheckCircle2} 
                             color="text-emerald-500" 
                             delay={0.2} 
                         />
                         <StatCard 
                             title="تعیین وقت" 
-                            value={meetings.filter(m => m.stage === 'تعیین وقت').length.toLocaleString('fa-IR')} 
+                            value={dateFilteredMeetings.filter(m => m.stage === 'تعیین وقت').length.toLocaleString('fa-IR')} 
                             icon={Calendar} 
                             color="text-amber-500" 
                             delay={0.3} 
                         />
                         <StatCard 
                             title="برگزار نشد / لغو" 
-                            value={meetings.filter(m => m.stage === 'برگزار نشد').length.toLocaleString('fa-IR')} 
+                            value={dateFilteredMeetings.filter(m => m.stage === 'برگزار نشد').length.toLocaleString('fa-IR')} 
                             icon={Activity} 
                             color="text-rose-500" 
                             delay={0.4} 
@@ -1958,10 +2493,10 @@ const ReportsPage: React.FC = () => {
                                 <PieChart>
                                     <Pie
                                         data={[
-                                            { name: 'دعوت اولیه', value: meetings.filter(m => m.stage === 'دعوت').length },
-                                            { name: 'تعیین وقت', value: meetings.filter(m => m.stage === 'تعیین وقت').length },
-                                            { name: 'برگزار شد', value: meetings.filter(m => m.stage === 'برگزار شد').length },
-                                            { name: 'برگزار نشد', value: meetings.filter(m => m.stage === 'برگزار نشد').length }
+                                            { name: 'دعوت اولیه', value: dateFilteredMeetings.filter(m => m.stage === 'دعوت').length },
+                                            { name: 'تعیین وقت', value: dateFilteredMeetings.filter(m => m.stage === 'تعیین وقت').length },
+                                            { name: 'برگزار شد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار شد').length },
+                                            { name: 'برگزار نشد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار نشد').length }
                                         ].filter(item => item.value > 0)}
                                         cx="50%"
                                         cy="50%"
@@ -1972,10 +2507,10 @@ const ReportsPage: React.FC = () => {
                                         dataKey="value"
                                     >
                                         {[
-                                            { name: 'دعوت اولیه', value: meetings.filter(m => m.stage === 'دعوت').length },
-                                            { name: 'تعیین وقت', value: meetings.filter(m => m.stage === 'تعیین وقت').length },
-                                            { name: 'برگزار شد', value: meetings.filter(m => m.stage === 'برگزار شد').length },
-                                            { name: 'برگزار نشد', value: meetings.filter(m => m.stage === 'برگزار نشد').length }
+                                            { name: 'دعوت اولیه', value: dateFilteredMeetings.filter(m => m.stage === 'دعوت').length },
+                                            { name: 'تعیین وقت', value: dateFilteredMeetings.filter(m => m.stage === 'تعیین وقت').length },
+                                            { name: 'برگزار شد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار شد').length },
+                                            { name: 'برگزار نشد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار نشد').length }
                                         ].filter(item => item.value > 0).map((entry, index) => (
                                             <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                                         ))}
@@ -1991,32 +2526,127 @@ const ReportsPage: React.FC = () => {
             {/* Call Logs Tab */}
             {activeSubTab === 'callLogs' && (
                 <div className="space-y-6">
+                    {/* VoIP Data Loader & Quick Controls Bar */}
+                    <div className="bg-gradient-to-l from-sky-50 to-indigo-50/70 dark:from-slate-800 dark:to-slate-800/90 border border-sky-200/80 dark:border-slate-700 rounded-[24px] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                            <div className="p-2.5 rounded-xl bg-sky-600 text-white shrink-0 shadow-sm">
+                                <PhoneCall className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <h4 className="text-sm font-black text-slate-800 dark:text-white">
+                                        منبع داده‌های تماس و سانترال (VoIP + CRM)
+                                    </h4>
+                                    {reportsDateRange?.label && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
+                                            بازه فعال: {reportsDateRange.label}
+                                        </span>
+                                    )}
+                                </div>
+                                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {Object.keys(telephonyLogsByPhone10).length > 0
+                                        ? `تاریخچه تماس‌های VoIP برای ${Object.keys(telephonyLogsByPhone10).length.toLocaleString('fa-IR')} شماره مشتری از مجموع ${voipScopeUsers.length.toLocaleString('fa-IR')} مشتری بارگذاری شده است.`
+                                        : 'برای دریافت کامل تماس‌های سانترال (VoIP) مشتریان، روی دکمه‌های بارگذاری کلیک کنید.'}
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={loadNextVoipBatchAnalytics}
+                                disabled={isBatchAnalyticsLoading || voipScopeUsers.length === 0}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-sm transition disabled:opacity-60 cursor-pointer"
+                            >
+                                {isBatchAnalyticsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                                <span>
+                                    {isBatchAnalyticsLoading
+                                        ? `در حال دریافت (${batchAnalyticsProgress.done.toLocaleString('fa-IR')} از ${batchAnalyticsProgress.total.toLocaleString('fa-IR')})...`
+                                        : 'دریافت ۵۰ تماس VoIP جدید'}
+                                </span>
+                            </button>
+
+                            {Object.keys(telephonyLogsByPhone10).length < voipScopeUsers.length && (
+                                <button
+                                    type="button"
+                                    onClick={loadAllVoipAnalytics}
+                                    disabled={isBatchAnalyticsLoading || voipScopeUsers.length === 0}
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm transition disabled:opacity-60 cursor-pointer"
+                                >
+                                    <Phone className="w-3.5 h-3.5" />
+                                    <span>دریافت همه مشتریان ({voipScopeUsers.length.toLocaleString('fa-IR')})</span>
+                                </button>
+                            )}
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const headers = ['جهت تماس', 'نام مشتری', 'شماره تماس', 'کارشناس پاسخ‌دهنده', 'وضعیت', 'مدت مکالمه (ثانیه)', 'انتظار صف (ثانیه)', 'تاریخ و زمان', 'جزئیات / صف'];
+                                    const escapeCsv = (val: any) => {
+                                        const s = val === null || val === undefined ? '' : String(val);
+                                        return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+                                    };
+                                    const rowsCsv = filteredCallLogsList.map((c) => [
+                                        c.callType === 'OUTBOUND' ? 'خروجی' : 'ورودی',
+                                        c.customerName || 'نامشخص',
+                                        c.customerFormatted,
+                                        c.agentName,
+                                        c.isAnswered ? 'پاسخ داده شده' : 'بی‌پاسخ / از دست رفته',
+                                        c.durationSec,
+                                        c.waitSec,
+                                        c.dateDisplay,
+                                        c.notes || c.disconnectionCause || '-',
+                                    ].map(escapeCsv).join(','));
+                                    const blob = new Blob(['\uFEFF' + [headers.join(','), ...rowsCsv].join('\n')], { type: 'text/csv;charset=utf-8;' });
+                                    const url = URL.createObjectURL(blob);
+                                    const link = document.createElement('a');
+                                    link.href = url;
+                                    link.download = `call_logs_report_${new Date().toISOString().slice(0, 10)}.csv`;
+                                    document.body.appendChild(link);
+                                    link.click();
+                                    document.body.removeChild(link);
+                                    URL.revokeObjectURL(url);
+                                    showToast('گزارش تماس‌ها در فایل اکسل/CSV دانلود شد', 'success');
+                                }}
+                                disabled={filteredCallLogsList.length === 0}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm transition disabled:opacity-50 cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                <span>خروجی CSV</span>
+                            </button>
+                        </div>
+                    </div>
+
                     {/* Top Stat Cards */}
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                         <StatCard 
                             title="کل تماس‌های ثبت شده" 
-                            value={callLogs.length.toLocaleString('fa-IR')} 
+                            value={callLogsTotals.total.toLocaleString('fa-IR')} 
+                            subtitle={callLogsTotals.totalTalkSec > 0 ? `مجموع مکالمه: ${formatMinutesSeconds(callLogsTotals.totalTalkSec)}` : undefined}
                             icon={Phone} 
                             color="text-sky-500" 
                             delay={0.1} 
                         />
                         <StatCard 
                             title="تماس‌های پاسخ داده شده" 
-                            value={callLogs.filter(isAnsweredCall).length.toLocaleString('fa-IR')} 
+                            value={callLogsTotals.answered.toLocaleString('fa-IR')} 
+                            subtitle={callLogsTotals.total > 0 ? `نرخ پاسخگویی: ${Math.round((callLogsTotals.answered / callLogsTotals.total) * 100).toLocaleString('fa-IR')}٪` : undefined}
                             icon={CheckCircle2} 
                             color="text-emerald-500" 
                             delay={0.2} 
                         />
                         <StatCard 
                             title="تماس‌های جدید (بی‌پاسخ / در انتظار پیگیری)" 
-                            value={callLogs.filter(isNewCall).length.toLocaleString('fa-IR')} 
+                            value={callLogsTotals.newCalls.toLocaleString('fa-IR')} 
+                            subtitle={callLogsTotals.avgWaitSec > 0 ? `میانگین انتظار صف: ${callLogsTotals.avgWaitSec.toLocaleString('fa-IR')} ثانیه` : undefined}
                             icon={HelpCircle} 
                             color="text-rose-500" 
                             delay={0.3} 
                         />
                         <StatCard 
                             title="ورودی به خروجی" 
-                            value={`${callLogs.filter(c => c.callType === 'INBOUND').length.toLocaleString('fa-IR')} / ${callLogs.filter(c => c.callType === 'OUTBOUND').length.toLocaleString('fa-IR')}`} 
+                            value={`${callLogsTotals.inbound.toLocaleString('fa-IR')} / ${callLogsTotals.outbound.toLocaleString('fa-IR')}`} 
+                            subtitle="ورودی / خروجی"
                             icon={PhoneCall} 
                             color="text-amber-500" 
                             delay={0.4} 
@@ -2034,11 +2664,11 @@ const ReportsPage: React.FC = () => {
                                 <ResponsiveContainer width="100%" height="100%">
                                     <BarChart 
                                         data={[
-                                            { name: 'پاسخ داده شده', value: callLogs.filter(isAnsweredCall).length },
-                                            { name: 'تماس جدید (بدون پاسخ)', value: callLogs.filter(c => c.callStatus === 'NO_ANSWER').length },
-                                            { name: 'از دست رفته', value: callLogs.filter(c => c.callStatus === 'MISSED').length },
-                                            { name: 'مشغول', value: callLogs.filter(c => c.callStatus === 'BUSY').length },
-                                            { name: 'رد شده', value: callLogs.filter(c => c.callStatus === 'REJECTED').length },
+                                            { name: 'پاسخ داده شده', value: dateFilteredCallLogs.filter((c) => c.isAnswered).length },
+                                            { name: 'بدون پاسخ', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'NO_ANSWER').length },
+                                            { name: 'از دست رفته', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'MISSED').length },
+                                            { name: 'مشغول', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'BUSY').length },
+                                            { name: 'رد شده', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'REJECTED').length },
                                         ].filter(item => item.value > 0)}
                                         margin={{ top: 20, right: 30, left: 0, bottom: 5 }}
                                     >
@@ -2049,11 +2679,11 @@ const ReportsPage: React.FC = () => {
                                         <Bar dataKey="value" name="تعداد تماس" fill="#0ea5e9" radius={[4, 4, 0, 0]} barSize={40}>
                                             {
                                                 [
-                                                    { name: 'پاسخ داده شده', value: callLogs.filter(isAnsweredCall).length },
-                                                    { name: 'تماس جدید (بدون پاسخ)', value: callLogs.filter(c => c.callStatus === 'NO_ANSWER').length },
-                                                    { name: 'از دست رفته', value: callLogs.filter(c => c.callStatus === 'MISSED').length },
-                                                    { name: 'مشغول', value: callLogs.filter(c => c.callStatus === 'BUSY').length },
-                                                    { name: 'رد شده', value: callLogs.filter(c => c.callStatus === 'REJECTED').length },
+                                                    { name: 'پاسخ داده شده', value: dateFilteredCallLogs.filter((c) => c.isAnswered).length },
+                                                    { name: 'بدون پاسخ', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'NO_ANSWER').length },
+                                                    { name: 'از دست رفته', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'MISSED').length },
+                                                    { name: 'مشغول', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'BUSY').length },
+                                                    { name: 'رد شده', value: dateFilteredCallLogs.filter((c) => !c.isAnswered && c.callStatus === 'REJECTED').length },
                                                 ].filter(item => item.value > 0).map((entry, index) => (
                                                     <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                                                 ))
@@ -2074,9 +2704,9 @@ const ReportsPage: React.FC = () => {
                                     <PieChart>
                                         <Pie
                                             data={[
-                                                { name: 'تماس خروجی (توسط کارشناس)', value: callLogs.filter(c => c.callType === 'OUTBOUND').length },
-                                                { name: 'تماس ورودی (از سمت مشتری)', value: callLogs.filter(c => c.callType === 'INBOUND').length }
-                                            ]}
+                                                { name: 'تماس خروجی (توسط کارشناس)', value: callLogsTotals.outbound },
+                                                { name: 'تماس ورودی (از سمت مشتری)', value: callLogsTotals.inbound }
+                                            ].filter((item) => item.value > 0)}
                                             cx="50%"
                                             cy="50%"
                                             innerRadius={60}
@@ -2094,45 +2724,70 @@ const ReportsPage: React.FC = () => {
                         </div>
                     </div>
 
-                    {/* Dedicated CRM Call Logs Table & Separation Section */}
+                    {/* Dedicated CRM & VoIP Call Logs Table & Separation Section */}
                     <div className="bg-white dark:bg-slate-800 rounded-[32px] p-6 shadow-sm border border-slate-100 dark:border-slate-700">
                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
                             <div>
                                 <h3 className="text-lg font-black text-slate-800 dark:text-white flex items-center gap-2">
                                     <Phone className="w-5 h-5 text-sky-500" />
-                                    تفکیک و جزئیات لاگ تماس‌های CRM
+                                    تفکیک و جزئیات لاگ تماس‌های مشتریان
                                 </h3>
                                 <p className="text-xs text-slate-400 mt-1 font-bold">
-                                    جداسازی تماس‌های جدید (بی‌پاسخ / در انتظار پیگیری) از تماس‌های پاسخ داده شده و خروجی
+                                    جداسازی تماس‌های بی‌پاسخ و در انتظار پیگیری از تماس‌های پاسخ داده شده، ورودی و خروجی
                                 </p>
                             </div>
 
-                            {/* Search Box */}
-                            <div className="relative w-full sm:w-64">
-                                <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                                <input
-                                    type="text"
-                                    value={callLogsSearch}
-                                    onChange={(e) => setCallLogsSearch(e.target.value)}
-                                    placeholder="جستجوی شماره، کارشناس..."
-                                    className="w-full pl-3 pr-10 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl outline-none focus:ring-2 focus:ring-sky-500/20 text-slate-800 dark:text-slate-200 placeholder:text-slate-400"
-                                />
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                {/* Operator / Responder Filter */}
+                                <select
+                                    value={operatorFilter}
+                                    onChange={(e) => {
+                                        setOperatorFilter(e.target.value);
+                                        setCallLogsVisibleCount(50);
+                                    }}
+                                    className="px-3 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl outline-none text-slate-800 dark:text-slate-200 cursor-pointer"
+                                >
+                                    <option value="">همه کارشناسان / پاسخگویان</option>
+                                    {availableCallResponders.map((r) => (
+                                        <option key={r.key} value={r.key}>
+                                            {r.name}
+                                        </option>
+                                    ))}
+                                </select>
+
+                                {/* Search Box */}
+                                <div className="relative w-full sm:w-64">
+                                    <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                                    <input
+                                        type="text"
+                                        value={callLogsSearch}
+                                        onChange={(e) => {
+                                            setCallLogsSearch(e.target.value);
+                                            setCallLogsVisibleCount(50);
+                                        }}
+                                        placeholder="جستجوی شماره، نام مشتری، کارشناس..."
+                                        className="w-full pl-3 pr-10 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 rounded-xl outline-none focus:ring-2 focus:ring-sky-500/20 text-slate-800 dark:text-slate-200 placeholder:text-slate-400"
+                                    />
+                                </div>
                             </div>
                         </div>
 
                         {/* Filter Tabs */}
                         <div className="flex flex-wrap items-center gap-2 mb-6 pb-4 border-b border-slate-100 dark:border-slate-700/60">
                             {[
-                                { id: 'all', label: 'همه تماس‌ها', count: callLogs.length, color: 'sky' },
-                                { id: 'new', label: '⏳ تماس‌های جدید (بی‌پاسخ / پیگیری)', count: callLogs.filter(isNewCall).length, color: 'rose' },
-                                { id: 'answered', label: '✓ پاسخ داده شده', count: callLogs.filter(isAnsweredCall).length, color: 'emerald' },
-                                { id: 'outbound', label: '📤 خروجی', count: callLogs.filter(c => c.callType === 'OUTBOUND').length, color: 'indigo' },
-                                { id: 'inbound', label: '📥 ورودی', count: callLogs.filter(c => c.callType === 'INBOUND').length, color: 'amber' },
+                                { id: 'all', label: 'همه تماس‌ها', count: callLogsTotals.total },
+                                { id: 'new', label: '⏳ تماس‌های جدید (بی‌پاسخ / پیگیری)', count: callLogsTotals.newCalls },
+                                { id: 'answered', label: '✓ پاسخ داده شده', count: callLogsTotals.answered },
+                                { id: 'outbound', label: '📤 خروجی', count: callLogsTotals.outbound },
+                                { id: 'inbound', label: '📥 ورودی', count: callLogsTotals.inbound },
                             ].map(tab => (
                                 <button
                                     key={tab.id}
-                                    onClick={() => setCallLogsFilter(tab.id as any)}
-                                    className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 ${
+                                    onClick={() => {
+                                        setCallLogsFilter(tab.id as any);
+                                        setCallLogsVisibleCount(50);
+                                    }}
+                                    className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
                                         callLogsFilter === tab.id
                                             ? 'bg-sky-600 text-white shadow-md shadow-sky-600/20'
                                             : 'bg-slate-100 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -2159,39 +2814,31 @@ const ReportsPage: React.FC = () => {
                                         <th className="py-3 px-3">شماره تماس / مخاطب</th>
                                         <th className="py-3 px-3">کارشناس مسئول</th>
                                         <th className="py-3 px-3">وضعیت تماس</th>
-                                        <th className="py-3 px-3">مدت مکالمه</th>
+                                        <th className="py-3 px-3">مدت مکالمه / انتظار</th>
                                         <th className="py-3 px-3">تاریخ و زمان (شمسی)</th>
-                                        <th className="py-3 px-3">یادداشت و جزئیات</th>
+                                        <th className="py-3 px-3">جزئیات و پرونده</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                                     {filteredCallLogsList.length === 0 ? (
                                         <tr>
                                             <td colSpan={7} className="py-12 text-center text-slate-400 font-bold">
-                                                هیچ تماسی در این بخش یافت نشد.
+                                                {isBatchAnalyticsLoading
+                                                    ? 'در حال بارگذاری تماس‌های VoIP مشتریان...'
+                                                    : 'هیچ تماسی در این بخش یافت نشد. می‌توانید از دکمه «دریافت ۵۰ تماس VoIP جدید» در بالا استفاده کنید.'}
                                             </td>
                                         </tr>
                                     ) : (
-                                        filteredCallLogsList.slice(0, 50).map((call, idx) => {
-                                            const answered = isAnsweredCall(call);
-                                            const isNew = isNewCall(call);
+                                        filteredCallLogsList.slice(0, callLogsVisibleCount).map((call, idx) => {
                                             const isOutbound = call.callType === 'OUTBOUND';
-                                            const durationSec = Number(call.duration) || 0;
-                                            const durationText = durationSec > 0
-                                                ? `${Math.floor(durationSec / 60)}:${(durationSec % 60).toString().padStart(2, '0')}`
+                                            const durationText = call.durationSec > 0
+                                                ? `${Math.floor(call.durationSec / 60)}:${(call.durationSec % 60).toString().padStart(2, '0')}`
                                                 : 'بدون مکالمه';
-
-                                            let dateDisplay = call.timestamp || '-';
-                                            try {
-                                                if (call.timestamp) {
-                                                    const m = moment(call.timestamp.replace(' ', 'T')).locale('fa');
-                                                    if (m.isValid()) {
-                                                        dateDisplay = m.format('jYYYY/jMM/jDD - HH:mm');
-                                                    }
-                                                }
-                                            } catch {
-                                                // keep original
-                                            }
+                                            const matchedLead = call.userId
+                                                ? users.find((u) => Number(u.id) === Number(call.userId))
+                                                : call.customerPhone10
+                                                ? users.find((u) => normalizePhone10(u.Number) === call.customerPhone10)
+                                                : undefined;
 
                                             return (
                                                 <tr key={call.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-700/20 transition-colors">
@@ -2208,48 +2855,72 @@ const ReportsPage: React.FC = () => {
                                                     </td>
 
                                                     {/* Phone / Caller */}
-                                                    <td className="py-3 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
-                                                        <div>{call.customerNumber || (call as any).callerNumber || (call as any).calleeNumber || 'ناشناس'}</div>
-                                                        {call.customerName && <div className="text-[10px] text-slate-400 font-sans font-normal">{call.customerName}</div>}
+                                                    <td className="py-3 px-3">
+                                                        <div className="font-mono font-bold text-slate-800 dark:text-slate-200" dir="ltr">
+                                                            {call.customerFormatted}
+                                                        </div>
+                                                        {call.customerName && (
+                                                            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-bold mt-0.5">
+                                                                {call.customerName}
+                                                            </div>
+                                                        )}
                                                     </td>
 
                                                     {/* Agent */}
                                                     <td className="py-3 px-3 font-bold text-slate-700 dark:text-slate-300">
-                                                        {call.agentName || 'سیستم خودکار'}
+                                                        {call.agentName}
                                                     </td>
 
-                                                    {/* Status Badge - STRICTLY NO "موفق" */}
+                                                    {/* Status Badge */}
                                                     <td className="py-3 px-3">
-                                                        {answered ? (
+                                                        {call.isAnswered ? (
                                                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
                                                                 <Check className="w-3 h-3" />
                                                                 پاسخ داده شده
                                                             </span>
-                                                        ) : isNew ? (
+                                                        ) : (
                                                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800">
                                                                 <Clock className="w-3 h-3" />
                                                                 تماس جدید (بی‌پاسخ)
                                                             </span>
-                                                        ) : (
-                                                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
-                                                                {call.callStatus || 'ثبت شده'}
-                                                            </span>
                                                         )}
                                                     </td>
 
-                                                    {/* Duration */}
-                                                    <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-400">
-                                                        {durationText}
+                                                    {/* Duration & Wait */}
+                                                    <td className="py-3 px-3">
+                                                        <div className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                                                            {durationText}
+                                                        </div>
+                                                        {call.waitSec > 0 && (
+                                                            <div className="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
+                                                                <Hourglass className="w-2.5 h-2.5" />
+                                                                <span>صف: {call.waitSec.toLocaleString('fa-IR')} ثانیه</span>
+                                                            </div>
+                                                        )}
                                                     </td>
 
                                                     {/* Solar Date / Time */}
                                                     <td className="py-3 px-3 font-mono text-slate-500 text-[11px]">
-                                                        {dateDisplay}
+                                                        {call.dateDisplay}
                                                     </td>
 
-                                                    {/* Notes */}
-                                                    <td className="py-3 px-3 text-slate-500 max-w-xs truncate" title={call.notes || (call as any).disconnectionCause || ''}>
-                                                        {call.notes || (call as any).disconnectionCause || '-'}
+                                                    {/* Notes & File Button */}
+                                                    <td className="py-3 px-3">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-slate-500 max-w-[200px] truncate" title={call.notes || call.disconnectionCause || ''}>
+                                                                {call.notes || call.disconnectionCause || '-'}
+                                                            </span>
+                                                            {matchedLead && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleViewCustomerDetails(matchedLead)}
+                                                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 dark:bg-slate-700 dark:hover:bg-sky-900/40 text-slate-700 dark:text-slate-200 hover:text-sky-700 text-[10px] font-bold shrink-0 cursor-pointer"
+                                                                >
+                                                                    <Eye className="w-3 h-3" />
+                                                                    <span>پرونده</span>
+                                                                </button>
+                                                            )}
+                                                        </div>
                                                     </td>
                                                 </tr>
                                             );
@@ -2259,13 +2930,90 @@ const ReportsPage: React.FC = () => {
                             </table>
                         </div>
 
-                        {filteredCallLogsList.length > 50 && (
-                            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-700 text-center text-xs text-slate-400 font-bold">
-                                نمایش ۵۰ تماس اخیر از مجموع {filteredCallLogsList.length.toLocaleString('fa-IR')} تماس
+                        {filteredCallLogsList.length > callLogsVisibleCount && (
+                            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 font-bold">
+                                <span>
+                                    نمایش {Math.min(callLogsVisibleCount, filteredCallLogsList.length).toLocaleString('fa-IR')} تماس از مجموع {filteredCallLogsList.length.toLocaleString('fa-IR')} تماس
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setCallLogsVisibleCount((v) => v + 50)}
+                                    className="px-4 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-black transition cursor-pointer"
+                                >
+                                    نمایش ۵۰ تماس بیشتر
+                                </button>
                             </div>
                         )}
                     </div>
                 </div>
+            )}
+
+            {/* Dedicated Unanswered / Missed Calls Analytics Tab */}
+            {activeSubTab === 'missedCalls' && (
+                <UnansweredCallsReportPanel
+                    normalizedCallLogs={normalizedCallLogs}
+                    users={users}
+                    dateRange={reportsDateRange}
+                    loadedVoipPhonesCount={Object.keys(telephonyLogsByPhone10).length}
+                    totalVoipScopeCount={voipScopeUsers.length}
+                    isBatchLoading={isBatchAnalyticsLoading}
+                    batchProgress={batchAnalyticsProgress}
+                    onLoadNextVoipBatch={loadNextVoipBatchAnalytics}
+                    onLoadAllVoip={loadAllVoipAnalytics}
+                    onViewCustomerDetails={handleViewCustomerDetails}
+                    onShowToast={showToast}
+                />
+            )}
+
+            {/* Comprehensive Customer Survey Report Tab (Moved from CRM) */}
+            {activeSubTab === 'surveyReport' && (
+                <CustomerSurveyReportPanel
+                    users={users}
+                    allFilteredUsers={users}
+                    customerJournals={customerJournals}
+                    dateRange={reportsDateRange}
+                    activeDateRangeLabel={reportsDateRange?.label}
+                    isLoadingJournals={isRefreshingJournals}
+                    onRefreshJournals={handleRefreshJournals}
+                    onOpenCustomerSurvey={(user) => handleViewCustomerDetails(user, 'SURVEYS')}
+                />
+            )}
+
+            {/* Lead Detail Modal when clicking پرونده inside VoIP Analytics, Surveys, or Call Logs */}
+            {isDetailModalOpen && (
+                <LeadDetailHistoryModal
+                    isOpen={isDetailModalOpen}
+                    onClose={() => {
+                        setIsDetailModalOpen(false);
+                        setSelectedLead(null);
+                        setModalFullUser(null);
+                        setModalMessages([]);
+                        setModalInitialTab('COMBINED_HISTORY');
+                    }}
+                    lead={selectedLead}
+                    fullUserDetails={modalFullUser}
+                    messages={modalMessages}
+                    isLoading={modalLoading}
+                    error={modalError}
+                    onSendMessage={handleSendModalMessage}
+                    onRegisterOrder={() => {
+                        showToast('برای ثبت سفارش خرید جدید می‌توانید از بخش CRM یا سفارشات اقدام نمایید.', 'success');
+                    }}
+                    onEdit={() => {}}
+                    initialTab={modalInitialTab}
+                    cars={cars}
+                    conditions={conditions}
+                    loggedInUser={loggedInUser}
+                    staffUsers={staffUsers}
+                    onTelephonyLogsLoaded={handleTelephonyLogsLoadedFromModal}
+                    dateRange={activeSubTab === 'voipAnalytics' ? voipDateRange : reportsDateRange}
+                    onStatusChange={handleModalStatusChange}
+                    onUserUpdate={(updatedUser) => {
+                        setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+                        setModalFullUser((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
+                        setSelectedLead((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
+                    }}
+                />
             )}
 
             {/* Success/Error Toast Notification */}

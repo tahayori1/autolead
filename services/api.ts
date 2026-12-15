@@ -1657,9 +1657,13 @@ export const createCustomerJournal = async (journal: Omit<CustomerJournal, 'id' 
     return result;
 };
 export const getAllCustomerJournals = async (): Promise<CustomerJournal[]> => {
-    const response = await fetch(JOURNALS_URL, { headers: getAuthHeaders() });
+    const response = await fetchWithTimeout(JOURNALS_URL, { headers: getAuthHeaders() }, 30000);
     const data = await handleResponse(response);
-    return Array.isArray(data) ? data : [];
+    if (Array.isArray(data)) return data;
+    if (data && Array.isArray(data.data)) return data.data;
+    if (data && Array.isArray(data.items)) return data.items;
+    if (data && typeof data === 'object' && (data.content || data.id)) return [data as CustomerJournal];
+    return [];
 };
 
 // --- Cars ---
@@ -3052,7 +3056,19 @@ export const getCallLogs = async (operatorNumber?: string): Promise<CrmCallLog[]
             : `${API_BASE_URL}/callLogs`;
         const response = await fetchWithTimeout(url, { headers: getAuthHeaders() }, 30000);
         const data = await handleResponse(response);
-        return Array.isArray(data) ? data : (data?.data || []);
+        let rawList: any[] = [];
+        if (Array.isArray(data)) {
+            rawList = data;
+        } else if (data && Array.isArray(data.data)) {
+            rawList = data.data;
+        } else if (data && Array.isArray(data.items)) {
+            rawList = data.items;
+        } else if (data && Array.isArray(data.logs)) {
+            rawList = data.logs;
+        } else if (data && Array.isArray(data.calls)) {
+            rawList = data.calls;
+        }
+        return rawList.filter((item) => item && typeof item === 'object' && Object.keys(item).length > 0);
     } catch (e) {
         console.warn("Failed to fetch CRM call logs:", e);
         return [];

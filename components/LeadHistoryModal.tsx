@@ -1137,6 +1137,7 @@ ${regComment ? `توضیحات تکمیلی: ${regComment}` : ''}`;
             });
             resetRegSurvey();
             fetchJournals();
+            window.dispatchEvent(new Event('crm_customer_journals_updated'));
             setValidationError(null);
             alert('گزارش نظرسنجی ثبت‌نام با موفقیت ثبت و به تاریخچه اضافه شد.');
         } catch (e) {
@@ -1174,6 +1175,7 @@ ${delComment ? `توضیحات تکمیلی: ${delComment}` : ''}`;
             });
             resetDelSurvey();
             fetchJournals();
+            window.dispatchEvent(new Event('crm_customer_journals_updated'));
             setValidationError(null);
             alert('نظرسنجی تحویل خودرو با موفقیت ثبت و به تاریخچه اضافه شد.');
         } catch (e) {

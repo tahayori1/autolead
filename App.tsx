@@ -696,7 +696,7 @@ const App: React.FC = () => {
                 {activeView === 'vehicle-exit' && <VehicleExitPage />}
                 {activeView === 'access-control' && <AccessControlPage />}
                 {activeView === 'poll' && <PollPage />}
-                {activeView === 'reports' && <ReportsPage />}
+                {activeView === 'reports' && <ReportsPage loggedInUser={currentUser} />}
                 {activeView === 'operator-scores' && <OperatorCallScoresPage />}
                 {activeView === 'settings' && <SettingsPage />}
 
