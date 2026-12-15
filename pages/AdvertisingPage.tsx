@@ -58,20 +58,21 @@ import {
 } from '../src/data/marketingTemplates';
 import type { Car, CarSaleCondition, AdCampaign, MyProfile } from '../types';
 import Spinner from '../components/Spinner';
+import { SmsCampaignReportsPanel } from '../components/marketing/SmsCampaignReportsPanel';
 
 const inMemoryScreenshots = new Map<string, string>();
 let inMemoryLocalCampaigns: AdCampaign[] | null = null;
 
 interface AdvertisingPageProps {
     loggedInUser: MyProfile | null;
-    initialTab?: 'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact';
+    initialTab?: 'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact' | 'smsCampaigns';
 }
 
 export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, initialTab = 'writer' }) => {
     const isAdmin = loggedInUser?.isAdmin === 1;
     
-    // Page tabs: campaigns (Admin only), writer (All), titles (All), hooks (All), ctas (All), contact (All)
-    const [activeTab, setActiveTab] = useState<'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact'>(initialTab);
+    // Page tabs
+    const [activeTab, setActiveTab] = useState<'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact' | 'smsCampaigns'>(initialTab);
 
     // Sync tab when initialTab prop shifts
     useEffect(() => {
@@ -810,6 +811,32 @@ export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, 
                 )}
             </div>
 
+            {/* Sub Tabs Navigation Bar */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+                {[
+                    { id: 'writer', label: 'تبلیغ‌نویس هوشمند' },
+                    { id: 'campaigns', label: 'مدیریت و آنالیز کمپین‌ها', adminOnly: true },
+                    { id: 'smsCampaigns', label: 'گزارش کمپین‌های پیامکی' },
+                    { id: 'titles', label: 'سازنده عنوان (Title)' },
+                    { id: 'hooks', label: 'سازنده قلاب (Hook)' },
+                    { id: 'ctas', label: 'کال تو اکشن (CTA)' },
+                    { id: 'contact', label: 'کارت ویزیت و تماس' },
+                ].filter(tab => !tab.adminOnly || isAdmin).map(tab => (
+                    <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id as any)}
+                        className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shadow-2xs ${
+                            activeTab === tab.id
+                                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/20'
+                                : 'bg-white dark:bg-slate-850 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50'
+                        }`}
+                    >
+                        {tab.label}
+                    </button>
+                ))}
+            </div>
+
 
 
             {/* ERROR STATS DISPLAY */}
@@ -1072,6 +1099,9 @@ export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, 
                     </div>
                 </div>
             )}
+
+            {/* SMS Campaign Reports Tab */}
+            {activeTab === 'smsCampaigns' && <SmsCampaignReportsPanel />}
 
             {/* 2. ADVERTISING CAMPAIGNS ADMIN TAB */}
             {activeTab === 'campaigns' && isAdmin && (
