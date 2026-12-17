@@ -10,7 +10,11 @@ import {
     Check,
 } from 'lucide-react';
 import type { GscMetricRow } from '../../types';
-import { safeDecodeGscUrl, translateGscDevice } from '../../utils/gscReportsStore';
+import {
+    formatGscGregorianToJalali,
+    safeDecodeGscUrl,
+    translateGscDevice,
+} from '../../utils/gscReportsStore';
 
 interface GscMetricsTableProps {
     rows: GscMetricRow[];
@@ -57,7 +61,9 @@ export const GscMetricsTable: React.FC<GscMetricsTableProps> = ({
                     ? safeDecodeGscUrl(r.label).toLowerCase()
                     : kind === 'devices'
                       ? `${r.label} ${translateGscDevice(r.label)}`.toLowerCase()
-                      : r.label.toLowerCase();
+                      : kind === 'dates'
+                        ? `${r.label} ${formatGscGregorianToJalali(r.label)}`.toLowerCase()
+                        : r.label.toLowerCase();
             return displayLabel.includes(q);
         });
 
@@ -203,14 +209,21 @@ export const GscMetricsTable: React.FC<GscMetricsTableProps> = ({
                                         </td>
                                         <td className="p-3.5 max-w-md">
                                             <div className="flex items-center justify-between gap-2">
-                                                <span
-                                                    className={`font-bold text-slate-800 dark:text-white break-all ${
-                                                        kind === 'pages' || kind === 'dates' ? 'font-mono text-[11px]' : ''
-                                                    }`}
-                                                    dir={kind === 'pages' || kind === 'dates' ? 'ltr' : 'auto'}
-                                                >
-                                                    {decoded}
-                                                </span>
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    <span
+                                                        className={`font-bold text-slate-800 dark:text-white break-all ${
+                                                            kind === 'pages' || kind === 'dates' ? 'font-mono text-[11px]' : ''
+                                                        }`}
+                                                        dir={kind === 'pages' || kind === 'dates' ? 'ltr' : 'auto'}
+                                                    >
+                                                        {decoded}
+                                                    </span>
+                                                    {kind === 'dates' && formatGscGregorianToJalali(row.label) && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800 text-[10px] font-bold">
+                                                            {formatGscGregorianToJalali(row.label)}
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <div className="flex items-center gap-1 shrink-0">
                                                     <button
                                                         type="button"

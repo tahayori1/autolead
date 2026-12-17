@@ -19,6 +19,7 @@ import {
     Check,
     X,
     Info,
+    AlertTriangle,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -39,7 +40,7 @@ import {
     deleteGscReport,
     exportGscReportToExcel,
     getGscReports,
-    parseGscWorkbookFile,
+    parseGscFiles,
     translateGscDevice,
 } from '../../utils/gscReportsStore';
 import { GscMetricsTable } from './GscMetricsTable';
@@ -56,6 +57,7 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
     const [reports, setReports] = useState<GscReportUpload[]>(() => getGscReports());
     const [selectedReportId, setSelectedReportId] = useState<string>(() => getGscReports()[0]?.id || '');
     const [subTab, setSubTab] = useState<GscSubTab>('queries');
+    const [chartGranularity, setChartGranularity] = useState<'daily' | 'monthly'>('monthly');
     const [isDragging, setIsDragging] = useState(false);
     const [isParsing, setIsParsing] = useState(false);
     const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -98,19 +100,21 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
         return idx >= 0 && idx + 1 < reports.length ? reports[idx + 1] : null;
     }, [reports, activeReport]);
 
-    const processSelectedFile = async (file: File) => {
+    const processSelectedFiles = async (files: File[]) => {
+        if (!files || files.length === 0) return;
         setIsParsing(true);
         try {
-            const parsed = await parseGscWorkbookFile(file);
+            const parsed = await parseGscFiles(files);
             const totalRowsCount =
                 parsed.queries.length +
                 parsed.pages.length +
                 parsed.dates.length +
                 parsed.devices.length +
-                parsed.countries.length;
+                parsed.countries.length +
+                parsed.searchAppearances.length;
 
             if (totalRowsCount === 0) {
-                showToast('هیچ داده معتبری از Google Search Console در این فایل یافت نشد.', 'error');
+                showToast('هیچ داده معتبری از Google Search Console در فایل‌های انتخاب‌شده یافت نشد.', 'error');
                 return;
             }
 
@@ -119,9 +123,9 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
             setUploadSiteUrl(parsed.siteUrl || '');
             setUploadDateRange(parsed.dateRangeLabel || '');
             setUploadNotes('');
-        } catch (err) {
+        } catch (err: any) {
             console.error(err);
-            showToast('خطا در خواندن فایل اکسل خروجی Search Console.', 'error');
+            showToast(err?.message || 'خطا در خواندن فایل خروجی Search Console.', 'error');
         } finally {
             setIsParsing(false);
             if (fileInputRef.current) fileInputRef.current.value = '';
@@ -129,15 +133,15 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
     };
 
     const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (file) processSelectedFile(file);
+        const files = e.target.files ? Array.from(e.target.files) : [];
+        if (files.length > 0) processSelectedFiles(files);
     };
 
     const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
         e.preventDefault();
         setIsDragging(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) processSelectedFile(file);
+        const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (files.length > 0) processSelectedFiles(files);
     };
 
     const handleConfirmUpload = (e: React.FormEvent) => {
@@ -185,6 +189,53 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
         }));
     }, [activeReport]);
 
+    const trendChartData = useMemo(() => {
+        if (!activeReport) return [];
+        const dates = activeReport.dates;
+        if (chartGranularity === 'daily' || dates.length <= 45) {
+            return dates;
+        }
+        const byMonth = new Map<string, { date: string; clicks: number; impressions: number }>();
+        dates.forEach((d) => {
+            const monthKey = /^\d{4}-\d{2}/.test(d.date) ? d.date.slice(0, 7) : d.date;
+            const prev = byMonth.get(monthKey) || { date: monthKey, clicks: 0, impressions: 0 };
+            prev.clicks += d.clicks;
+            prev.impressions += d.impressions;
+            byMonth.set(monthKey, prev);
+        });
+        return Array.from(byMonth.values()).sort((a, b) => a.date.localeCompare(b.date));
+    }, [activeReport, chartGranularity]);
+
+    const seoAnomalies = useMemo(() => {
+        if (!activeReport) return [];
+        const warnings: string[] = [];
+
+        if (activeReport.dates.length >= 10) {
+            const sortedImp = [...activeReport.dates].map((d) => d.impressions).sort((a, b) => a - b);
+            const medianImp = sortedImp[Math.floor(sortedImp.length / 2)] || 0;
+            const maxDay = activeReport.dates.reduce((best, cur) => (cur.impressions > best.impressions ? cur : best), activeReport.dates[0]);
+            if (medianImp > 0 && maxDay.impressions > medianImp * 10) {
+                warnings.push(
+                    `جهش غیرعادی ترافیک در تاریخ ${maxDay.date} با ${maxDay.impressions.toLocaleString('fa-IR')} نمایش و ${maxDay.clicks.toLocaleString('fa-IR')} کلیک (بیش از ۱۰ برابر میانه روزانه).`
+                );
+            }
+        }
+
+        if (activeReport.countries.length > 0 && activeReport.totals.impressions > 0) {
+            const foreignTop = activeReport.countries
+                .filter((c) => c.label.toLowerCase() !== 'iran' && c.label.toLowerCase() !== 'ایران')
+                .sort((a, b) => b.impressions - a.impressions)[0];
+            if (foreignTop && foreignTop.impressions / activeReport.totals.impressions >= 0.15) {
+                const share = Math.round((foreignTop.impressions / activeReport.totals.impressions) * 100);
+                warnings.push(
+                    `${share.toLocaleString('fa-IR')}٪ از کل نمایش‌های سایت از کشور «${foreignTop.label}» (${foreignTop.clicks.toLocaleString('fa-IR')} کلیک) ثبت شده است؛ پیشنهاد می‌شود کلمات کلیدی و امنیت ایندکس صفحات را بررسی کنید.`
+                );
+            }
+        }
+
+        return warnings;
+    }, [activeReport]);
+
     const renderDeltaBadge = (delta: number | null) => {
         if (delta === null) return null;
         const isUp = delta >= 0;
@@ -227,11 +278,11 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                         <Globe className="w-5 h-5 text-emerald-500" />
                         <span>گزارش آمار بازدید Google Search Console</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                            فاز اول: درون‌ریزی فایل اکسل
+                            فاز اول: درون‌ریزی فایل ZIP / Excel / CSV
                         </span>
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        خروجی اکسل (Excel / CSV) پنل Google Search Console را آپلود کنید تا کلیک‌ها، نمایش‌ها، کلمات کلیدی، صفحات برتر و روند روزانه به‌صورت کامل تحلیل شود.
+                        فایل <span className="font-mono font-bold">ZIP</span> خروجی Google Search Console (شامل Chart.csv، Queries.csv، Pages.csv و...) یا فایل‌های <span className="font-mono font-bold">CSV / Excel</span> را آپلود کنید تا تمام آمار به‌صورت یکپارچه تحلیل شود.
                     </p>
                 </div>
 
@@ -239,7 +290,8 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                     <input
                         ref={fileInputRef}
                         type="file"
-                        accept=".xlsx,.xls,.csv"
+                        accept=".zip,.xlsx,.xls,.csv"
+                        multiple
                         onChange={handleFileInput}
                         className="hidden"
                     />
@@ -250,7 +302,7 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                         className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center gap-2 shadow-md shadow-indigo-500/20 disabled:opacity-50"
                     >
                         <Upload className="w-4 h-4" />
-                        <span>{isParsing ? 'در حال خواندن فایل...' : 'آپلود خروجی اکسل Search Console'}</span>
+                        <span>{isParsing ? 'در حال پردازش فایل...' : 'آپلود خروجی Search Console (.zip / .xlsx / .csv)'}</span>
                     </button>
 
                     {activeReport && (
@@ -296,7 +348,7 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                         <div className="flex items-center gap-2.5 text-xs">
                             <FileSpreadsheet className="w-4 h-4 text-indigo-500 shrink-0" />
                             <span className="font-bold text-slate-700 dark:text-slate-200">
-                                برای افزودن دوره جدید، فایل اکسل خروجی Search Console (.xlsx / .csv) را اینجا بکشید و رها کنید یا کلیک کنید.
+                                برای افزودن دوره جدید، فایل ZIP خروجی Search Console یا فایل‌های CSV / Excel را اینجا بکشید و رها کنید یا کلیک کنید.
                             </span>
                         </div>
                         {reports.length > 0 && (
@@ -325,10 +377,10 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                             <FileSpreadsheet className="w-7 h-7" />
                         </div>
                         <h3 className="text-sm font-black text-slate-800 dark:text-white">
-                            هنوز گزارش اکسل Google Search Console آپلود نشده است
+                            هنوز گزارش Google Search Console آپلود نشده است
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
-                            در پنل Google Search Console وارد بخش Performance شوید، روی دکمه Export → Download Excel کلیک کنید و فایل <span className="font-mono font-bold">.xlsx</span> یا <span className="font-mono font-bold">.csv</span> را اینجا رها کنید یا انتخاب نمایید.
+                            در پنل Google Search Console وارد بخش Performance شوید و خروجی <span className="font-mono font-bold">Export → Download CSV (.zip)</span> یا <span className="font-mono font-bold">Excel (.xlsx)</span> را دریافت کرده و فایل <span className="font-mono font-bold">.zip</span> (یا فایل‌های <span className="font-mono font-bold">Chart.csv, Queries.csv, Pages.csv...</span> به‌صورت یکجا) را اینجا رها کنید.
                         </p>
                     </>
                 )}
@@ -415,22 +467,64 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                         </div>
                     </div>
 
+                    {seoAnomalies.length > 0 && (
+                        <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1.5">
+                            <div className="flex items-center gap-2 text-xs font-black text-amber-800 dark:text-amber-300">
+                                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                <span>تحلیل سلامت ترافیک و ناهنجاری‌های سئو (بر اساس داده‌های فایل)</span>
+                            </div>
+                            <ul className="list-disc list-inside space-y-1 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                                {seoAnomalies.map((w, idx) => (
+                                    <li key={idx}>{w}</li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
+
                     {/* Charts Row */}
-                    {(activeReport.dates.length > 0 || deviceChartData.length > 0) && (
+                    {(trendChartData.length > 0 || deviceChartData.length > 0) && (
                         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                            {activeReport.dates.length > 0 && (
+                            {trendChartData.length > 0 && (
                                 <div
                                     className={`bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm ${
                                         deviceChartData.length > 0 ? 'lg:col-span-8' : 'lg:col-span-12'
                                     }`}
                                 >
-                                    <h3 className="text-xs font-black text-slate-800 dark:text-white mb-4 flex items-center gap-2">
-                                        <Calendar className="w-4 h-4 text-indigo-500" />
-                                        <span>روند روزانه کلیک‌ها و نمایش در گوگل</span>
-                                    </h3>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                                        <h3 className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-2">
+                                            <Calendar className="w-4 h-4 text-indigo-500" />
+                                            <span>روند کلیک‌ها و نمایش در گوگل</span>
+                                        </h3>
+                                        {activeReport.dates.length > 45 && (
+                                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setChartGranularity('monthly')}
+                                                    className={`px-2.5 py-1 rounded-lg transition ${
+                                                        chartGranularity === 'monthly'
+                                                            ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-xs'
+                                                            : 'text-slate-500'
+                                                    }`}
+                                                >
+                                                    ماهانه
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setChartGranularity('daily')}
+                                                    className={`px-2.5 py-1 rounded-lg transition ${
+                                                        chartGranularity === 'daily'
+                                                            ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-xs'
+                                                            : 'text-slate-500'
+                                                    }`}
+                                                >
+                                                    روزانه ({activeReport.dates.length.toLocaleString('fa-IR')})
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
                                     <div className="h-64 w-full" dir="ltr">
                                         <ResponsiveContainer width="100%" height="100%">
-                                            <AreaChart data={activeReport.dates}>
+                                            <AreaChart data={trendChartData}>
                                                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                                                 <XAxis dataKey="date" tick={{ fontSize: 10 }} />
                                                 <YAxis yAxisId="left" tick={{ fontSize: 10 }} />

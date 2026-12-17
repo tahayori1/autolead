@@ -187,7 +187,7 @@ const parseMetricSheet = (rows: any[][]): GscMetricRow[] => {
         const clicks = idxClicks !== -1 ? parseNum(row[idxClicks]) : 0;
         const impressions = idxImp !== -1 ? parseNum(row[idxImp]) : 0;
         const ctr = idxCtr !== -1 ? parseCtrPercent(row[idxCtr], clicks, impressions) : (impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0);
-        const position = idxPos !== -1 ? Math.round(parseNum(row[idxPos]) * 10) / 10 : 0;
+        const position = idxPos !== -1 ? Math.round(parseNum(row[idxPos]) * 100) / 100 : 0;
 
         metricRows.push({ label, clicks, impressions, ctr, position });
     }
@@ -247,19 +247,119 @@ const computeTotals = (
     const avgCtr = impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0;
     const avgPosition =
         impressions > 0
-            ? Math.round((weightedPosSum / impressions) * 10) / 10
+            ? Math.round((weightedPosSum / impressions) * 100) / 100
             : source.length > 0
-              ? Math.round((plainPosSum / source.length) * 10) / 10
+              ? Math.round((plainPosSum / source.length) * 100) / 100
               : 0;
 
     return { clicks, impressions, avgCtr, avgPosition };
 };
 
-export const parseGscWorkbookFile = async (
-    file: File
+// --- Browser-native ZIP Extractor (STORE + DEFLATE via DecompressionStream) ---
+
+interface ZipEntryBytes {
+    name: string;
+    bytes: Uint8Array;
+}
+
+const inflateDeflateRaw = async (compressed: Uint8Array): Promise<Uint8Array> => {
+    if (typeof DecompressionStream === 'undefined') {
+        throw new Error('مرورگر شما از باز کردن فایل‌های ZIP فشرده پشتیبانی نمی‌کند. لطفاً فایل‌ها را Extract کرده و فایل‌های CSV را انتخاب کنید.');
+    }
+    const copy = new Uint8Array(compressed.byteLength);
+    copy.set(compressed);
+    const ds = new DecompressionStream('deflate-raw');
+    const stream = new Blob([copy]).stream().pipeThrough(ds);
+    const ab = await new Response(stream).arrayBuffer();
+    return new Uint8Array(ab);
+};
+
+export const extractZipEntries = async (buffer: ArrayBuffer): Promise<ZipEntryBytes[]> => {
+    const bytes = new Uint8Array(buffer);
+    const view = new DataView(buffer);
+
+    // Find End of Central Directory (EOCD) signature 0x06054b50
+    let eocdOffset = -1;
+    const minOffset = Math.max(0, bytes.length - 65557);
+    for (let i = bytes.length - 22; i >= minOffset; i--) {
+        if (view.getUint32(i, true) === 0x06054b50) {
+            eocdOffset = i;
+            break;
+        }
+    }
+    if (eocdOffset === -1) {
+        throw new Error('ساختار فایل ZIP معتبر نیست.');
+    }
+
+    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    let cdOffset = view.getUint32(eocdOffset + 16, true);
+    const decoder = new TextDecoder('utf-8');
+    const entries: ZipEntryBytes[] = [];
+
+    for (let idx = 0; idx < totalEntries; idx++) {
+        if (cdOffset + 46 > bytes.length || view.getUint32(cdOffset, true) !== 0x02014b50) {
+            break;
+        }
+
+        const compressionMethod = view.getUint16(cdOffset + 10, true);
+        const compressedSize = view.getUint32(cdOffset + 20, true);
+        const fileNameLength = view.getUint16(cdOffset + 28, true);
+        const extraLength = view.getUint16(cdOffset + 30, true);
+        const commentLength = view.getUint16(cdOffset + 32, true);
+        const localHeaderOffset = view.getUint32(cdOffset + 42, true);
+
+        const rawName = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + fileNameLength));
+        cdOffset += 46 + fileNameLength + extraLength + commentLength;
+
+        const baseName = rawName.split('/').pop() || rawName;
+        if (
+            rawName.endsWith('/') ||
+            rawName.includes('__MACOSX/') ||
+            baseName.startsWith('._') ||
+            baseName === '.DS_Store'
+        ) {
+            continue;
+        }
+
+        if (localHeaderOffset + 30 > bytes.length || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+            continue;
+        }
+
+        const lhNameLen = view.getUint16(localHeaderOffset + 26, true);
+        const lhExtraLen = view.getUint16(localHeaderOffset + 28, true);
+        const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+        const compressedSlice = bytes.subarray(dataStart, dataStart + compressedSize);
+
+        let uncompressedBytes: Uint8Array;
+        if (compressionMethod === 0) {
+            uncompressedBytes = compressedSlice;
+        } else if (compressionMethod === 8) {
+            uncompressedBytes = await inflateDeflateRaw(compressedSlice);
+        } else {
+            continue;
+        }
+
+        entries.push({ name: baseName, bytes: uncompressedBytes });
+    }
+
+    return entries;
+};
+
+const readWorkbookFromBytes = (bytes: Uint8Array, fileName: string): XLSX.WorkBook => {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
+        const utf8Text = new TextDecoder('utf-8').decode(bytes);
+        return XLSX.read(utf8Text, { type: 'string' });
+    }
+    return XLSX.read(bytes, { type: 'array' });
+};
+
+export const parseGscFiles = async (
+    inputFiles: File[]
 ): Promise<Omit<GscReportUpload, 'id' | 'uploadedAt'>> => {
-    const buffer = await file.arrayBuffer();
-    const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+    if (!inputFiles || inputFiles.length === 0) {
+        throw new Error('هیچ فایلی انتخاب نشده است.');
+    }
 
     const dates: GscDateRow[] = [];
     const queries: GscMetricRow[] = [];
@@ -269,42 +369,86 @@ export const parseGscWorkbookFile = async (
     const searchAppearances: GscMetricRow[] = [];
     const filters: GscFilterMeta[] = [];
 
-    workbook.SheetNames.forEach((sheetName) => {
-        const ws = workbook.Sheets[sheetName];
-        if (!ws) return;
-        const rawRows = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '', raw: false });
-        const cleanRows = rawRows.filter(
-            (r) => Array.isArray(r) && r.some((cell) => String(cell ?? '').trim() !== '')
-        );
-        if (cleanRows.length === 0) return;
+    const workItems: Array<{ sourceName: string; workbook: XLSX.WorkBook }> = [];
 
-        let kind = classifySheetName(sheetName);
-        if (kind === 'unknown' && cleanRows.length > 0) {
-            kind = inferKindFromHeaders(cleanRows[0].map(normHeader));
-        }
+    for (const file of inputFiles) {
+        const lower = file.name.toLowerCase();
+        const buffer = await file.arrayBuffer();
 
-        if (kind === 'filters') {
-            filters.push(...parseFiltersSheet(cleanRows));
-            return;
+        if (lower.endsWith('.zip')) {
+            const entries = await extractZipEntries(buffer);
+            for (const entry of entries) {
+                const entryLower = entry.name.toLowerCase();
+                if (
+                    entryLower.endsWith('.csv') ||
+                    entryLower.endsWith('.xlsx') ||
+                    entryLower.endsWith('.xls')
+                ) {
+                    workItems.push({
+                        sourceName: entry.name,
+                        workbook: readWorkbookFromBytes(entry.bytes, entry.name),
+                    });
+                }
+            }
+        } else {
+            workItems.push({
+                sourceName: file.name,
+                workbook: readWorkbookFromBytes(new Uint8Array(buffer), file.name),
+            });
         }
+    }
 
-        const parsed = parseMetricSheet(cleanRows);
-        if (kind === 'dates') {
-            parsed.forEach((row) => dates.push({ date: row.label, clicks: row.clicks, impressions: row.impressions, ctr: row.ctr, position: row.position }));
-        } else if (kind === 'queries') {
-            queries.push(...parsed);
-        } else if (kind === 'pages') {
-            pages.push(...parsed);
-        } else if (kind === 'devices') {
-            devices.push(...parsed);
-        } else if (kind === 'countries') {
-            countries.push(...parsed);
-        } else if (kind === 'searchAppearances') {
-            searchAppearances.push(...parsed);
-        } else if (workbook.SheetNames.length === 1) {
-            // Single sheet CSV fallback
-            queries.push(...parsed);
-        }
+    workItems.forEach(({ sourceName, workbook }) => {
+        const fileBaseName = sourceName.replace(/\.(xlsx|xls|csv|tsv|txt)$/i, '');
+
+        workbook.SheetNames.forEach((sheetName) => {
+            const ws = workbook.Sheets[sheetName];
+            if (!ws) return;
+            const rawRows = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '', raw: false });
+            const cleanRows = rawRows.filter(
+                (r) => Array.isArray(r) && r.some((cell) => String(cell ?? '').trim() !== '')
+            );
+            if (cleanRows.length === 0) return;
+
+            // For single-sheet CSVs (where sheetName is usually "Sheet1"), classify by CSV filename first!
+            let kind = classifySheetName(sheetName);
+            if (kind === 'unknown') {
+                kind = classifySheetName(fileBaseName);
+            }
+            if (kind === 'unknown' && cleanRows.length > 0) {
+                kind = inferKindFromHeaders(cleanRows[0].map(normHeader));
+            }
+
+            if (kind === 'filters') {
+                filters.push(...parseFiltersSheet(cleanRows));
+                return;
+            }
+
+            const parsed = parseMetricSheet(cleanRows);
+            if (kind === 'dates') {
+                parsed.forEach((row) =>
+                    dates.push({
+                        date: row.label,
+                        clicks: row.clicks,
+                        impressions: row.impressions,
+                        ctr: row.ctr,
+                        position: row.position,
+                    })
+                );
+            } else if (kind === 'queries') {
+                queries.push(...parsed);
+            } else if (kind === 'pages') {
+                pages.push(...parsed);
+            } else if (kind === 'devices') {
+                devices.push(...parsed);
+            } else if (kind === 'countries') {
+                countries.push(...parsed);
+            } else if (kind === 'searchAppearances') {
+                searchAppearances.push(...parsed);
+            } else if (workItems.length === 1 && workbook.SheetNames.length === 1) {
+                queries.push(...parsed);
+            }
+        });
     });
 
     dates.sort((a, b) => a.date.localeCompare(b.date));
@@ -321,18 +465,29 @@ export const parseGscWorkbookFile = async (
     }
 
     // Extract date range label from Filters or Dates
-    const dateFilter = filters.find((f) => normHeader(f.filter).includes('date') || normHeader(f.filter).includes('تاریخ'));
+    const dateFilter = filters.find(
+        (f) => normHeader(f.filter).includes('date') || normHeader(f.filter).includes('تاریخ')
+    );
     let dateRangeLabel = dateFilter?.value || '';
     if (!dateRangeLabel && dates.length > 0) {
         dateRangeLabel = `${dates[0].date} تا ${dates[dates.length - 1].date}`;
     }
 
     const totals = computeTotals(dates, queries, pages, devices, countries);
-    const baseName = file.name.replace(/\.(xlsx|xls|csv)$/i, '');
+
+    const displayFileName =
+        inputFiles.length === 1
+            ? inputFiles[0].name
+            : `${inputFiles.length} فایل CSV (${inputFiles.map((f) => f.name).slice(0, 3).join('، ')}${inputFiles.length > 3 ? '...' : ''})`;
+
+    const baseName =
+        inputFiles.length === 1
+            ? inputFiles[0].name.replace(/\.(zip|xlsx|xls|csv)$/i, '')
+            : 'گزارش Search Console';
 
     return {
         title: baseName || 'گزارش Google Search Console',
-        fileName: file.name,
+        fileName: displayFileName,
         siteUrl,
         dateRangeLabel,
         filters,
@@ -346,6 +501,10 @@ export const parseGscWorkbookFile = async (
         notes: '',
     };
 };
+
+export const parseGscWorkbookFile = async (
+    file: File
+): Promise<Omit<GscReportUpload, 'id' | 'uploadedAt'>> => parseGscFiles([file]);
 
 // --- Formatting & Export Helpers ---
 
@@ -362,6 +521,24 @@ export const safeDecodeGscUrl = (url: string): string => {
         return decodeURIComponent(url);
     } catch {
         return url;
+    }
+};
+
+const jalaliFormatter = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+});
+
+export const formatGscGregorianToJalali = (isoDate: string): string => {
+    const trimmed = String(isoDate || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return '';
+    try {
+        const dt = new Date(`${trimmed}T12:00:00Z`);
+        if (Number.isNaN(dt.getTime())) return '';
+        return jalaliFormatter.format(dt);
+    } catch {
+        return '';
     }
 };
 
