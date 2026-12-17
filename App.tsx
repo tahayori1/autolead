@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { getHiddenMenuItems, MANDATORY_MENU_ITEMS } from './utils/menuConfig';
 
-import { Wallet, Clock, Sparkles, Layers, Phone, Info, Boxes, RefreshCw, FileText, Megaphone, Landmark, Bot, Store, Car, FileSpreadsheet, Compass, MessageSquare } from 'lucide-react';
+import { Wallet, Clock, Sparkles, Layers, Phone, Info, Boxes, RefreshCw, FileText, Megaphone, Landmark, Bot, Store, Car, FileSpreadsheet, Compass, MessageSquare, Globe } from 'lucide-react';
 import HomePage from './pages/HomePage';
 import AiAssistantPage from './pages/AiAssistantPage';
 import ConditionsPage from './pages/ConditionsPage';
@@ -68,7 +68,7 @@ import { getMyProfile, recordUserActivity, sendLiveHeartbeatPulse } from './serv
 import type { MyProfile } from './types';
 import AutoRefreshWidget, { REFRESH_OPTIONS, formatRemainingTime } from './components/AutoRefreshWidget';
 
-export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'about';
+export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'about';
 
 interface MenuItemProps {
     label: string;
@@ -303,6 +303,8 @@ const App: React.FC = () => {
         { view: 'marketing-planning' as ActiveView, label: 'برنامه فروش و بازاریابی', icon: <Compass className="w-5 h-5 text-indigo-500" /> },
         { view: 'advertising-report' as ActiveView, label: 'گزارش عملکرد تبلیغات', icon: <FileText className="w-5 h-5 text-indigo-500" /> },
         { view: 'advertising-campaigns' as ActiveView, label: 'آنالیز کمپین‌ها', icon: <RocketIcon className="w-5 h-5 text-emerald-500" /> },
+        { view: 'advertising-sms-campaigns' as ActiveView, label: 'گزارش کمپین‌های پیامکی', icon: <MessageSquare className="w-5 h-5 text-indigo-500" /> },
+        { view: 'advertising-gsc' as ActiveView, label: 'آمار بازدید گوگل سرچ کنسول', icon: <Globe className="w-5 h-5 text-emerald-500" /> },
         { view: 'advertising-writer' as ActiveView, label: 'تبلیغ نویس', icon: <Sparkles className="w-5 h-5 text-indigo-500" /> },
         { view: 'advertising-titles' as ActiveView, label: 'title ساز', icon: <Layers className="w-5 h-5 text-purple-500" /> },
         { view: 'advertising-hooks' as ActiveView, label: 'hook ساز', icon: <Sparkles className="w-5 h-5 text-amber-500" /> },
@@ -381,6 +383,7 @@ const App: React.FC = () => {
                     { view: 'advertising-campaigns' as ActiveView, label: 'آنالیز کمپین‌ها', icon: <RocketIcon className="w-5 h-5 text-emerald-500" /> }
                 ] : []),
                 { view: 'advertising-sms-campaigns' as ActiveView, label: 'گزارش کمپین‌های پیامکی', icon: <MessageSquare className="w-5 h-5 text-indigo-500" /> },
+                { view: 'advertising-gsc' as ActiveView, label: 'آمار بازدید گوگل سرچ کنسول', icon: <Globe className="w-5 h-5 text-emerald-500" /> },
                 { view: 'advertising-writer' as ActiveView, label: 'تبلیغ نویس', icon: <Sparkles className="w-5 h-5 text-indigo-500" /> },
                 { view: 'advertising-titles' as ActiveView, label: 'title ساز', icon: <Layers className="w-5 h-5 text-purple-500" /> },
                 { view: 'advertising-hooks' as ActiveView, label: 'hook ساز', icon: <Sparkles className="w-5 h-5 text-amber-500" /> },
@@ -726,6 +729,7 @@ const App: React.FC = () => {
                 {activeView === 'advertising-writer' && <AdvertisingPage loggedInUser={currentUser} initialTab="writer" />}
                 {activeView === 'advertising-campaigns' && <AdvertisingPage loggedInUser={currentUser} initialTab="campaigns" />}
                 {activeView === 'advertising-sms-campaigns' && <AdvertisingPage loggedInUser={currentUser} initialTab="smsCampaigns" />}
+                {activeView === 'advertising-gsc' && <AdvertisingPage loggedInUser={currentUser} initialTab="gsc" />}
                 {activeView === 'advertising-titles' && <AdvertisingPage loggedInUser={currentUser} initialTab="titles" />}
                 {activeView === 'advertising-hooks' && <AdvertisingPage loggedInUser={currentUser} initialTab="hooks" />}
                 {activeView === 'advertising-ctas' && <AdvertisingPage loggedInUser={currentUser} initialTab="ctas" />}

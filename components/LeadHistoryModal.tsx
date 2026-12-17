@@ -74,6 +74,12 @@ import {
 import { getAdChannels } from '../utils/marketingStrategyStore';
 import { normalizePhone10, toEnglishDigits } from '../utils/customerCallAnalytics';
 import type { SurveyTemplate } from '../types';
+import {
+    SMS_CAMPAIGNS_UPDATED_EVENT,
+    SMS_RECIPIENTS_UPDATED_EVENT,
+    classifyDeliveryStatus,
+    getSmsRecipientsForPhone,
+} from '../utils/smsCampaignReportsStore';
 
 interface LeadDetailHistoryModalProps {
     isOpen: boolean;
@@ -146,6 +152,7 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
     const [operatorFilter, setOperatorFilter] = useState<string>('ALL');
     const [fetchedStaffUsers, setFetchedStaffUsers] = useState<StaffUser[]>(() => getCachedStaffUsers());
     const [aliasRevision, setAliasRevision] = useState(0);
+    const [smsRevision, setSmsRevision] = useState(0);
     const [applyParentDateRange, setApplyParentDateRange] = useState<boolean>(true);
 
     useEffect(() => {
@@ -158,13 +165,18 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
         const handleAliasUpdate = () => setAliasRevision((v) => v + 1);
         const handleTemplatesUpdate = () => setSurveyTemplates(getSurveyTemplates());
         const handleTicketsUpdate = () => setTicketsRevision((v) => v + 1);
+        const handleSmsUpdate = () => setSmsRevision((v) => v + 1);
         window.addEventListener('voip_responder_aliases_updated', handleAliasUpdate);
         window.addEventListener(SURVEY_TEMPLATES_UPDATED_EVENT, handleTemplatesUpdate);
         window.addEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdate);
+        window.addEventListener(SMS_RECIPIENTS_UPDATED_EVENT, handleSmsUpdate);
+        window.addEventListener(SMS_CAMPAIGNS_UPDATED_EVENT, handleSmsUpdate);
         return () => {
             window.removeEventListener('voip_responder_aliases_updated', handleAliasUpdate);
             window.removeEventListener(SURVEY_TEMPLATES_UPDATED_EVENT, handleTemplatesUpdate);
             window.removeEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdate);
+            window.removeEventListener(SMS_RECIPIENTS_UPDATED_EVENT, handleSmsUpdate);
+            window.removeEventListener(SMS_CAMPAIGNS_UPDATED_EVENT, handleSmsUpdate);
         };
     }, []);
 
@@ -389,6 +401,11 @@ const LeadDetailHistoryModal: React.FC<LeadDetailHistoryModalProps> = ({
         if (validLead) return validLead;
         return ({} as User);
     }, [fullUserDetails, lead, localUserOverride]);
+
+    const customerSmsDeliveries = useMemo(() => {
+        if (!targetUser?.Number) return [];
+        return getSmsRecipientsForPhone(targetUser.Number);
+    }, [targetUser?.Number, smsRevision]);
 
     const availableCarModels = useMemo(() => {
         const defaultModels = [
@@ -2638,6 +2655,57 @@ ${deliveryStatsSummary.dimensions.map(d => `• ${d.title}: ${d.score} از ۱۰
                                     staffUsers={effectiveStaffUsers}
                                     onAliasesChanged={() => setAliasRevision((v) => v + 1)}
                                 />
+
+                                {/* Integrated SMS Campaign Deliveries for this Customer */}
+                                {customerSmsDeliveries.length > 0 && (
+                                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 p-3.5 shadow-sm space-y-2.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2 text-xs font-black text-slate-800 dark:text-white">
+                                                <MessageSquare className="w-4 h-4 text-indigo-500" />
+                                                <span>پیامک‌های کمپین ارسال‌شده به این مخاطب</span>
+                                            </div>
+                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 font-mono">
+                                                {customerSmsDeliveries.length.toLocaleString('fa-IR')} پیامک
+                                            </span>
+                                        </div>
+                                        <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                                            {customerSmsDeliveries.map((sms) => {
+                                                const cat = classifyDeliveryStatus(sms.deliveryStatus, sms.sendStatus);
+                                                const badgeCls =
+                                                    cat === 'DELIVERED'
+                                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                                                        : cat === 'OPERATOR_REJECTED'
+                                                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                                                          : cat === 'PENDING'
+                                                            ? 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                                                            : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800';
+                                                return (
+                                                    <div
+                                                        key={sms.id}
+                                                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200/70 dark:border-slate-800 text-[11px]"
+                                                    >
+                                                        <div className="flex items-center gap-2 flex-wrap">
+                                                            <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                                                                #{sms.campaignCode}
+                                                            </span>
+                                                            <span className="font-bold text-slate-800 dark:text-slate-200">
+                                                                {sms.campaignTitle || 'کمپین پیامکی'}
+                                                            </span>
+                                                            {sms.sentAt && (
+                                                                <span className="font-mono text-[10px] text-slate-400">
+                                                                    {sms.sentAt}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <span className={`px-2 py-0.5 rounded-lg border font-bold text-[10px] ${badgeCls}`}>
+                                                            {sms.deliveryStatus}
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
 
                                 {/* Combined Activity Timeline */}
                                 <div className="space-y-3.5">

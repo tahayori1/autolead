@@ -1404,6 +1404,78 @@ export interface SurveyTemplate {
     updatedAt: string;
 }
 
+export interface SmsCampaignReport {
+    id: number | string;
+    code: string;
+    title: string;
+    messageText: string;
+    partCount: number;
+    requestedTime: string;
+    sentTime: string;
+    requestedCount: number;
+    sentCount: number;
+    unsentCount: number;
+    notes?: string;
+    senderNumber: string;
+}
+
+export interface SmsCampaignRecipientReport {
+    id: string;
+    recipientNumber: string; // شماره گیرنده
+    sentAt: string; // تاریخ و ساعت
+    sendStatus: string; // وضعیت ارسال
+    deliveryStatus: string; // وضعیت تحویل
+    trackingCode: string; // کد ارسال (smsc_...)
+    campaignCode: string; // کد اوپراتور / کد کمپین پیامکی
+    notes?: string;
+    createdAt?: string;
+}
+
+export interface GscMetricRow {
+    label: string;
+    clicks: number;
+    impressions: number;
+    ctr: number; // percentage e.g. 4.25 for 4.25%
+    position: number;
+}
+
+export interface GscDateRow {
+    date: string;
+    clicks: number;
+    impressions: number;
+    ctr: number;
+    position: number;
+}
+
+export interface GscFilterMeta {
+    filter: string;
+    value: string;
+}
+
+export interface GscReportUpload {
+    id: string;
+    title: string;
+    fileName: string;
+    uploadedAt: string;
+    uploadedBy?: string;
+    siteUrl?: string;
+    dateRangeLabel?: string;
+    filters: GscFilterMeta[];
+    totals: {
+        clicks: number;
+        impressions: number;
+        avgCtr: number;
+        avgPosition: number;
+    };
+    dates: GscDateRow[];
+    queries: GscMetricRow[];
+    pages: GscMetricRow[];
+    devices: GscMetricRow[];
+    countries: GscMetricRow[];
+    searchAppearances: GscMetricRow[];
+    notes?: string;
+}
+
 
 
 

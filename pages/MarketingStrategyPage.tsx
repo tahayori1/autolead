@@ -92,7 +92,7 @@ const MarketingStrategyPage: React.FC<MarketingStrategyPageProps> = ({
         setLoading(true);
         try {
             const [uList, oList, cList, carList, staffList] = await Promise.all([
-                getUsers().catch(() => [] as User[]),
+                getUsers({ items: 'all' }).catch(() => [] as User[]),
                 carOrdersService.getAll().catch(() => [] as CarOrder[]),
                 adCampaignsService.getAll().catch(() => [] as AdCampaign[]),
                 getCars().catch(() => [] as Car[]),

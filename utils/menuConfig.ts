@@ -86,6 +86,7 @@ export const MENU_GROUPS_REGISTRY: MenuGroupDefinition[] = [
             { id: 'advertising-report', label: 'گزارش عملکرد تبلیغات', description: 'تحلیل بازخورد و نرخ جذب کمپین‌های تبلیغاتی' },
             { id: 'advertising-campaigns', label: 'آنالیز کمپین‌ها', description: 'بررسی بودجه، ورودی و نرخ بازگشت کمپین‌ها', adminOnly: true },
             { id: 'advertising-sms-campaigns', label: 'گزارش کمپین‌های پیامکی', description: 'ثبت، گزارش‌گیری، درون‌ریزی و برون‌ریزی کمپین‌های پیامک انبوه' },
+            { id: 'advertising-gsc', label: 'آمار بازدید گوگل سرچ کنسول', description: 'آپلود خروجی اکسل Google Search Console و تحلیل ترافیک ارگانیک و کلمات کلیدی' },
             { id: 'advertising-writer', label: 'تبلیغ نویس هوشمند', description: 'نگارش متون جذاب تبلیغاتی برای دیوار و اینستاگرام' },
             { id: 'advertising-titles', label: 'title ساز هوشمند', description: 'ایجاد عناوین کلیک‌خور و جذاب' },
             { id: 'advertising-hooks', label: 'hook ساز هوشمند', description: 'قلاب‌های جلب توجه برای ویدیوها و استوری‌ها' },

@@ -59,20 +59,21 @@ import {
 import type { Car, CarSaleCondition, AdCampaign, MyProfile } from '../types';
 import Spinner from '../components/Spinner';
 import { SmsCampaignReportsPanel } from '../components/marketing/SmsCampaignReportsPanel';
+import { GscReportsPanel } from '../components/marketing/GscReportsPanel';
 
 const inMemoryScreenshots = new Map<string, string>();
 let inMemoryLocalCampaigns: AdCampaign[] | null = null;
 
 interface AdvertisingPageProps {
     loggedInUser: MyProfile | null;
-    initialTab?: 'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact' | 'smsCampaigns';
+    initialTab?: 'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact' | 'smsCampaigns' | 'gsc';
 }
 
 export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, initialTab = 'writer' }) => {
     const isAdmin = loggedInUser?.isAdmin === 1;
     
     // Page tabs
-    const [activeTab, setActiveTab] = useState<'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact' | 'smsCampaigns'>(initialTab);
+    const [activeTab, setActiveTab] = useState<'writer' | 'campaigns' | 'titles' | 'hooks' | 'ctas' | 'contact' | 'smsCampaigns' | 'gsc'>(initialTab);
 
     // Sync tab when initialTab prop shifts
     useEffect(() => {
@@ -817,6 +818,7 @@ export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, 
                     { id: 'writer', label: 'تبلیغ‌نویس هوشمند' },
                     { id: 'campaigns', label: 'مدیریت و آنالیز کمپین‌ها', adminOnly: true },
                     { id: 'smsCampaigns', label: 'گزارش کمپین‌های پیامکی' },
+                    { id: 'gsc', label: 'آمار بازدید گوگل سرچ کنسول' },
                     { id: 'titles', label: 'سازنده عنوان (Title)' },
                     { id: 'hooks', label: 'سازنده قلاب (Hook)' },
                     { id: 'ctas', label: 'کال تو اکشن (CTA)' },
@@ -1102,6 +1104,9 @@ export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, 
 
             {/* SMS Campaign Reports Tab */}
             {activeTab === 'smsCampaigns' && <SmsCampaignReportsPanel />}
+
+            {/* Google Search Console Analytics Tab */}
+            {activeTab === 'gsc' && <GscReportsPanel loggedInUser={loggedInUser} />}
 
             {/* 2. ADVERTISING CAMPAIGNS ADMIN TAB */}
             {activeTab === 'campaigns' && isAdmin && (
