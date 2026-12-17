@@ -114,6 +114,45 @@ export const deleteGscReport = (id: string): void => {
     saveGscReports(existing.filter((r) => r.id !== id));
 };
 
+export const clearAllGscReports = (): void => {
+    try {
+        localStorage.removeItem(STORAGE_KEY);
+        window.dispatchEvent(new Event(GSC_REPORTS_UPDATED_EVENT));
+    } catch (e) {
+        console.error('Failed to clear GSC reports', e);
+    }
+};
+
+export const detectGscSpikeDates = (
+    dates: GscDateRow[],
+    multiplier: number = 5
+): { spikeDates: Set<string>; medianClicks: number; medianImpressions: number } => {
+    const spikeDates = new Set<string>();
+    if (!dates || dates.length < 5) {
+        return { spikeDates, medianClicks: 0, medianImpressions: 0 };
+    }
+
+    const nonZeroImp = dates.map((d) => d.impressions).filter((n) => n > 0).sort((a, b) => a - b);
+    const nonZeroClicks = dates.map((d) => d.clicks).filter((n) => n > 0).sort((a, b) => a - b);
+
+    const medianImpressions = nonZeroImp.length > 0 ? nonZeroImp[Math.floor(nonZeroImp.length / 2)] : 0;
+    const medianClicks = nonZeroClicks.length > 0 ? nonZeroClicks[Math.floor(nonZeroClicks.length / 2)] : 0;
+
+    const impThreshold = Math.max(medianImpressions * multiplier, 1000);
+    const clickThreshold = Math.max(medianClicks * multiplier, 100);
+
+    dates.forEach((d) => {
+        if (
+            (medianImpressions > 0 && d.impressions > impThreshold) ||
+            (medianClicks > 0 && d.clicks > clickThreshold)
+        ) {
+            spikeDates.add(d.date);
+        }
+    });
+
+    return { spikeDates, medianClicks, medianImpressions };
+};
+
 // --- Multi-Sheet GSC Excel & CSV Parser ---
 
 type GscSheetKind = 'queries' | 'pages' | 'countries' | 'devices' | 'dates' | 'searchAppearances' | 'filters' | 'unknown';

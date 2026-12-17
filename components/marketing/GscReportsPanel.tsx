@@ -20,6 +20,7 @@ import {
     X,
     Info,
     AlertTriangle,
+    Filter,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -37,7 +38,9 @@ import type { GscReportUpload, MyProfile } from '../../types';
 import {
     GSC_REPORTS_UPDATED_EVENT,
     addGscReport,
+    clearAllGscReports,
     deleteGscReport,
+    detectGscSpikeDates,
     exportGscReportToExcel,
     getGscReports,
     parseGscFiles,
@@ -58,6 +61,11 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
     const [selectedReportId, setSelectedReportId] = useState<string>(() => getGscReports()[0]?.id || '');
     const [subTab, setSubTab] = useState<GscSubTab>('queries');
     const [chartGranularity, setChartGranularity] = useState<'daily' | 'monthly'>('monthly');
+    const [excludeSpikes, setExcludeSpikes] = useState(false);
+    const [spikeSensitivity, setSpikeSensitivity] = useState<5 | 10>(5);
+    const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<
+        { mode: 'single'; report: GscReportUpload } | { mode: 'all' } | null
+    >(null);
     const [isDragging, setIsDragging] = useState(false);
     const [isParsing, setIsParsing] = useState(false);
     const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -164,12 +172,18 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
         showToast('گزارش اکسل Google Search Console با موفقیت در اتولید ثبت و تحلیل شد.');
     };
 
-    const handleDeleteReport = (report: GscReportUpload) => {
-        if (confirm(`آیا از حذف گزارش «${report.title}» اطمینان دارید؟`)) {
-            deleteGscReport(report.id);
+    const confirmDeleteAction = () => {
+        if (!deleteConfirmTarget) return;
+        if (deleteConfirmTarget.mode === 'single') {
+            deleteGscReport(deleteConfirmTarget.report.id);
             reload();
-            showToast('گزارش حذف شد.');
+            showToast(`گزارش «${deleteConfirmTarget.report.title}» حذف شد.`);
+        } else {
+            clearAllGscReports();
+            reload();
+            showToast('تمامی گزارش‌های Google Search Console پاک شدند.');
         }
+        setDeleteConfirmTarget(null);
     };
 
     const computeDeltaPct = (curr: number, prev: number | undefined): number | null => {
@@ -189,9 +203,22 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
         }));
     }, [activeReport]);
 
+    const spikeDetection = useMemo(
+        () => detectGscSpikeDates(activeReport?.dates ?? [], spikeSensitivity),
+        [activeReport, spikeSensitivity]
+    );
+
+    const filteredChartDates = useMemo(() => {
+        if (!activeReport) return [];
+        if (!excludeSpikes || spikeDetection.spikeDates.size === 0) {
+            return activeReport.dates;
+        }
+        return activeReport.dates.filter((d) => !spikeDetection.spikeDates.has(d.date));
+    }, [activeReport, excludeSpikes, spikeDetection]);
+
     const trendChartData = useMemo(() => {
         if (!activeReport) return [];
-        const dates = activeReport.dates;
+        const dates = filteredChartDates;
         if (chartGranularity === 'daily' || dates.length <= 45) {
             return dates;
         }
@@ -204,7 +231,7 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
             byMonth.set(monthKey, prev);
         });
         return Array.from(byMonth.values()).sort((a, b) => a.date.localeCompare(b.date));
-    }, [activeReport, chartGranularity]);
+    }, [activeReport, filteredChartDates, chartGranularity]);
 
     const seoAnomalies = useMemo(() => {
         if (!activeReport) return [];
@@ -317,12 +344,22 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                             </button>
                             <button
                                 type="button"
-                                onClick={() => handleDeleteReport(activeReport)}
-                                title="حذف این گزارش"
-                                className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition"
+                                onClick={() => setDeleteConfirmTarget({ mode: 'single', report: activeReport })}
+                                className="px-3 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition text-xs font-bold flex items-center gap-1.5"
                             >
                                 <Trash2 className="w-4 h-4" />
+                                <span>حذف گزارش</span>
                             </button>
+                            {reports.length > 1 && (
+                                <button
+                                    type="button"
+                                    onClick={() => setDeleteConfirmTarget({ mode: 'all' })}
+                                    className="px-3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white transition text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                                >
+                                    <Trash2 className="w-4 h-4" />
+                                    <span>پاک کردن همه ({reports.length.toLocaleString('fa-IR')})</span>
+                                </button>
+                            )}
                         </>
                     )}
                 </div>
@@ -468,16 +505,36 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                     </div>
 
                     {seoAnomalies.length > 0 && (
-                        <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1.5">
-                            <div className="flex items-center gap-2 text-xs font-black text-amber-800 dark:text-amber-300">
-                                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                                <span>تحلیل سلامت ترافیک و ناهنجاری‌های سئو (بر اساس داده‌های فایل)</span>
+                        <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1.5 flex-1 min-w-[240px]">
+                                <div className="flex items-center gap-2 text-xs font-black text-amber-800 dark:text-amber-300">
+                                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                    <span>تحلیل سلامت ترافیک و ناهنجاری‌های سئو (بر اساس داده‌های فایل)</span>
+                                </div>
+                                <ul className="list-disc list-inside space-y-1 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                                    {seoAnomalies.map((w, idx) => (
+                                        <li key={idx}>{w}</li>
+                                    ))}
+                                </ul>
                             </div>
-                            <ul className="list-disc list-inside space-y-1 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
-                                {seoAnomalies.map((w, idx) => (
-                                    <li key={idx}>{w}</li>
-                                ))}
-                            </ul>
+                            {spikeDetection.spikeDates.size > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => setExcludeSpikes((v) => !v)}
+                                    className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0 border ${
+                                        excludeSpikes
+                                            ? 'bg-emerald-600 text-white border-emerald-600'
+                                            : 'bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700 hover:bg-amber-100'
+                                    }`}
+                                >
+                                    <Filter className="w-3.5 h-3.5" />
+                                    <span>
+                                        {excludeSpikes
+                                            ? `حذف جهش‌ها فعال (${spikeDetection.spikeDates.size.toLocaleString('fa-IR')} روز)`
+                                            : `حذف ${spikeDetection.spikeDates.size.toLocaleString('fa-IR')} روز جهش از نمودار`}
+                                    </span>
+                                </button>
+                            )}
                         </div>
                     )}
 
@@ -490,37 +547,79 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                                         deviceChartData.length > 0 ? 'lg:col-span-8' : 'lg:col-span-12'
                                     }`}
                                 >
-                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                                        <h3 className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-2">
-                                            <Calendar className="w-4 h-4 text-indigo-500" />
-                                            <span>روند کلیک‌ها و نمایش در گوگل</span>
-                                        </h3>
-                                        {activeReport.dates.length > 45 && (
-                                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setChartGranularity('monthly')}
-                                                    className={`px-2.5 py-1 rounded-lg transition ${
-                                                        chartGranularity === 'monthly'
-                                                            ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-xs'
-                                                            : 'text-slate-500'
-                                                    }`}
-                                                >
-                                                    ماهانه
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setChartGranularity('daily')}
-                                                    className={`px-2.5 py-1 rounded-lg transition ${
-                                                        chartGranularity === 'daily'
-                                                            ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-xs'
-                                                            : 'text-slate-500'
-                                                    }`}
-                                                >
-                                                    روزانه ({activeReport.dates.length.toLocaleString('fa-IR')})
-                                                </button>
-                                            </div>
-                                        )}
+                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                        <div>
+                                            <h3 className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-2">
+                                                <Calendar className="w-4 h-4 text-indigo-500" />
+                                                <span>روند کلیک‌ها و نمایش در گوگل</span>
+                                            </h3>
+                                            {excludeSpikes && spikeDetection.spikeDates.size > 0 && (
+                                                <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-1">
+                                                    {spikeDetection.spikeDates.size.toLocaleString('fa-IR')} روز دارای جهش غیرعادی ({Array.from(spikeDetection.spikeDates).slice(0, 4).join('، ')}{spikeDetection.spikeDates.size > 4 ? ' و...' : ''}) از نمودار حذف شد.
+                                                </p>
+                                            )}
+                                        </div>
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            {spikeDetection.spikeDates.size > 0 && (
+                                                <div className="flex items-center gap-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setExcludeSpikes((v) => !v)}
+                                                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1 ${
+                                                            excludeSpikes
+                                                                ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                                                                : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-400'
+                                                        }`}
+                                                        title="حذف خودکار روزهایی که کلیک یا نمایش آنها چند برابر میانه معمول است تا نمودار خوانا بماند"
+                                                    >
+                                                        <Filter className="w-3 h-3" />
+                                                        <span>
+                                                            {excludeSpikes
+                                                                ? `جهش‌ها حذف شد (${spikeDetection.spikeDates.size.toLocaleString('fa-IR')})`
+                                                                : `حذف جهش‌های غیرعادی (${spikeDetection.spikeDates.size.toLocaleString('fa-IR')})`}
+                                                        </span>
+                                                    </button>
+                                                    {excludeSpikes && (
+                                                        <select
+                                                            value={spikeSensitivity}
+                                                            onChange={(e) => setSpikeSensitivity(Number(e.target.value) as 5 | 10)}
+                                                            aria-label="حساسیت تشخیص جهش"
+                                                            className="px-2 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-800 dark:text-amber-300 outline-none"
+                                                        >
+                                                            <option value={5}>بیش از ۵× میانه</option>
+                                                            <option value={10}>فقط شدید (&gt;۱۰× میانه)</option>
+                                                        </select>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {activeReport.dates.length > 45 && (
+                                                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setChartGranularity('monthly')}
+                                                        className={`px-2.5 py-1 rounded-lg transition ${
+                                                            chartGranularity === 'monthly'
+                                                                ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-xs'
+                                                                : 'text-slate-500'
+                                                        }`}
+                                                    >
+                                                        ماهانه
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setChartGranularity('daily')}
+                                                        className={`px-2.5 py-1 rounded-lg transition ${
+                                                            chartGranularity === 'daily'
+                                                                ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-xs'
+                                                                : 'text-slate-500'
+                                                        }`}
+                                                    >
+                                                        روزانه ({filteredChartDates.length.toLocaleString('fa-IR')})
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
                                     <div className="h-64 w-full" dir="ltr">
                                         <ResponsiveContainer width="100%" height="100%">
@@ -881,6 +980,48 @@ export const GscReportsPanel: React.FC<GscReportsPanelProps> = ({ loggedInUser }
                                 </button>
                             </div>
                         </form>
+                    </div>
+                </div>
+            )}
+
+            {/* In-App Delete Confirmation Modal */}
+            {deleteConfirmTarget && (
+                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+                    <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+                        <div className="flex items-center gap-3">
+                            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600">
+                                <Trash2 className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h3 className="text-sm font-black text-slate-800 dark:text-white">
+                                    {deleteConfirmTarget.mode === 'single'
+                                        ? 'حذف گزارش Search Console'
+                                        : 'پاک کردن همه گزارش‌های Search Console'}
+                                </h3>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {deleteConfirmTarget.mode === 'single'
+                                        ? `آیا از حذف گزارش «${deleteConfirmTarget.report.title}» اطمینان دارید؟`
+                                        : `آیا مطمئن هستید که می‌خواهید هر ${reports.length.toLocaleString('fa-IR')} گزارش ذخیره‌شده را برای همیشه پاک کنید؟`}
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                            <button
+                                type="button"
+                                onClick={() => setDeleteConfirmTarget(null)}
+                                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold"
+                            >
+                                انصراف
+                            </button>
+                            <button
+                                type="button"
+                                onClick={confirmDeleteAction}
+                                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold transition shadow-md shadow-rose-500/20"
+                            >
+                                {deleteConfirmTarget.mode === 'single' ? 'تایید و حذف گزارش' : 'پاک کردن همه'}
+                            </button>
+                        </div>
                     </div>
                 </div>
             )}
