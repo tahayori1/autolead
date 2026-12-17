@@ -6,10 +6,11 @@ import {
     getReferences, carOrdersService, sendBulkSMS, getStaffUsers,
     getCachedStaffUsers, getTelephonyCallLogs,
     sendBaleMessage, createCustomerJournal, createCallLog,
-    getCrmStatus, getCallLogs, getAllCustomerJournals, getCrmMeetings
+    getCallLogs, getAllCustomerJournals, getCrmMeetings
 } from '../services/api';
 import type { Reference, GetUsersParams } from '../services/api';
-import type { User, LeadMessage, Car, CarSaleCondition, MyProfile, StaffUser, CrmMeeting, TelephonyCallLog } from '../types';
+import type { CachedCrmWorkspaceSnapshot } from '../services/db';
+import type { User, LeadMessage, Car, CarSaleCondition, MyProfile, StaffUser, CrmMeeting, TelephonyCallLog, CrmCallLog, CustomerJournal } from '../types';
 import { OrderStatus, LeadStatus } from '../types';
 import UserTable, { type UserSortKey } from '../components/UserTable';
 import UserModal from '../components/UserModal';
@@ -26,8 +27,7 @@ import UserFilterPanel, { type UserFilters, type ItemsLimitType } from '../compo
 import { PlusIcon } from '../components/icons/PlusIcon';
 import { ExportIcon } from '../components/icons/ExportIcon';
 import { CopyIcon } from '../components/icons/CopyIcon';
-import { ClipboardListIcon } from '../components/icons/ClipboardListIcon'; // Reused for list icon
-import { FileSpreadsheet } from 'lucide-react';
+import { FileSpreadsheet, Database, RefreshCw, Trash2, Zap, Loader2 } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import FailReasonModal from '../components/FailReasonModal';
 import {
@@ -38,6 +38,7 @@ import {
     getResponderAliases,
     isTimestampInDateRange,
     normalizePhone10,
+    parseFlexibleDateMs,
     resolveCrmDateRange,
 } from '../utils/customerCallAnalytics';
 import { buildCustomerSurveyIndex } from '../utils/customerSurveyAnalytics';
@@ -46,6 +47,22 @@ import {
     evaluateTicketSla,
     getCustomerTickets,
 } from '../utils/crmRequestsStore';
+import {
+    CRM_AUTO_FRESH_MS,
+    CRM_STATIC_TTL_MS,
+    clearCrmWorkspaceCache,
+    isCacheCoveringItemsLimit,
+    loadCrmWorkspaceCache,
+    patchCrmAuxCache,
+    removeUserFromCrmCache,
+    syncCrmWorkspaceIncremental,
+    upsertUsersIntoCrmCache,
+} from '../utils/crmCacheStore';
+import {
+    mergeAndSaveVoipBatch,
+    selectDeltaVoipUsers,
+    type VoipCacheMeta,
+} from '../utils/reportsCacheStore';
 
 // Declare moment from global scope (loaded via CDN in index.html)
 declare const moment: any;
@@ -70,6 +87,29 @@ let cachedCallLogs: any[] | null = null;
 let cachedCustomerJournals: any[] | null = null;
 let cachedCrmMeetings: CrmMeeting[] | null = null;
 let cachedTelephonyLogsByPhone10: Record<string, TelephonyCallLog[]> = {};
+
+const hasActiveServerFilters = (f: UserFilters): boolean =>
+    Boolean(
+        (f.query && f.query.trim() !== '') ||
+        (f.province && f.province !== 'all') ||
+        (f.city && f.city !== 'all') ||
+        (f.reference && f.reference !== 'all') ||
+        (f.status && f.status !== 'all' && (f.status as string) !== 'in_progress') ||
+        (f.crmPerson && f.crmPerson !== 'all') ||
+        (f.lastEditedBy && f.lastEditedBy !== 'all')
+    );
+
+const sliceUsersForLimit = (list: User[], itemsLimit: ItemsLimitType): User[] => {
+    if (itemsLimit === 'all' || list.length <= itemsLimit) return list;
+    return [...list]
+        .sort((a, b) => {
+            const tA = parseFlexibleDateMs(a.updatedAt || a.RegisterTime || a.createdAt) ?? 0;
+            const tB = parseFlexibleDateMs(b.updatedAt || b.RegisterTime || b.createdAt) ?? 0;
+            if (tA !== tB) return tB - tA;
+            return Number(b.id) - Number(a.id);
+        })
+        .slice(0, itemsLimit);
+};
 
 interface UsersPageProps {
     initialFilters: { carModel?: string };
@@ -168,10 +208,22 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const [telephonyLogsByPhone10, setTelephonyLogsByPhone10] = useState<Record<string, TelephonyCallLog[]>>(() => ({
         ...cachedTelephonyLogsByPhone10,
     }));
+    const [voipMetaByPhone10, setVoipMetaByPhone10] = useState<Record<string, VoipCacheMeta>>({});
     const [loadingPhone10Set, setLoadingPhone10Set] = useState<Set<string>>(new Set());
     const [isBatchAnalyticsLoading, setIsBatchAnalyticsLoading] = useState<boolean>(false);
     const [batchAnalyticsProgress, setBatchAnalyticsProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
     const [aliasRevision, setAliasRevision] = useState<number>(0);
+
+    // IndexedDB Browser Cache & Incremental Sync states
+    const crmSnapshotRef = useRef<CachedCrmWorkspaceSnapshot | null>(null);
+    const isIncrementalSyncingRef = useRef<boolean>(false);
+    const filtersRef = useRef<UserFilters>(filters);
+    filtersRef.current = filters;
+    const [loadedFromCache, setLoadedFromCache] = useState<boolean>(false);
+    const [isCacheHydrated, setIsCacheHydrated] = useState<boolean>(false);
+    const [isIncrementalSyncing, setIsIncrementalSyncing] = useState<boolean>(false);
+    const [lastSyncedMs, setLastSyncedMs] = useState<number | null>(null);
+    const [lastDeltaInfo, setLastDeltaInfo] = useState<string>('');
 
     useEffect(() => {
         const handleAliasUpdate = () => setAliasRevision((v) => v + 1);
@@ -183,33 +235,131 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         setFilters(prev => ({ ...prev, carModel: initialFilters.carModel || 'all' }));
     }, [initialFilters]);
 
-    // 1. Initial Load: ONLY loads users & lightweight CRM status.
-    // Extremely reduces initial API calls from 9 down to 1-2 calls!
-    const fetchInitialData = useCallback(async () => {
-        setLoading(true);
-        setError(null);
-        try {
-            const usersParams: GetUsersParams = {
-                search: filters.query || undefined,
-                items: filters.itemsLimit,
-                Province: filters.province && filters.province !== 'all' ? filters.province : undefined,
-                City: filters.city && filters.city !== 'all' ? filters.city : undefined,
-                reference: filters.reference && filters.reference !== 'all' ? filters.reference : undefined,
-                leadStatus: filters.status && filters.status !== 'all' && (filters.status as string) !== 'in_progress' ? filters.status : undefined,
-                crmPerson: filters.crmPerson && filters.crmPerson !== 'all' ? filters.crmPerson : undefined,
-                lastEditedBy: filters.lastEditedBy && filters.lastEditedBy !== 'all' ? filters.lastEditedBy : undefined,
-            };
+    const applyCrmSnapshotToState = useCallback((snapshot: CachedCrmWorkspaceSnapshot, itemsLimit: ItemsLimitType, updateUsersView: boolean) => {
+        crmSnapshotRef.current = snapshot;
+        setLastSyncedMs(snapshot.updatedAtMs);
 
-            const usersData = await getUsers(usersParams);
-            setUsers(usersData);
-            setCrmStatus({ activeViews: [], locks: [] });
-        } catch (err) {
-            setError('خطا در دریافت اطلاعات');
-            showToast('خطا در دریافت اطلاعات', 'error');
-        } finally {
-            setLoading(false);
+        if (updateUsersView && !hasActiveServerFilters(filtersRef.current)) {
+            setUsers(sliceUsersForLimit(snapshot.users, itemsLimit));
         }
-    }, [filters.itemsLimit]);
+
+        if (snapshot.cars.length > 0) {
+            cachedCars = snapshot.cars;
+            setCars(snapshot.cars);
+        }
+        if (snapshot.conditions.length > 0) {
+            cachedConditions = snapshot.conditions;
+            setConditions(snapshot.conditions);
+        }
+        if (snapshot.references.length > 0) {
+            cachedReferences = snapshot.references;
+            setReferences(snapshot.references);
+        }
+        if (snapshot.staffUsers.length > 0) {
+            cachedStaffUsers = snapshot.staffUsers;
+            setStaffUsers(snapshot.staffUsers);
+        }
+        if (snapshot.references.length > 0 && snapshot.staffUsers.length > 0) {
+            hasRequestedFilterOptions.current = true;
+        }
+        if (snapshot.callLogs.length > 0) {
+            cachedCallLogs = snapshot.callLogs;
+            setCallLogs(snapshot.callLogs);
+        }
+        if (snapshot.customerJournals.length > 0) {
+            cachedCustomerJournals = snapshot.customerJournals;
+            setCustomerJournals(snapshot.customerJournals);
+            hasRequestedSurveyData.current = true;
+        }
+        if (snapshot.callLogs.length > 0 && snapshot.customerJournals.length > 0) {
+            hasRequestedActivityData.current = true;
+        }
+        if (snapshot.crmMeetings.length > 0) {
+            cachedCrmMeetings = snapshot.crmMeetings;
+            setCrmMeetings(snapshot.crmMeetings);
+            hasRequestedMeetingData.current = true;
+        }
+    }, []);
+
+    const formatCrmDeltaSummaryFa = useCallback((parts: {
+        usersAdded: number;
+        usersUpdated: number;
+        callLogsAdded: number;
+        journalsChanged: number;
+        meetingsChanged: number;
+        voipLegsAdded?: number;
+        skippedStatic?: boolean;
+    }): string => {
+        const items: string[] = [];
+        const totalLeadChanges = parts.usersAdded + parts.usersUpdated;
+        if (totalLeadChanges > 0) items.push(`${totalLeadChanges.toLocaleString('fa-IR')} سرنخ جدید/ویرایش`);
+        if (parts.callLogsAdded > 0) items.push(`${parts.callLogsAdded.toLocaleString('fa-IR')} تماس CRM جدید`);
+        if (parts.journalsChanged > 0) items.push(`${parts.journalsChanged.toLocaleString('fa-IR')} یادداشت/نظرسنجی`);
+        if (parts.meetingsChanged > 0) items.push(`${parts.meetingsChanged.toLocaleString('fa-IR')} جلسه`);
+        if ((parts.voipLegsAdded || 0) > 0) items.push(`${(parts.voipLegsAdded || 0).toLocaleString('fa-IR')} رکورد جدید VoIP`);
+
+        if (items.length === 0) {
+            return parts.skippedStatic
+                ? 'اطلاعات به‌روز است (بدون تغییر جدید؛ درخواست تکراری ارسال نشد)'
+                : 'کش با سرور همگام‌سازی شد (بدون تغییر جدید)';
+        }
+        return `تغییرات اعمال‌شده: ${items.join(' • ')}`;
+    }, []);
+
+    const runCrmIncrementalSync = useCallback(async (options?: { forceFull?: boolean; silent?: boolean; itemsLimit?: ItemsLimitType }) => {
+        if (isIncrementalSyncingRef.current) return null;
+        isIncrementalSyncingRef.current = true;
+        setIsIncrementalSyncing(true);
+        setError(null);
+
+        const targetLimit = options?.itemsLimit ?? filtersRef.current.itemsLimit;
+        const forceFull = Boolean(options?.forceFull);
+        const silent = Boolean(options?.silent);
+
+        try {
+            const { snapshot, delta } = await syncCrmWorkspaceIncremental(crmSnapshotRef.current, {
+                itemsLimit: targetLimit,
+                forceFull,
+                includeFilterOptions: hasRequestedFilterOptions.current,
+                includeActivity: hasRequestedActivityData.current,
+                includeMeetings: hasRequestedMeetingData.current,
+                includeSurveys: hasRequestedSurveyData.current,
+                includeCarsAndConditions: cars.length > 0 || conditions.length > 0,
+            });
+            applyCrmSnapshotToState(snapshot, targetLimit, !hasActiveServerFilters(filtersRef.current));
+            setCrmStatus({ activeViews: [], locks: [] });
+            setLoadedFromCache(false);
+
+            const summaryText = formatCrmDeltaSummaryFa({
+                usersAdded: delta.usersAdded,
+                usersUpdated: delta.usersUpdated,
+                callLogsAdded: delta.callLogsAdded,
+                journalsChanged: delta.journalsChanged,
+                meetingsChanged: delta.meetingsChanged,
+                skippedStatic: delta.skippedStaticRequests,
+            });
+            setLastDeltaInfo(summaryText);
+            if (!silent) {
+                showToast(forceFull ? 'بازسازی کامل کش CRM با موفقیت انجام شد' : summaryText, 'success');
+            }
+            return { snapshot, delta };
+        } catch (err) {
+            if (!crmSnapshotRef.current) {
+                setError('خطا در دریافت اطلاعات');
+            }
+            if (!silent) {
+                showToast(crmSnapshotRef.current ? 'خطا در بروزرسانی از سرور؛ نمایش آخرین نسخه کش' : 'خطا در دریافت اطلاعات', 'error');
+            }
+            return null;
+        } finally {
+            isIncrementalSyncingRef.current = false;
+            setIsIncrementalSyncing(false);
+        }
+    }, [applyCrmSnapshotToState, formatCrmDeltaSummaryFa, cars.length, conditions.length]);
+
+    const fetchInitialData = useCallback(async () => {
+        await runCrmIncrementalSync({ forceFull: false, silent: true });
+    }, [runCrmIncrementalSync]);
 
     // 2. On-demand loader for items in "فیلترهای بیشتر" (references & staffUsers)
     // Only triggered when user clicks/focuses on "فیلترهای بیشتر"
@@ -249,6 +399,16 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             } else if (cachedStaffUsers) {
                 setStaffUsers(cachedStaffUsers);
             }
+            patchCrmAuxCache(
+                crmSnapshotRef.current,
+                {
+                    references: cachedReferences || [],
+                    staffUsers: cachedStaffUsers || [],
+                },
+                true
+            ).then((snap) => {
+                if (snap) crmSnapshotRef.current = snap;
+            });
         } catch (err) {
             console.error('Error loading filter options:', err);
         } finally {
@@ -278,6 +438,9 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             cachedCustomerJournals = journals;
             setCallLogs(calls);
             setCustomerJournals(journals);
+            patchCrmAuxCache(crmSnapshotRef.current, { callLogs: calls as CrmCallLog[], customerJournals: journals as CustomerJournal[] }).then((snap) => {
+                if (snap) crmSnapshotRef.current = snap;
+            });
         } catch (err) {
             console.error('Error loading activity logs:', err);
         } finally {
@@ -307,6 +470,9 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             cachedCustomerJournals = journals;
             setCrmMeetings(meetings);
             setCustomerJournals(journals);
+            patchCrmAuxCache(crmSnapshotRef.current, { crmMeetings: meetings as CrmMeeting[], customerJournals: journals as CustomerJournal[] }).then((snap) => {
+                if (snap) crmSnapshotRef.current = snap;
+            });
         } catch (err) {
             console.error('Error loading meeting logs:', err);
         } finally {
@@ -334,6 +500,9 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             const journals = await getAllCustomerJournals().catch(() => []);
             cachedCustomerJournals = journals;
             setCustomerJournals(journals);
+            patchCrmAuxCache(crmSnapshotRef.current, { customerJournals: journals as CustomerJournal[] }).then((snap) => {
+                if (snap) crmSnapshotRef.current = snap;
+            });
         } catch (err) {
             console.error('Error loading customer journals for surveys:', err);
         } finally {
@@ -341,9 +510,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         }
     }, []);
 
-    // Silently preload customer journals on CRM mount so "دارای نظرسنجی" filter & counts work right from the start
+    // Refresh customer journals only when notified of journal mutations (initial load comes from IndexedDB hydration)
     useEffect(() => {
-        loadSurveyData(false);
         const handleJournalsUpdated = () => {
             cachedCustomerJournals = null;
             loadSurveyData(true);
@@ -352,7 +520,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         return () => window.removeEventListener('crm_customer_journals_updated', handleJournalsUpdated);
     }, [loadSurveyData]);
 
-    // 5. Lazy-load cars & conditions ONLY when a modal needing them opens
+    // 5. Lazy-load cars & conditions ONLY when a modal needing them opens (respecting IndexedDB cache)
     const loadCarsAndConditions = useCallback(async () => {
         if (cars.length > 0 && conditions.length > 0) return;
         if (cachedCars && cachedConditions) {
@@ -370,6 +538,9 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             cachedConditions = conditionsData;
             setCars(carsData);
             setConditions(conditionsData);
+            patchCrmAuxCache(crmSnapshotRef.current, { cars: carsData, conditions: conditionsData }, true).then((snap) => {
+                if (snap) crmSnapshotRef.current = snap;
+            });
         } catch (err) {
             console.error('Error loading cars & conditions:', err);
         }
@@ -435,9 +606,10 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 if (prev === null) return null;
                 if (prev <= 1) {
                     setIsRefreshing(true);
+                    const isFiltered = hasActiveServerFilters(filters);
                     const usersParams: GetUsersParams = {
                         search: filters.query || undefined,
-                        items: filters.itemsLimit,
+                        items: isFiltered ? filters.itemsLimit : 50, // Lightweight 50-row delta sync when unfiltered!
                         Province: filters.province && filters.province !== 'all' ? filters.province : undefined,
                         City: filters.city && filters.city !== 'all' ? filters.city : undefined,
                         reference: filters.reference && filters.reference !== 'all' ? filters.reference : undefined,
@@ -457,9 +629,20 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                         refreshPromises.push(getCrmMeetings().catch(() => []));
                     }
 
-                    Promise.all(refreshPromises).then(([usersData, callsData, journalsData, meetingsData]) => {
-                        setUsers(usersData);
+                    Promise.all(refreshPromises).then(async ([usersData, callsData, journalsData, meetingsData]) => {
                         setCrmStatus({ activeViews: [], locks: [] });
+                        const updatedSnap = await upsertUsersIntoCrmCache(crmSnapshotRef.current, usersData);
+                        if (updatedSnap) {
+                            crmSnapshotRef.current = updatedSnap;
+                            setLastSyncedMs(updatedSnap.updatedAtMs);
+                        }
+                        if (isFiltered) {
+                            setUsers(usersData);
+                        } else if (updatedSnap) {
+                            setUsers(sliceUsersForLimit(updatedSnap.users, filters.itemsLimit));
+                        } else {
+                            setUsers(usersData);
+                        }
                         if (callsData) {
                             cachedCallLogs = callsData;
                             setCallLogs(callsData);
@@ -471,6 +654,14 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                         if (meetingsData) {
                             cachedCrmMeetings = meetingsData;
                             setCrmMeetings(meetingsData);
+                        }
+                        if (callsData || journalsData || meetingsData) {
+                            const auxSnap = await patchCrmAuxCache(crmSnapshotRef.current, {
+                                ...(callsData ? { callLogs: callsData } : {}),
+                                ...(journalsData ? { customerJournals: journalsData } : {}),
+                                ...(meetingsData ? { crmMeetings: meetingsData } : {}),
+                            });
+                            if (auxSnap) crmSnapshotRef.current = auxSnap;
                         }
                     }).catch(err => {
                         console.error("Auto refresh failed", err);
@@ -487,10 +678,15 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         return () => clearInterval(timer);
     }, [nextRefreshCountdown, getIntervalSeconds, filters]);
 
-    // Manual Refresh handler
+    // Manual Refresh handler (uses incremental delta sync when unfiltered)
     const handleManualRefresh = useCallback(async () => {
         setIsRefreshing(true);
         try {
+            if (!hasActiveServerFilters(filters)) {
+                await runCrmIncrementalSync({ forceFull: false, silent: false, itemsLimit: filters.itemsLimit });
+                return;
+            }
+
             const usersParams: GetUsersParams = {
                 search: filters.query || undefined,
                 items: filters.itemsLimit,
@@ -502,11 +698,12 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 lastEditedBy: filters.lastEditedBy && filters.lastEditedBy !== 'all' ? filters.lastEditedBy : undefined,
             };
 
-            const promises: Promise<any>[] = [
-                getUsers(usersParams)
-            ];
+            const now = Date.now();
+            const isStaticFresh = Boolean(crmSnapshotRef.current && now - (crmSnapshotRef.current.staticSyncedAtMs || 0) <= CRM_STATIC_TTL_MS);
 
-            if (hasRequestedFilterOptions.current) {
+            const promises: Promise<any>[] = [getUsers(usersParams)];
+
+            if (hasRequestedFilterOptions.current && !isStaticFresh) {
                 promises.push(getReferences().catch(() => []));
                 promises.push(getStaffUsers().catch(() => []));
             }
@@ -523,9 +720,14 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             const results = await Promise.all(promises);
             setUsers(results[0]);
             setCrmStatus({ activeViews: [], locks: [] });
+            const mergedSnap = await upsertUsersIntoCrmCache(crmSnapshotRef.current, results[0]);
+            if (mergedSnap) {
+                crmSnapshotRef.current = mergedSnap;
+                setLastSyncedMs(mergedSnap.updatedAtMs);
+            }
 
             let curIdx = 1;
-            if (hasRequestedFilterOptions.current) {
+            if (hasRequestedFilterOptions.current && !isStaticFresh) {
                 const refs = results[curIdx++];
                 const staff = results[curIdx++];
                 cachedReferences = refs;
@@ -561,12 +763,19 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 setNextRefreshCountdown(secs);
             }
         }
-    }, [filters, getIntervalSeconds]);
+    }, [filters, getIntervalSeconds, runCrmIncrementalSync]);
 
-    // Refetch users with server-side query params when search, itemsLimit, or server filters change
+    // Refetch or serve from IndexedDB cache when search, itemsLimit, or server filters change
     useEffect(() => {
         if (isFirstMount.current) {
             isFirstMount.current = false;
+            return;
+        }
+        if (!isCacheHydrated) return;
+
+        // If unfiltered & cached snapshot already covers requested itemsLimit, serve immediately without hitting server!
+        if (!hasActiveServerFilters(filters) && isCacheCoveringItemsLimit(crmSnapshotRef.current, filters.itemsLimit)) {
+            setUsers(sliceUsersForLimit(crmSnapshotRef.current!.users, filters.itemsLimit));
             return;
         }
 
@@ -585,6 +794,13 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 };
                 const usersData = await getUsers(usersParams);
                 setUsers(usersData);
+                const updatedSnap = await upsertUsersIntoCrmCache(crmSnapshotRef.current, usersData, {
+                    itemsLimit: hasActiveServerFilters(filters) ? undefined : filters.itemsLimit,
+                });
+                if (updatedSnap) {
+                    crmSnapshotRef.current = updatedSnap;
+                    setLastSyncedMs(updatedSnap.updatedAtMs);
+                }
             } catch (err) {
                 console.error("Failed to fetch filtered users from server", err);
             } finally {
@@ -594,6 +810,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
 
         return () => clearTimeout(timer);
     }, [
+        isCacheHydrated,
         filters.query,
         filters.itemsLimit,
         filters.province,
@@ -604,9 +821,57 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         filters.lastEditedBy
     ]);
 
+    // Initial mount: hydrate instantly from IndexedDB cache; only query server incrementally if stale or empty
     useEffect(() => {
-        fetchInitialData();
-    }, [fetchInitialData]);
+        let cancelled = false;
+        const initCrmCache = async () => {
+            try {
+                const cached = await loadCrmWorkspaceCache();
+                if (cancelled) return;
+
+                if (Object.keys(cached.telephonyByPhone10).length > 0) {
+                    cachedTelephonyLogsByPhone10 = {
+                        ...cachedTelephonyLogsByPhone10,
+                        ...cached.telephonyByPhone10,
+                    };
+                    setTelephonyLogsByPhone10(cachedTelephonyLogsByPhone10);
+                    setVoipMetaByPhone10(cached.voipMetaByPhone10);
+                }
+
+                if (cached.snapshot && cached.snapshot.users.length > 0 && isCacheCoveringItemsLimit(cached.snapshot, filtersRef.current.itemsLimit)) {
+                    applyCrmSnapshotToState(cached.snapshot, filtersRef.current.itemsLimit, true);
+                    setLoadedFromCache(true);
+                    setLoading(false);
+                    setIsCacheHydrated(true);
+
+                    const ageMs = Date.now() - (cached.snapshot.updatedAtMs || 0);
+                    if (ageMs < CRM_AUTO_FRESH_MS) {
+                        setLastDeltaInfo('بارگذاری فوری از کش مرورگر (بدون ارسال درخواست به سرور)');
+                        return;
+                    }
+
+                    // Background lightweight delta sync when cache is older than 3 minutes
+                    await runCrmIncrementalSync({ forceFull: false, silent: true });
+                    return;
+                }
+
+                setIsCacheHydrated(true);
+                setLoading(true);
+                await runCrmIncrementalSync({ forceFull: true, silent: true });
+            } finally {
+                if (!cancelled) {
+                    setLoading(false);
+                    setIsCacheHydrated(true);
+                }
+            }
+        };
+
+        initCrmCache();
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     useEffect(() => {
         const handleRefresh = () => {
@@ -1082,11 +1347,13 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         const phone10 = normalizePhone10(phoneNumber);
         if (!phone10) return;
         const safeLogs = Array.isArray(logs) ? logs : [];
-        cachedTelephonyLogsByPhone10[phone10] = safeLogs;
-        setTelephonyLogsByPhone10((prev) => ({
-            ...prev,
-            [phone10]: safeLogs,
-        }));
+        mergeAndSaveVoipBatch(cachedTelephonyLogsByPhone10, [
+            { phone10, rawPhone: phoneNumber, logs: safeLogs },
+        ]).then(({ updatedMap, updatedMeta }) => {
+            cachedTelephonyLogsByPhone10 = { ...cachedTelephonyLogsByPhone10, ...updatedMap };
+            setTelephonyLogsByPhone10((prev) => ({ ...prev, ...updatedMap }));
+            setVoipMetaByPhone10((prev) => ({ ...prev, ...updatedMeta }));
+        });
     }, []);
 
     const loadSinglePhoneAnalytics = useCallback(async (phone: string) => {
@@ -1105,11 +1372,12 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 ensureStaffUsersLoaded(),
             ]);
             const safeLogs = Array.isArray(logs) ? logs : [];
-            cachedTelephonyLogsByPhone10[phone10] = safeLogs;
-            setTelephonyLogsByPhone10((prev) => ({
-                ...prev,
-                [phone10]: safeLogs,
-            }));
+            const { updatedMap, updatedMeta } = await mergeAndSaveVoipBatch(cachedTelephonyLogsByPhone10, [
+                { phone10, rawPhone: phone, logs: safeLogs },
+            ]);
+            cachedTelephonyLogsByPhone10 = { ...cachedTelephonyLogsByPhone10, ...updatedMap };
+            setTelephonyLogsByPhone10((prev) => ({ ...prev, ...updatedMap }));
+            setVoipMetaByPhone10((prev) => ({ ...prev, ...updatedMeta }));
         } finally {
             setLoadingPhone10Set((prev) => {
                 const next = new Set(prev);
@@ -1119,8 +1387,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         }
     }, [ensureStaffUsersLoaded]);
 
-    const loadUsersPhoneAnalytics = useCallback(async (targetUsers: User[], onlyMissing = false) => {
-        if (isBatchAnalyticsLoading) return;
+    const loadUsersPhoneAnalytics = useCallback(async (targetUsers: User[], onlyMissing = false): Promise<number> => {
+        if (isBatchAnalyticsLoading) return 0;
         const distinctPhones = new Map<string, string>();
         targetUsers.forEach((u) => {
             const p10 = normalizePhone10(u.Number);
@@ -1130,10 +1398,11 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         });
 
         const queue = Array.from(distinctPhones.entries());
-        if (queue.length === 0) return;
+        if (queue.length === 0) return 0;
 
         setIsBatchAnalyticsLoading(true);
         setBatchAnalyticsProgress({ done: 0, total: queue.length });
+        let totalNewLegs = 0;
 
         try {
             await ensureStaffUsersLoaded();
@@ -1151,23 +1420,31 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 const results = await Promise.allSettled(
                     chunk.map(async ([p10, rawNum]) => {
                         const logs = await getTelephonyCallLogs(rawNum).catch(() => [] as TelephonyCallLog[]);
-                        return { p10, logs: Array.isArray(logs) ? logs : [] };
+                        return { p10, rawNum, logs: Array.isArray(logs) ? logs : [] };
                     })
                 );
 
-                const chunkMap: Record<string, TelephonyCallLog[]> = {};
+                const incomingEntries: Array<{ phone10: string; rawPhone: string; logs: TelephonyCallLog[] }> = [];
                 results.forEach((res, idx) => {
-                    const p10 = chunk[idx][0];
+                    const [p10, rawNum] = chunk[idx];
                     if (res.status === 'fulfilled') {
-                        chunkMap[res.value.p10] = res.value.logs;
-                        cachedTelephonyLogsByPhone10[res.value.p10] = res.value.logs;
+                        incomingEntries.push({ phone10: res.value.p10, rawPhone: res.value.rawNum, logs: res.value.logs });
                     } else if (!cachedTelephonyLogsByPhone10[p10]) {
-                        chunkMap[p10] = [];
-                        cachedTelephonyLogsByPhone10[p10] = [];
+                        incomingEntries.push({ phone10: p10, rawPhone: rawNum, logs: [] });
                     }
                 });
 
-                setTelephonyLogsByPhone10((prev) => ({ ...prev, ...chunkMap }));
+                if (incomingEntries.length > 0) {
+                    const { updatedMap, updatedMeta, newLegsAdded } = await mergeAndSaveVoipBatch(
+                        cachedTelephonyLogsByPhone10,
+                        incomingEntries
+                    );
+                    totalNewLegs += newLegsAdded;
+                    cachedTelephonyLogsByPhone10 = { ...cachedTelephonyLogsByPhone10, ...updatedMap };
+                    setTelephonyLogsByPhone10((prev) => ({ ...prev, ...updatedMap }));
+                    setVoipMetaByPhone10((prev) => ({ ...prev, ...updatedMeta }));
+                }
+
                 setLoadingPhone10Set((prev) => {
                     const next = new Set(prev);
                     chunk.forEach(([p10]) => next.delete(p10));
@@ -1180,7 +1457,55 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         } finally {
             setIsBatchAnalyticsLoading(false);
         }
+        return totalNewLegs;
     }, [isBatchAnalyticsLoading, ensureStaffUsersLoaded]);
+
+    const handleCombinedIncrementalUpdate = useCallback(async () => {
+        const crmRes = await runCrmIncrementalSync({ forceFull: false, silent: true });
+        let voipNewLegs = 0;
+        if (Object.keys(voipMetaByPhone10).length > 0 && users.length > 0) {
+            const deltaVoipTargets = selectDeltaVoipUsers(users, voipMetaByPhone10, {
+                mode: 'delta',
+                batchSize: 20,
+            });
+            if (deltaVoipTargets.length > 0) {
+                voipNewLegs = await loadUsersPhoneAnalytics(deltaVoipTargets, false);
+            }
+        }
+        if (crmRes) {
+            const text = formatCrmDeltaSummaryFa({
+                usersAdded: crmRes.delta.usersAdded,
+                usersUpdated: crmRes.delta.usersUpdated,
+                callLogsAdded: crmRes.delta.callLogsAdded,
+                journalsChanged: crmRes.delta.journalsChanged,
+                meetingsChanged: crmRes.delta.meetingsChanged,
+                voipLegsAdded: voipNewLegs,
+                skippedStatic: crmRes.delta.skippedStaticRequests,
+            });
+            setLastDeltaInfo(text);
+            showToast(text, 'success');
+        }
+    }, [runCrmIncrementalSync, voipMetaByPhone10, users, loadUsersPhoneAnalytics, formatCrmDeltaSummaryFa]);
+
+    const handleClearCrmCache = useCallback(async () => {
+        await clearCrmWorkspaceCache();
+        cachedReferences = null;
+        cachedStaffUsers = null;
+        cachedCars = null;
+        cachedConditions = null;
+        cachedCallLogs = null;
+        cachedCustomerJournals = null;
+        cachedCrmMeetings = null;
+        cachedTelephonyLogsByPhone10 = {};
+        setTelephonyLogsByPhone10({});
+        setVoipMetaByPhone10({});
+        crmSnapshotRef.current = null;
+        setLoadedFromCache(false);
+        setLastSyncedMs(null);
+        setLastDeltaInfo('کش مرورگر پاک شد — در حال دریافت نسخه تازه...');
+        await runCrmIncrementalSync({ forceFull: true, silent: true });
+        showToast('کش مرورگر CRM پاک شد و اطلاعات تازه دریافت گردید.', 'success');
+    }, [runCrmIncrementalSync]);
 
     const showToast = (message: string, type: 'success' | 'error') => {
         setToast({ message, type });
@@ -1430,7 +1755,18 @@ ${savedUser.failExplanation ? `توضیحات تکمیلی: ${savedUser.failExpl
             
             setIsModalOpen(false);
             setCurrentUser(null);
-            fetchInitialData();
+            setUsers((prev) => {
+                const exists = prev.some((u) => Number(u.id) === Number(savedUser.id));
+                return exists
+                    ? prev.map((u) => (Number(u.id) === Number(savedUser.id) ? savedUser : u))
+                    : [savedUser, ...prev];
+            });
+            upsertUsersIntoCrmCache(crmSnapshotRef.current, [savedUser]).then((snap) => {
+                if (snap) {
+                    crmSnapshotRef.current = snap;
+                    setLastSyncedMs(snap.updatedAtMs);
+                }
+            });
         } catch (err) {
             showToast('عملیات با خطا مواجه شد', 'error');
         }
@@ -1491,6 +1827,9 @@ ${savedUser.failExplanation ? `توضیحات تکمیلی: ${savedUser.failExpl
             if (modalFullUser && Number(modalFullUser.id) === targetId) {
                 setModalFullUser(finalUser);
             }
+            upsertUsersIntoCrmCache(crmSnapshotRef.current, [finalUser]).then((snap) => {
+                if (snap) crmSnapshotRef.current = snap;
+            });
 
             // If it is a LOST deal, also register a customer journal/report and call log for the timeline
             if (newStatus === LeadStatus.LOST && failReason) {
@@ -1527,12 +1866,16 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
 
     const confirmDelete = async () => {
         if (userToDelete !== null) {
+            const deletedId = userToDelete;
             try {
-                await deleteUser(userToDelete);
+                await deleteUser(deletedId);
                 showToast('کاربر با موفقیت حذف شد', 'success');
                 setIsDeleteModalOpen(false);
                 setUserToDelete(null);
-                fetchInitialData();
+                setUsers((prev) => prev.filter((u) => Number(u.id) !== Number(deletedId)));
+                removeUserFromCrmCache(crmSnapshotRef.current, deletedId).then((snap) => {
+                    if (snap) crmSnapshotRef.current = snap;
+                });
             } catch (err) {
                 showToast('حذف کاربر با خطا مواجه شد', 'error');
             }
@@ -1823,6 +2166,72 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             </button>
                         </div>
                     </div>
+
+                    {/* Browser Cache & Incremental Delta Sync Bar */}
+                    <div className="bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-extrabold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-900/30 border border-teal-200 dark:border-teal-800 px-2.5 py-1 rounded-lg">
+                                <Database className="w-3.5 h-3.5" />
+                                کش مرورگر CRM فعال (IndexedDB)
+                            </span>
+                            {loadedFromCache && (
+                                <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-md">
+                                    <Zap className="w-3 h-3" />
+                                    بارگذاری فوری از کش
+                                </span>
+                            )}
+                            <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                                {(crmSnapshotRef.current?.users.length ?? users.length).toLocaleString('fa-IR')} سرنخ کش‌شده
+                                {Object.keys(telephonyLogsByPhone10).length > 0 && ` • ${Object.keys(telephonyLogsByPhone10).length.toLocaleString('fa-IR')} شماره VoIP`}
+                            </span>
+                            {lastSyncedMs && (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                    آخرین همگام‌سازی: {new Date(lastSyncedMs).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                            )}
+                            {lastDeltaInfo && (
+                                <span className="text-sky-700 dark:text-sky-300 font-medium">
+                                    | {lastDeltaInfo}
+                                </span>
+                            )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={handleCombinedIncrementalUpdate}
+                                disabled={isIncrementalSyncing || isBatchAnalyticsLoading}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-sm disabled:opacity-50 transition-colors"
+                                title="فقط تغییرات جدید سرنخ‌ها و تماس‌ها از سرور دریافت و به کش اضافه می‌شود"
+                            >
+                                {(isIncrementalSyncing || isBatchAnalyticsLoading) ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                )}
+                                بروزرسانی تغییرات جدید
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => runCrmIncrementalSync({ forceFull: true, silent: false })}
+                                disabled={isIncrementalSyncing}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                                title="دریافت کامل تمام داده‌ها و بازنویسی کش"
+                            >
+                                بازسازی کامل کش
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleClearCrmCache}
+                                disabled={isIncrementalSyncing}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 disabled:opacity-50 transition-colors"
+                                title="حذف کش مرورگر و بارگذاری تازه"
+                            >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                پاک کردن کش
+                            </button>
+                        </div>
+                    </div>
                     <UserFilterPanel
                         filters={filters}
                         onFilterChange={(newFilters: any) => setFilters(prev => ({...prev, ...newFilters}))}
@@ -1937,7 +2346,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                     onClose={() => setIsImportModalOpen(false)}
                     existingUsers={users}
                     onImportSuccess={() => {
-                        fetchInitialData();
+                        runCrmIncrementalSync({ forceFull: true, silent: true });
                     }}
                 />
             )}
@@ -1981,6 +2390,9 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                         if (selectedLead && selectedLead.id === updatedUser.id) {
                             setSelectedLead(updatedUser);
                         }
+                        upsertUsersIntoCrmCache(crmSnapshotRef.current, [updatedUser]).then((snap) => {
+                            if (snap) crmSnapshotRef.current = snap;
+                        });
                     }}
                 />
             )}

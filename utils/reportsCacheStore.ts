@@ -54,7 +54,7 @@ export interface CrmSyncDeltaSummary {
 
 // --- Deterministic Fingerprints & Incremental Merge Helpers ---
 
-const getUserFingerprint = (u: User): string =>
+export const getUserFingerprint = (u: User): string =>
     [
         u.id,
         u.FullName || '',
@@ -93,7 +93,7 @@ const getVoipLatestMs = (logs: TelephonyCallLog[]): number => {
     return maxMs;
 };
 
-const mergeUsersIncremental = (
+export const mergeUsersIncremental = (
     existing: User[],
     incoming: User[],
     replaceMissing: boolean
@@ -137,7 +137,7 @@ const mergeUsersIncremental = (
     };
 };
 
-const mergeCallLogsIncremental = (
+export const mergeCallLogsIncremental = (
     existing: CrmCallLog[],
     incoming: CrmCallLog[]
 ): { merged: CrmCallLog[]; added: number } => {
@@ -157,7 +157,7 @@ const mergeCallLogsIncremental = (
     return { merged: Array.from(map.values()), added };
 };
 
-const diffBySerializedId = <T extends { id?: string | number }>(
+export const diffBySerializedId = <T extends { id?: string | number }>(
     prev: T[],
     next: T[]
 ): { merged: T[]; changedCount: number } => {
@@ -178,6 +178,30 @@ const diffBySerializedId = <T extends { id?: string | number }>(
     });
 
     return { merged: next, changedCount };
+};
+
+export const loadVoipLogsFromCache = async (): Promise<{
+    telephonyByPhone10: Record<string, TelephonyCallLog[]>;
+    voipMetaByPhone10: Record<string, VoipCacheMeta>;
+}> => {
+    try {
+        const voipRows = await db.voipPhoneLogs.toArray();
+        const telephonyByPhone10: Record<string, TelephonyCallLog[]> = {};
+        const voipMetaByPhone10: Record<string, VoipCacheMeta> = {};
+
+        for (const row of voipRows) {
+            if (!row.phone10) continue;
+            telephonyByPhone10[row.phone10] = Array.isArray(row.logs) ? row.logs : [];
+            voipMetaByPhone10[row.phone10] = {
+                latestCallMs: row.latestCallMs || 0,
+                updatedAtMs: row.updatedAtMs || 0,
+            };
+        }
+        return { telephonyByPhone10, voipMetaByPhone10 };
+    } catch (e) {
+        console.warn('IndexedDB VoIP cache read failed:', e);
+        return { telephonyByPhone10: {}, voipMetaByPhone10: {} };
+    }
 };
 
 // --- IndexedDB Persistence Operations ---

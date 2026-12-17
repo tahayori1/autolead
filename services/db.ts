@@ -12,6 +12,7 @@ import type {
     TelephonyCallLog,
     User,
 } from '../types';
+import type { Reference } from './api';
 import type { UploadedIdentityDocument } from '../types/uploads';
 
 export interface CachedReportsCrmSnapshot {
@@ -30,6 +31,23 @@ export interface CachedReportsCrmSnapshot {
     fullUsersSyncedAtMs: number;
 }
 
+export interface CachedCrmWorkspaceSnapshot {
+    key: string; // 'crm_main'
+    users: User[];
+    cars: Car[];
+    conditions: CarSaleCondition[];
+    references: Reference[];
+    staffUsers: StaffUser[];
+    callLogs: CrmCallLog[];
+    customerJournals: CustomerJournal[];
+    crmMeetings: CrmMeeting[];
+    cachedItemsLimit: number | 'all';
+    hasAllUsers: boolean;
+    updatedAtMs: number;
+    staticSyncedAtMs: number;
+    auxSyncedAtMs: number;
+}
+
 export interface CachedVoipPhoneEntry {
     phone10: string;
     rawPhone: string;
@@ -44,6 +62,7 @@ const db = new Dexie('AutoLeadDB') as Dexie & {
     leadMessages: Table<LeadMessage, number>;
     identityUploads: Table<UploadedIdentityDocument, string>;
     reportSnapshots: Table<CachedReportsCrmSnapshot, string>;
+    crmSnapshots: Table<CachedCrmWorkspaceSnapshot, string>;
     voipPhoneLogs: Table<CachedVoipPhoneEntry, string>;
 };
 
@@ -66,6 +85,16 @@ db.version(3).stores({
     leadMessages: '++id, number, createdAt',
     identityUploads: 'id, scopeKey, scopeType, scopeId, nationalCode, category, syncStatus, createdAt',
     reportSnapshots: 'key, updatedAtMs',
+    voipPhoneLogs: 'phone10, updatedAtMs, latestCallMs',
+});
+
+db.version(4).stores({
+    conditions: '++id, status, car_model, sale_type',
+    users: '++id, FullName, Number, CarModel, RegisterTime',
+    leadMessages: '++id, number, createdAt',
+    identityUploads: 'id, scopeKey, scopeType, scopeId, nationalCode, category, syncStatus, createdAt',
+    reportSnapshots: 'key, updatedAtMs',
+    crmSnapshots: 'key, updatedAtMs',
     voipPhoneLogs: 'phone10, updatedAtMs, latestCallMs',
 });
 
