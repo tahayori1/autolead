@@ -67,6 +67,8 @@ export const MENU_GROUPS_REGISTRY: MenuGroupDefinition[] = [
         description: 'درخواست‌ها، حضور و غیاب، انبارداری و جلسات داخلی',
         isCollapsible: true,
         items: [
+            { id: 'org-chart', label: 'چارت سازمانی', description: 'ساختار گرافیکی سلسله‌مراتب، سمت‌ها و اتصال نام و نام کاربری پرسنل' },
+            { id: 'activity-management', label: 'مدیریت و ثبت فعالیت‌ها', description: 'ثبت سریع وظایف، مأموریت‌ها و سنجش نفر-ساعت استاندارد ایران و جهانی' },
             { id: 'requests', label: 'درخواست‌های پرسنلی', description: 'سامانه جامع ثبت انواع درخواست‌ها' },
             { id: 'attendance', label: 'حضور و غیاب', description: 'کارکرد ماهانه و تردد پرسنل' },
             { id: 'storage-center', label: 'انبارداری و مصرفی', description: 'کنترل موجودی اقلام مصرفی و اداری' },

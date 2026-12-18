@@ -1,5 +1,8 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+    ActivityLogEntry,
+    ActivityProject,
+    ActivityTask,
     AdCampaign,
     Car,
     CarOrder,
@@ -8,6 +11,7 @@ import type {
     CrmMeeting,
     CustomerJournal,
     LeadMessage,
+    OrgChartNode,
     StaffUser,
     TelephonyCallLog,
     User,
@@ -64,6 +68,10 @@ const db = new Dexie('AutoLeadDB') as Dexie & {
     reportSnapshots: Table<CachedReportsCrmSnapshot, string>;
     crmSnapshots: Table<CachedCrmWorkspaceSnapshot, string>;
     voipPhoneLogs: Table<CachedVoipPhoneEntry, string>;
+    orgNodes: Table<OrgChartNode, string>;
+    activityProjects: Table<ActivityProject, string>;
+    activityTasks: Table<ActivityTask, string>;
+    activityLogs: Table<ActivityLogEntry, string>;
 };
 
 db.version(1).stores({
@@ -96,6 +104,20 @@ db.version(4).stores({
     reportSnapshots: 'key, updatedAtMs',
     crmSnapshots: 'key, updatedAtMs',
     voipPhoneLogs: 'phone10, updatedAtMs, latestCallMs',
+});
+
+db.version(5).stores({
+    conditions: '++id, status, car_model, sale_type',
+    users: '++id, FullName, Number, CarModel, RegisterTime',
+    leadMessages: '++id, number, createdAt',
+    identityUploads: 'id, scopeKey, scopeType, scopeId, nationalCode, category, syncStatus, createdAt',
+    reportSnapshots: 'key, updatedAtMs',
+    crmSnapshots: 'key, updatedAtMs',
+    voipPhoneLogs: 'phone10, updatedAtMs, latestCallMs',
+    orgNodes: 'id, parentId, department, username, staffUserId, level',
+    activityProjects: 'id, code, department, status',
+    activityTasks: 'id, code, projectId, department, assigneeUsername, status, assignedDateJalali',
+    activityLogs: 'id, taskId, projectId, department, username, dateJalali, approvalStatus',
 });
 
 export { db };

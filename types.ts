@@ -473,7 +473,9 @@ export type AppModule =
     | 'access-control'
     | 'collaboration'
     | 'collaboration-cars'
-    | 'storage-center';
+    | 'storage-center'
+    | 'org-chart'
+    | 'activity-management';
 
 export type ActionType = 'view' | 'add' | 'edit' | 'delete';
 
@@ -1476,7 +1478,117 @@ export interface GscReportUpload {
     notes?: string;
 }
 
+// --- Organizational Chart & Activity / Timesheet Management ---
 
+export type OrgEmploymentType = 'FULL_TIME' | 'PART_TIME' | 'CONTRACT' | 'INTERN';
 
+export interface OrgChartNode {
+    id: string;
+    parentId: string | null;
+    positionTitle: string; // سمت سازمانی
+    positionCode?: string; // کد سمت استاندارد
+    department: string; // واحد / دپارتمان
+    level: number; // 1 (viewer) .. 10 (CEO / Super Admin)
+    staffUserId?: number | string | null;
+    username?: string; // نام کاربری متصل
+    fullName?: string; // نام و نام خانوادگی متصل
+    roleTitle?: string;
+    roleId?: string;
+    mobile?: string;
+    color: string; // sky | indigo | emerald | amber | rose | purple | teal | slate
+    employmentType: OrgEmploymentType;
+    weeklyCapacityHours: number; // استاندارد قانون کار ایران: ۴۴ ساعت
+    quickTaskPresets: string[]; // برچسب‌های فعالیت سریع ویژه این سمت
+    isVacant?: boolean;
+    notes?: string;
+    createdAt: string;
+    updatedAt: string;
+}
 
+export type ActivityProjectCategory =
+    | 'OPERATIONAL'
+    | 'PROJECT'
+    | 'CAMPAIGN'
+    | 'MISSION'
+    | 'SUPPORT'
+    | 'IMPROVEMENT';
 
+export interface ActivityProject {
+    id: string;
+    code: string;
+    name: string;
+    department: string;
+    category: ActivityProjectCategory;
+    budgetHours: number;
+    status: 'ACTIVE' | 'PAUSED' | 'COMPLETED';
+    color: string;
+    ownerUsername?: string;
+    description?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export type ActivityTaskType =
+    | 'DAILY_DUTY'
+    | 'ASSIGNED_TASK'
+    | 'MISSION'
+    | 'PROJECT_MILESTONE'
+    | 'MEETING';
+
+export type ActivityTaskStatus = 'TODO' | 'IN_PROGRESS' | 'REVIEW' | 'DONE' | 'BLOCKED';
+export type ActivityTaskPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+
+export interface ActivityTask {
+    id: string;
+    code: string;
+    title: string;
+    description?: string;
+    projectId: string;
+    department: string;
+    taskType: ActivityTaskType;
+    priority: ActivityTaskPriority;
+    status: ActivityTaskStatus;
+    assigneeUsername: string;
+    assigneeFullName: string;
+    assigneePosition?: string;
+    assignedByUsername?: string;
+    assignedByFullName?: string;
+    assignedDateJalali: string; // jYYYY/jMM/jDD
+    dueDateJalali?: string; // jYYYY/jMM/jDD
+    estimatedMinutes: number;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export type ActivityLogType = 'TASK' | 'MISSION' | 'MEETING' | 'SUPPORT' | 'FOLLOW_UP';
+export type ActivityWorkLocation = 'ONSITE' | 'FIELD_MISSION' | 'REMOTE';
+export type ActivityApprovalStatus = 'APPROVED' | 'PENDING' | 'REVISION_NEEDED';
+
+export interface ActivityLogEntry {
+    id: string;
+    taskId?: string;
+    taskCode?: string;
+    taskTitle: string;
+    projectId: string;
+    department: string;
+    activityType: ActivityLogType;
+    username: string;
+    fullName: string;
+    positionTitle?: string;
+    dateJalali: string; // jYYYY/jMM/jDD
+    startTime?: string; // HH:mm
+    endTime?: string; // HH:mm
+    durationMinutes: number; // دقیق بر حسب دقیقه برای محاسبه دقیق نفر-ساعت
+    workLocation: ActivityWorkLocation;
+    isOvertime?: boolean;
+    status: 'COMPLETED' | 'IN_PROGRESS' | 'NEEDS_FOLLOWUP';
+    approvalStatus: ActivityApprovalStatus;
+    approvedByUsername?: string;
+    approvedAt?: string;
+    note?: string;
+    source?: 'MANUAL' | 'VOIP_AUTO';
+    voipCallCount?: number;
+    voipTalkSeconds?: number;
+    createdAt: string;
+    updatedAt: string;
+}

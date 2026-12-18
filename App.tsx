@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { getHiddenMenuItems, MANDATORY_MENU_ITEMS } from './utils/menuConfig';
 
-import { Wallet, Clock, Sparkles, Layers, Phone, Info, Boxes, RefreshCw, FileText, Megaphone, Landmark, Bot, Store, Car, FileSpreadsheet, Compass, MessageSquare, Globe } from 'lucide-react';
+import { Wallet, Clock, Sparkles, Layers, Phone, Info, Boxes, RefreshCw, FileText, Megaphone, Landmark, Bot, Store, Car, FileSpreadsheet, Compass, MessageSquare, Globe, Network, ClipboardCheck } from 'lucide-react';
 import HomePage from './pages/HomePage';
 import AiAssistantPage from './pages/AiAssistantPage';
 import ConditionsPage from './pages/ConditionsPage';
@@ -39,6 +39,8 @@ import StorageCenterPage from './pages/StorageCenterPage';
 import RequestsHubPage from './pages/RequestsHubPage';
 import OperatorCallScoresPage from './pages/OperatorCallScoresPage';
 import MarketingStrategyPage from './pages/MarketingStrategyPage';
+import OrgChartPage from './pages/OrgChartPage';
+import ActivityManagementPage from './pages/ActivityManagementPage';
 import Spinner from './components/Spinner';
 import { LogoutIcon } from './components/icons/LogoutIcon';
 import { SettingsIcon } from './components/icons/SettingsIcon';
@@ -68,7 +70,7 @@ import { getMyProfile, recordUserActivity, sendLiveHeartbeatPulse } from './serv
 import type { MyProfile } from './types';
 import AutoRefreshWidget, { REFRESH_OPTIONS, formatRemainingTime } from './components/AutoRefreshWidget';
 
-export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'about';
+export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
 
 interface MenuItemProps {
     label: string;
@@ -317,6 +319,8 @@ const App: React.FC = () => {
         { view: 'corrective-actions' as ActiveView, label: 'اقدامات اصلاحی', icon: <ClipboardCheckIcon className="w-5 h-5" /> },
         { view: 'meeting-minutes' as ActiveView, label: 'صورت‌جلسات اداری', icon: <CalendarIcon className="w-5 h-5" /> },
         { view: 'attendance' as ActiveView, label: 'حضور و غیاب', icon: <Clock className="w-5 h-5 text-emerald-500 font-bold" /> },
+        { view: 'org-chart' as ActiveView, label: 'چارت سازمانی', icon: <Network className="w-5 h-5 text-sky-500" /> },
+        { view: 'activity-management' as ActiveView, label: 'مدیریت فعالیت‌ها', icon: <ClipboardCheck className="w-5 h-5 text-emerald-500" /> },
         { view: 'requests' as ActiveView, label: 'درخواست‌ها', icon: <FileText className="w-5 h-5 text-amber-500" /> },
         { view: 'anonymous-feedback' as ActiveView, label: 'صندوق انتقادات', icon: <SpeakerphoneIcon className="w-5 h-5" /> },
         { view: 'my-profile' as ActiveView, label: 'پروفایل کاربری من', icon: <UserIcon className="w-5 h-5" /> },
@@ -362,6 +366,8 @@ const App: React.FC = () => {
             isCollapsible: true,
             icon: <CalendarIcon className="w-5 h-5" />,
             items: [
+                { view: 'org-chart' as ActiveView, label: 'چارت سازمانی', icon: <Network className="w-5 h-5 text-sky-500" /> },
+                { view: 'activity-management' as ActiveView, label: 'مدیریت و ثبت فعالیت‌ها', icon: <ClipboardCheck className="w-5 h-5 text-emerald-500" /> },
                 { view: 'requests' as ActiveView, label: 'درخواست‌ها', icon: <FileText className="w-5 h-5 text-amber-500" /> },
                 { view: 'attendance' as ActiveView, label: 'حضور و غیاب', icon: <Clock className="w-5 h-5 text-emerald-500 font-bold" /> },
                 { view: 'storage-center' as ActiveView, label: 'انبارداری', icon: <Boxes className="w-5 h-5 text-indigo-500" /> },
@@ -740,6 +746,18 @@ const App: React.FC = () => {
                 {activeView === 'collaboration' && <CollabShowroomsPage loggedInUser={currentUser} />}
                 {activeView === 'collaboration-cars' && <CollabCarsPage />}
                 {activeView === 'storage-center' && <StorageCenterPage />}
+                {activeView === 'org-chart' && (
+                    <OrgChartPage
+                        loggedInUser={currentUser}
+                        onNavigateToActivity={() => handleNavigate('activity-management')}
+                    />
+                )}
+                {activeView === 'activity-management' && (
+                    <ActivityManagementPage
+                        loggedInUser={currentUser}
+                        onNavigateToOrgChart={() => handleNavigate('org-chart')}
+                    />
+                )}
                 {activeView === 'about' && <AboutPage />}
             </main>
 

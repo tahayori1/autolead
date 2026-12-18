@@ -15,7 +15,9 @@ import {
     BarChart3, 
     Settings, 
     Check,
-    Landmark 
+    Landmark,
+    Network,
+    ClipboardCheck
 } from 'lucide-react';
 
 interface PermissionMatrixProps {
@@ -43,6 +45,8 @@ const MODULES: ModuleMeta[] = [
     { key: 'inventory', label: 'انبار و موجودی', description: 'رهگیری خودروهای موجود در پارکینگ', icon: <Warehouse className="w-4 h-4" />, category: 'inventory' },
     { key: 'announcements', label: 'اطلاعیه‌ها و بخشنامه‌ها', description: 'ابلاغیه‌ها و اطلاعیه‌های داخلی و فروش', icon: <Bell className="w-4 h-4" />, category: 'sales' },
     { key: 'attendance', label: 'حضور و غیاب، مرخصی و اضافه کار', description: 'تردد، کارکرد، مرخصی‌ها و اضافه کاری پرسنل', icon: <Clock className="w-4 h-4" />, category: 'hr' },
+    { key: 'org-chart', label: 'چارت سازمانی', description: 'ساختار گرافیکی سمت‌ها و اتصال نام و نام کاربری پرسنل', icon: <Network className="w-4 h-4" />, category: 'hr' },
+    { key: 'activity-management', label: 'مدیریت و ثبت فعالیت‌ها', description: 'ثبت سریع کارها، مأموریت‌ها، تایم‌شیت و نفر-ساعت پروژه‌ها', icon: <ClipboardCheck className="w-4 h-4" />, category: 'hr' },
     { key: 'reports', label: 'گزارشات و آمار', description: 'داشبوردهای مدیریتی و عملکردی', icon: <BarChart3 className="w-4 h-4" />, category: 'system' },
     { key: 'settings', label: 'تنظیمات سامانه', description: 'پیکربندی عمومی و دسترسی‌ها', icon: <Settings className="w-4 h-4" />, category: 'system' },
 ];

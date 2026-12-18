@@ -66,7 +66,9 @@ const MODULE_LABELS: Record<string, string> = {
     'zero-car-delivery': 'ورود و خروج خودروها',
     'settings': 'تنظیمات',
     'access-control': 'دسترسی‌ها',
-    'poll': 'نظرسنجی'
+    'poll': 'نظرسنجی',
+    'org-chart': 'چارت سازمانی',
+    'activity-management': 'مدیریت و ثبت فعالیت‌ها'
 };
 
 const getRoleColorBadge = (color?: string) => {
