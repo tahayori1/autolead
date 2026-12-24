@@ -1,13 +1,319 @@
 import express from "express";
 import path from "path";
-import { createServer as createViteServer } from "vite";
+import fs from "fs";
+import os from "os";
+
+const DEFAULT_API_BASE_URL =
+  "https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1";
+const DEFAULT_AI_CHAT_WEBHOOK_URL =
+  "https://api.hoseinikhodro.com/webhook/chatbot-customer";
+
+interface ServerCallLog {
+  id: string;
+  userId?: number;
+  customerName: string;
+  customerNumber: string;
+  callType: "INBOUND" | "OUTBOUND";
+  callStatus: "SUCCESSFUL" | "MISSED" | "NO_ANSWER" | "BUSY" | "REJECTED";
+  duration: number;
+  agentName: string;
+  followUpPhone?: string;
+  notes: string;
+  timestamp: string;
+}
+
+interface ServerSalaryAdvanceRequest {
+  id: number;
+  requesterName: string;
+  amount: number;
+  targetDate: string;
+  reason: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  createdAt: string;
+  notes?: string;
+}
+
+interface ServerLeaveRequest {
+  id: number;
+  requesterName: string;
+  type: "HOURLY" | "DAILY";
+  startDate: string;
+  endDate?: string;
+  hours?: number;
+  reason: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  createdAt: string;
+}
+
+interface PersistedState {
+  callLogs: ServerCallLog[];
+  salaryAdvances: ServerSalaryAdvanceRequest[];
+  leaveRequests: ServerLeaveRequest[];
+}
+
+const DEFAULT_SALARY_ADVANCES: ServerSalaryAdvanceRequest[] = [
+  {
+    id: 1,
+    requesterName: "امیررضا محمودی",
+    amount: 8000000,
+    targetDate: "2026-07-20",
+    reason: "پرداخت قسط بیمه بدنه خودرو شخصی و هزینه‌های درمانی خانواده",
+    status: "PENDING",
+    createdAt: "1405/03/25",
+  },
+  {
+    id: 2,
+    requesterName: "مریم اکبری",
+    amount: 5000000,
+    targetDate: "2026-07-18",
+    reason: "پیش‌پرداخت اجاره‌بهای منزل مسکونی و تمدید قرارداد سالانه",
+    status: "APPROVED",
+    createdAt: "1405/03/20",
+    notes: "مورد تایید است. از محل منابع تنخواه‌گردان دفتر مرکزی پرداخت شود.",
+  },
+  {
+    id: 3,
+    requesterName: "سید رضا علوی",
+    amount: 12000000,
+    targetDate: "2026-07-16",
+    reason: "خرید قطعات سخت‌افزاری کامپیوتر شخصی مورد استفاده در پروژه‌های شرکت",
+    status: "REJECTED",
+    createdAt: "1405/03/18",
+    notes: "با عرض معذرت، به دلیل نداشتن سقف کارکرد ماهیانه کافی در این دوره امکان پذیر نیست.",
+  },
+  {
+    id: 4,
+    requesterName: "محمد رضایی",
+    amount: 6000000,
+    targetDate: "2026-07-14",
+    reason: "هزینه‌های ثبت‌نام فرزند در کلاس‌های تابستانی و تهیه تجهیزات ورزشی",
+    status: "APPROVED",
+    createdAt: "1405/03/15",
+    notes: "توسط مدیریت عامل تایید شد.",
+  },
+];
+
+const DEFAULT_LEAVE_REQUESTS: ServerLeaveRequest[] = [
+  {
+    id: 1,
+    requesterName: "امیررضا محمودی",
+    type: "DAILY",
+    startDate: "2026-07-15",
+    endDate: "2026-07-17",
+    reason: "شرکت در مراسم سالگرد فوت پدربزرگ و سفر به شهرستان",
+    status: "PENDING",
+    createdAt: "1405/04/10",
+  },
+  {
+    id: 2,
+    requesterName: "مریم اکبری",
+    type: "HOURLY",
+    startDate: "2026-07-11",
+    hours: 3,
+    reason: "مراجعه به پزشک متخصص جهت پیگیری آزمایشات درمانی",
+    status: "APPROVED",
+    createdAt: "1405/04/05",
+  },
+  {
+    id: 3,
+    requesterName: "سید رضا علوی",
+    type: "DAILY",
+    startDate: "2026-07-01",
+    endDate: "2026-07-02",
+    reason: "امور اداری ثبت سند ملک مسکونی و حضور در دفترخانه",
+    status: "REJECTED",
+    createdAt: "1405/03/28",
+  },
+];
+
+const getLanAddresses = (port: number): string[] => {
+  const urls: string[] = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === "IPv4" && !net.internal) {
+        urls.push(`http://${net.address}:${port}`);
+      }
+    }
+  }
+  return urls;
+};
+
+const stripTrailingSlash = (url: string): string =>
+  String(url || "").trim().replace(/\/+$/, "");
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.argv.includes("--production");
+  const PORT = Number(process.env.PORT) || 3000;
+  const HOST = process.env.HOST || "0.0.0.0";
 
-  // Middleware
-  app.use(express.json());
+  const apiBaseUrl = stripTrailingSlash(
+    process.env.API_BASE_URL || DEFAULT_API_BASE_URL
+  );
+  const aiChatWebhookUrl = stripTrailingSlash(
+    process.env.AI_CHAT_WEBHOOK_URL || DEFAULT_AI_CHAT_WEBHOOK_URL
+  );
+  const enableProxy =
+    String(process.env.ENABLE_API_PROXY || "").toLowerCase() === "true";
+  const intranetMode =
+    String(process.env.INTRANET_MODE || "").toLowerCase() === "true";
+
+  // Persistent JSON file storage for standalone intranet runs
+  const dataDir = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), "data"));
+  const stateFilePath = path.join(dataDir, "intranet-state.json");
+
+  const loadPersistedState = (): PersistedState => {
+    try {
+      if (fs.existsSync(stateFilePath)) {
+        const raw = fs.readFileSync(stateFilePath, "utf-8");
+        const parsed = JSON.parse(raw);
+        return {
+          callLogs: Array.isArray(parsed.callLogs) ? parsed.callLogs : [],
+          salaryAdvances: Array.isArray(parsed.salaryAdvances)
+            ? parsed.salaryAdvances
+            : DEFAULT_SALARY_ADVANCES,
+          leaveRequests: Array.isArray(parsed.leaveRequests)
+            ? parsed.leaveRequests
+            : DEFAULT_LEAVE_REQUESTS,
+        };
+      }
+    } catch (e) {
+      console.warn("Could not read persisted intranet state, using defaults:", e);
+    }
+    return {
+      callLogs: [],
+      salaryAdvances: [...DEFAULT_SALARY_ADVANCES],
+      leaveRequests: [...DEFAULT_LEAVE_REQUESTS],
+    };
+  };
+
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushStateNow = () => {
+    try {
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+      const payload: PersistedState = {
+        callLogs: inMemoryCallLogs,
+        salaryAdvances: inMemorySalaryAdvances,
+        leaveRequests: inMemoryLeaveRequests,
+      };
+      fs.writeFileSync(stateFilePath, JSON.stringify(payload, null, 2), "utf-8");
+    } catch (e) {
+      console.warn("Could not persist intranet state:", e);
+    }
+  };
+
+  const schedulePersist = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushStateNow, 300);
+  };
+
+  const initialState = loadPersistedState();
+  let inMemoryCallLogs: ServerCallLog[] = initialState.callLogs;
+  let inMemorySalaryAdvances: ServerSalaryAdvanceRequest[] = initialState.salaryAdvances;
+  let inMemoryLeaveRequests: ServerLeaveRequest[] = initialState.leaveRequests;
+
+  // Allow generous JSON payloads for document/excel imports in LAN mode
+  app.use(express.json({ limit: "25mb" }));
+
+  // Intranet-friendly CORS headers for multi-port / multi-hostname LAN setups
+  app.use((req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, Accept, X-Requested-With"
+    );
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(204);
+    }
+    next();
+  });
+
+  // Dynamic Runtime Config (so the exact same dist/ works on any intranet without rebuild)
+  const runtimeConfigPayload = () => ({
+    apiBaseUrl,
+    aiChatWebhookUrl,
+    useServerProxy: enableProxy,
+    intranetMode,
+    instanceName: process.env.INSTANCE_NAME || "AutoLead",
+  });
+
+  app.get("/runtime-config.js", (_req, res) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(`window.__AUTOLEAD_CONFIG__ = ${JSON.stringify(runtimeConfigPayload())};\n`);
+  });
+
+  app.get("/api/runtime-config", (_req, res) => {
+    res.json(runtimeConfigPayload());
+  });
+
+  // Health check for Docker / systemd / LAN monitoring
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      status: "ok",
+      mode: isProd ? "production" : "development",
+      intranetMode,
+      proxyEnabled: enableProxy,
+      apiBaseUrl,
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Built-in Reverse Proxy for Intranet Workstations (solves CORS & isolates client machines)
+  const forwardToUpstream = async (targetUrl: string, req: express.Request, res: express.Response) => {
+    try {
+      const headers: Record<string, string> = {};
+      if (req.headers.authorization) headers["Authorization"] = String(req.headers.authorization);
+      if (req.headers.accept) headers["Accept"] = String(req.headers.accept);
+      if (req.headers["content-type"]) headers["Content-Type"] = String(req.headers["content-type"]);
+
+      const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
+      const contentType = String(req.headers["content-type"] || "");
+      let body: any = undefined;
+      if (hasBody) {
+        if (contentType.includes("application/json")) {
+          body = JSON.stringify(req.body ?? {});
+        } else if (Buffer.isBuffer(req.body) || typeof req.body === "string") {
+          body = req.body;
+        }
+      }
+
+      const upstreamResp = await fetch(targetUrl, {
+        method: req.method,
+        headers,
+        body,
+      });
+
+      res.status(upstreamResp.status);
+      const respType = upstreamResp.headers.get("content-type");
+      if (respType) res.setHeader("Content-Type", respType);
+      const buffer = Buffer.from(await upstreamResp.arrayBuffer());
+      res.send(buffer);
+    } catch (err: any) {
+      console.error("Proxy error:", targetUrl, err?.message || err);
+      res.status(502).json({
+        error: "خطا در ارتباط سرور داخلی با سرور API مقصد",
+        details: err?.message || String(err),
+      });
+    }
+  };
+
+  app.use("/api/proxy", (req, res) => {
+    const suffix = req.originalUrl.replace(/^\/api\/proxy/, "");
+    const targetUrl = `${apiBaseUrl}${suffix}`;
+    forwardToUpstream(targetUrl, req, res);
+  });
+
+  app.use("/api/proxy-ai-chat", (req, res) => {
+    forwardToUpstream(aiChatWebhookUrl, req, res);
+  });
 
   // CRM Active Views & Locks Storage
   interface CrmActiveView {
@@ -28,25 +334,20 @@ async function startServer() {
   let crmActiveViews: CrmActiveView[] = [];
   let crmLocks: CrmLock[] = [];
 
-  // Cleanup helper for expired active views
   const cleanExpiredActiveViews = () => {
     const now = Date.now();
-    crmActiveViews = crmActiveViews.filter(v => now - v.lastActive < 8000);
+    crmActiveViews = crmActiveViews.filter((v) => now - v.lastActive < 8000);
   };
 
-  // Heartbeat endpoint
   app.post("/api/crm/heartbeat", (req, res) => {
     const { leadId, username, fullName, isEditing } = req.body;
     if (!leadId || !username) {
       return res.status(400).json({ error: "Missing leadId or username" });
     }
-
     cleanExpiredActiveViews();
-
     const existingIndex = crmActiveViews.findIndex(
-      v => v.leadId === Number(leadId) && v.username === username
+      (v) => v.leadId === Number(leadId) && v.username === username
     );
-
     if (existingIndex !== -1) {
       crmActiveViews[existingIndex].lastActive = Date.now();
       crmActiveViews[existingIndex].isEditing = !!isEditing;
@@ -57,78 +358,78 @@ async function startServer() {
         username,
         fullName: fullName || username,
         isEditing: !!isEditing,
-        lastActive: Date.now()
+        lastActive: Date.now(),
       });
     }
-
     res.json({ success: true });
   });
 
-  // Register Activity (Locks)
   app.post("/api/crm/activity", (req, res) => {
     const { leadId, username, fullName } = req.body;
     if (!leadId || !username) {
       return res.status(400).json({ error: "Missing leadId or username" });
     }
-
-    const existingIndex = crmLocks.findIndex(l => l.leadId === Number(leadId));
+    const existingIndex = crmLocks.findIndex((l) => l.leadId === Number(leadId));
     if (existingIndex !== -1) {
       crmLocks[existingIndex] = {
         leadId: Number(leadId),
         username,
         fullName: fullName || username,
-        timestamp: Date.now()
+        timestamp: Date.now(),
       };
     } else {
       crmLocks.push({
         leadId: Number(leadId),
         username,
         fullName: fullName || username,
-        timestamp: Date.now()
+        timestamp: Date.now(),
       });
     }
-
     res.json({ success: true });
   });
 
-  // Get CRM status (Locks and Active Views)
-  app.get("/api/crm/status", (req, res) => {
+  app.get("/api/crm/status", (_req, res) => {
     cleanExpiredActiveViews();
-    res.json({
-      activeViews: crmActiveViews,
-      locks: crmLocks
-    });
+    res.json({ activeViews: crmActiveViews, locks: crmLocks });
   });
 
-  // Clear Lock
   app.post("/api/crm/clear-lock", (req, res) => {
     const { leadId } = req.body;
     if (!leadId) {
       return res.status(400).json({ error: "Missing leadId" });
     }
-    crmLocks = crmLocks.filter(l => l.leadId !== Number(leadId));
+    crmLocks = crmLocks.filter((l) => l.leadId !== Number(leadId));
     res.json({ success: true, locks: crmLocks });
   });
 
-  // Clear All Locks
-  app.post("/api/crm/clear-all-locks", (req, res) => {
+  app.post("/api/crm/clear-all-locks", (_req, res) => {
     crmLocks = [];
     res.json({ success: true });
   });
 
-  // API endpoint for Gemini generation
+  // AI Ad Copy endpoint (gracefully returns clear message on air-gapped intranet)
   app.post("/api/generate-ad", async (req, res) => {
     try {
-      const apiKey = process.env.LIARA_API_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJrZXkiOiI2YTNhMTM0ZTIxMzAxMmJlMTIwMmRiZjMiLCJ0eXBlIjoiYWlfa2V5IiwiaWF0IjoxNzgyMTkwOTI2fQ.aWbFXlkFn1eI9DC-aMRFSvuClET6tWmphhaVrS92q5c";
-      
-      const { type, model_name, targetType, customKeywords, companyDetails } = req.body;
+      const apiKey = process.env.LIARA_API_KEY || "";
+      if (!apiKey) {
+        return res.status(503).json({
+          error:
+            "سرویس هوش مصنوعی در حالت اینترانت مستقل پیکربندی نشده است. برای فعال‌سازی، متغیر محیطی LIARA_API_KEY را تنظیم کنید.",
+        });
+      }
 
-      let systemInstruction = "شما یک کارشناس ارشد بازاریابی دیجیتال، نویسنده تبلیغات خلاق و متخصص فروش خودرو (به‌ویژه برندهای کرمان موتور، مدیران خودرو، بهمن موتور، فردا موتور و غیره) هستید که به بازار ایران، اصطلاحات خودرویی و نحوه نگارش جذاب مسلط است. زبان پاسخ حتما روان، جذاب و فارسی باشد.";
-      
-      let prompt = `یک متن جذاب و خلاقانه برای ${targetType === 'divar' ? 'آگهی سایت دیوار' : targetType === 'instagram' ? 'کپشن پست اینستاگرام' : 'پیامک تبلیغاتی (SMS)'} بنویس.
+      const aiEndpoint =
+        process.env.LIARA_AI_URL ||
+        "https://ai.liara.ir/api/683580a8fe913a5ae3e52a34/v1/chat/completions";
+      const { model_name, targetType, customKeywords, companyDetails } = req.body;
+
+      const systemInstruction =
+        "شما یک کارشناس ارشد بازاریابی دیجیتال، نویسنده تبلیغات خلاق و متخصص فروش خودرو (به‌ویژه برندهای کرمان موتور، مدیران خودرو، بهمن موتور، فردا موتور و غیره) هستید که به بازار ایران، اصطلاحات خودرویی و نحوه نگارش جذاب مسلط است. زبان پاسخ حتما روان، جذاب و فارسی باشد.";
+
+      const prompt = `یک متن جذاب و خلاقانه برای ${targetType === "divar" ? "آگهی سایت دیوار" : targetType === "instagram" ? "کپشن پست اینستاگرام" : "پیامک تبلیغاتی (SMS)"} بنویس.
 مدل خودرو: ${model_name}
-${customKeywords ? `کلیدواژه‌ها یا نکات خاص: ${customKeywords}` : ''}
-${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : ''}
+${customKeywords ? `کلیدواژه‌ها یا نکات خاص: ${customKeywords}` : ""}
+${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : ""}
 
 قوانین نگارش:
 ۱. برای دیوار: دارای یک عنوان بسیار جذاب و مهیج در اول متن، لیست مشخصات کلیدی به همراه وضعیت سند، حواله یا تحویل، و بخش دعوت به تماس با لحن حرفه‌ای و رسمی متمایز.
@@ -137,222 +438,113 @@ ${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : 
 
 تمامی پاسخ‌ها کاملا خلاقانه، حرفه‌ای، دارای فضابندی مناسب و به شکل تمیز و خوانا مرتب شده باشند.`;
 
-      // Call Liara AI Gateway
-      const response = await fetch("https://ai.liara.ir/api/683580a8fe913a5ae3e52a34/v1/chat/completions", {
+      const response = await fetch(aiEndpoint, {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json"
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: "google/gemini-2.0-flash-lite-001",
+          model: process.env.LIARA_AI_MODEL || "google/gemini-2.0-flash-lite-001",
           messages: [
             { role: "system", content: systemInstruction },
-            { role: "user", content: prompt }
-          ]
-        })
+            { role: "user", content: prompt },
+          ],
+        }),
       });
 
       if (!response.ok) {
         const errText = await response.text();
-        throw new Error(`خطای سرور لیارا آرتیفیشال: ${errText}`);
+        throw new Error(`خطای سرور هوش مصنوعی: ${errText}`);
       }
 
       const responseData = await response.json();
       const text = responseData.choices?.[0]?.message?.content || "";
       res.json({ result: text });
     } catch (error: any) {
-      console.error("Liara API Error:", error);
-      res.status(500).json({ error: error.message || "خطایی در پردازش درخواست توسط هوش مصنوعی رخ داد." });
+      console.error("AI API Error:", error);
+      res.status(500).json({
+        error:
+          error.message || "خطایی در پردازش درخواست توسط هوش مصنوعی رخ داد.",
+      });
     }
   });
 
-  // Call Logs Memory Storage
-  interface ServerCallLog {
-    id: string;
-    userId?: number;
-    customerName: string;
-    customerNumber: string;
-    callType: 'INBOUND' | 'OUTBOUND';
-    callStatus: 'SUCCESSFUL' | 'MISSED' | 'NO_ANSWER' | 'BUSY' | 'REJECTED';
-    duration: number;
-    agentName: string;
-    followUpPhone?: string;
-    notes: string;
-    timestamp: string;
-  }
-
-  let inMemoryCallLogs: ServerCallLog[] = [];
-
+  // --- Call Logs (Persisted to DATA_DIR) ---
   const isDuplicateLog = (log1: any, log2: any) => {
     if (!log1 || !log2) return false;
-    const num1 = String(log1.customerNumber || '').trim().replace(/[\s\-\+]/g, '');
-    const num2 = String(log2.customerNumber || '').trim().replace(/[\s\-\+]/g, '');
-    
+    const num1 = String(log1.customerNumber || "").trim().replace(/[\s\-+]/g, "");
+    const num2 = String(log2.customerNumber || "").trim().replace(/[\s\-+]/g, "");
     const last10_1 = num1.length >= 10 ? num1.substring(num1.length - 10) : num1;
     const last10_2 = num2.length >= 10 ? num2.substring(num2.length - 10) : num2;
-    
-    // Compare timestamps normalized to minutes
-    const ts1 = String(log1.timestamp || '').trim().replace('T', ' ').substring(0, 16);
-    const ts2 = String(log2.timestamp || '').trim().replace('T', ' ').substring(0, 16);
-    
-    const type1 = String(log1.callType || '').toUpperCase();
-    const type2 = String(log2.callType || '').toUpperCase();
-
+    const ts1 = String(log1.timestamp || "").trim().replace("T", " ").substring(0, 16);
+    const ts2 = String(log2.timestamp || "").trim().replace("T", " ").substring(0, 16);
+    const type1 = String(log1.callType || "").toUpperCase();
+    const type2 = String(log2.callType || "").toUpperCase();
     return last10_1 === last10_2 && ts1 === ts2 && type1 === type2;
   };
 
-  // GET /calllog
-  app.get("/calllog", (req, res) => {
+  const getCallLogsHandler = (_req: express.Request, res: express.Response) => {
     res.json(inMemoryCallLogs);
-  });
-
-  // POST /calllog
-  app.post("/calllog", (req, res) => {
+  };
+  const createCallLogHandler = (req: express.Request, res: express.Response) => {
     const log = req.body;
-    
-    // Check for duplicate
-    const existing = inMemoryCallLogs.find(item => isDuplicateLog(item, log));
-    if (existing) {
-      return res.status(200).json(existing);
-    }
-
+    const existing = inMemoryCallLogs.find((item) => isDuplicateLog(item, log));
+    if (existing) return res.status(200).json(existing);
     if (!log.id) {
       log.id = `call-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     }
     inMemoryCallLogs.unshift(log);
+    schedulePersist();
     res.status(201).json(log);
-  });
-
-  // PUT /calllog
-  app.put("/calllog", (req, res) => {
+  };
+  const updateCallLogHandler = (req: express.Request, res: express.Response) => {
     const log = req.body;
-    const index = inMemoryCallLogs.findIndex(item => item.id === log.id);
+    const index = inMemoryCallLogs.findIndex((item) => item.id === log.id);
     if (index !== -1) {
       inMemoryCallLogs[index] = { ...inMemoryCallLogs[index], ...log };
+      schedulePersist();
       res.json(inMemoryCallLogs[index]);
     } else {
       res.status(404).json({ error: "گزارش تماس یافت نشد" });
     }
-  });
+  };
 
-  // GET /api/calllog
-  app.get("/api/calllog", (req, res) => {
-    res.json(inMemoryCallLogs);
-  });
+  app.get("/calllog", getCallLogsHandler);
+  app.post("/calllog", createCallLogHandler);
+  app.put("/calllog", updateCallLogHandler);
+  app.get("/api/calllog", getCallLogsHandler);
+  app.post("/api/calllog", createCallLogHandler);
+  app.put("/api/calllog", updateCallLogHandler);
 
-  // POST /api/calllog
-  app.post("/api/calllog", (req, res) => {
-    const log = req.body;
-    
-    // Check for duplicate
-    const existing = inMemoryCallLogs.find(item => isDuplicateLog(item, log));
-    if (existing) {
-      return res.status(200).json(existing);
-    }
-
-    if (!log.id) {
-      log.id = `call-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    }
-    inMemoryCallLogs.unshift(log);
-    res.status(201).json(log);
-  });
-
-  // PUT /api/calllog
-  app.put("/api/calllog", (req, res) => {
-    const log = req.body;
-    const index = inMemoryCallLogs.findIndex(item => item.id === log.id);
-    if (index !== -1) {
-      inMemoryCallLogs[index] = { ...inMemoryCallLogs[index], ...log };
-      res.json(inMemoryCallLogs[index]);
-    } else {
-      res.status(404).json({ error: "گزارش تماس یافت نشد" });
-    }
-  });
-
-  // --- Salary Advance Request Memory Storage ---
-  interface ServerSalaryAdvanceRequest {
-    id: number;
-    requesterName: string;
-    amount: number;
-    targetDate: string;
-    reason: string;
-    status: 'PENDING' | 'APPROVED' | 'REJECTED';
-    createdAt: string;
-    notes?: string;
-  }
-
-  let inMemorySalaryAdvances: ServerSalaryAdvanceRequest[] = [
-    {
-      id: 1,
-      requesterName: 'امیررضا محمودی',
-      amount: 8000000,
-      targetDate: '2026-07-20',
-      reason: 'پرداخت قسط بیمه بدنه خودرو شخصی و هزینه‌های درمانی خانواده',
-      status: 'PENDING',
-      createdAt: '1405/03/25',
-    },
-    {
-      id: 2,
-      requesterName: 'مریم اکبری',
-      amount: 5000000,
-      targetDate: '2026-07-18',
-      reason: 'پیش‌پرداخت اجاره‌بهای منزل مسکونی و تمدید قرارداد سالانه',
-      status: 'APPROVED',
-      createdAt: '1405/03/20',
-      notes: 'مورد تایید است. از محل منابع تنخواه‌گردان دفتر مرکزی پرداخت شود.'
-    },
-    {
-      id: 3,
-      requesterName: 'سید رضا علوی',
-      amount: 12000000,
-      targetDate: '2026-07-16',
-      reason: 'خرید قطعات سخت‌افزاری کامپیوتر شخصی مورد استفاده در پروژه‌های شرکت',
-      status: 'REJECTED',
-      createdAt: '1405/03/18',
-      notes: 'با عرض معذرت، به دلیل نداشتن سقف کارکرد ماهیانه کافی در این دوره امکان پذیر نیست.'
-    },
-    {
-      id: 4,
-      requesterName: 'محمد رضایی',
-      amount: 6000000,
-      targetDate: '2026-07-14',
-      reason: 'هزینه‌های ثبت‌نام فرزند در کلاس‌های تابستانی و تهیه تجهیزات ورزشی',
-      status: 'APPROVED',
-      createdAt: '1405/03/15',
-      notes: 'توسط مدیریت عامل تایید شد.'
-    },
-  ];
-
-  const getSalaryAdvances = (req: any, res: any) => {
+  // --- Salary Advance Requests (Persisted to DATA_DIR) ---
+  const getSalaryAdvances = (_req: express.Request, res: express.Response) => {
     res.json(inMemorySalaryAdvances);
   };
-
-  const createSalaryAdvance = (req: any, res: any) => {
+  const createSalaryAdvance = (req: express.Request, res: express.Response) => {
     const item = req.body;
-    if (!item.id) {
-      item.id = Date.now();
-    }
+    if (!item.id) item.id = Date.now();
     inMemorySalaryAdvances.unshift(item);
+    schedulePersist();
     res.status(201).json(item);
   };
-
-  const updateSalaryAdvance = (req: any, res: any) => {
+  const updateSalaryAdvance = (req: express.Request, res: express.Response) => {
     const item = req.body;
-    const index = inMemorySalaryAdvances.findIndex(x => x.id === Number(item.id));
+    const index = inMemorySalaryAdvances.findIndex((x) => x.id === Number(item.id));
     if (index !== -1) {
       inMemorySalaryAdvances[index] = { ...inMemorySalaryAdvances[index], ...item };
+      schedulePersist();
       res.json(inMemorySalaryAdvances[index]);
     } else {
       res.status(404).json({ error: "درخواست مساعده یافت نشد" });
     }
   };
-
-  const deleteSalaryAdvance = (req: any, res: any) => {
+  const deleteSalaryAdvance = (req: express.Request, res: express.Response) => {
     const { id } = req.body;
     const initialLength = inMemorySalaryAdvances.length;
-    inMemorySalaryAdvances = inMemorySalaryAdvances.filter(x => x.id !== Number(id));
+    inMemorySalaryAdvances = inMemorySalaryAdvances.filter((x) => x.id !== Number(id));
     if (inMemorySalaryAdvances.length < initialLength) {
+      schedulePersist();
       res.json({ success: true });
     } else {
       res.status(404).json({ error: "درخواست مساعده یافت نشد" });
@@ -363,87 +555,39 @@ ${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : 
   app.post("/SalaryAdvance", createSalaryAdvance);
   app.put("/SalaryAdvance", updateSalaryAdvance);
   app.delete("/SalaryAdvance", deleteSalaryAdvance);
-
   app.get("/api/SalaryAdvance", getSalaryAdvances);
   app.post("/api/SalaryAdvance", createSalaryAdvance);
   app.put("/api/SalaryAdvance", updateSalaryAdvance);
   app.delete("/api/SalaryAdvance", deleteSalaryAdvance);
 
-  // --- Leave Request Memory Storage ---
-  interface ServerLeaveRequest {
-    id: number;
-    requesterName: string;
-    type: 'HOURLY' | 'DAILY';
-    startDate: string;
-    endDate?: string;
-    hours?: number;
-    reason: string;
-    status: 'PENDING' | 'APPROVED' | 'REJECTED';
-    createdAt: string;
-  }
-
-  let inMemoryLeaveRequests: ServerLeaveRequest[] = [
-    {
-      id: 1,
-      requesterName: 'امیررضا محمودی',
-      type: 'DAILY',
-      startDate: '2026-07-15',
-      endDate: '2026-07-17',
-      reason: 'شرکت در مراسم سالگرد فوت پدربزرگ و سفر به شهرستان',
-      status: 'PENDING',
-      createdAt: '1405/04/10',
-    },
-    {
-      id: 2,
-      requesterName: 'مریم اکبری',
-      type: 'HOURLY',
-      startDate: '2026-07-11',
-      hours: 3,
-      reason: 'مراجعه به پزشک متخصص جهت پیگیری آزمایشات درمانی',
-      status: 'APPROVED',
-      createdAt: '1405/04/05',
-    },
-    {
-      id: 3,
-      requesterName: 'سید رضا علوی',
-      type: 'DAILY',
-      startDate: '2026-07-01',
-      endDate: '2026-07-02',
-      reason: 'امور اداری ثبت سند ملک مسکونی و حضور در دفترخانه',
-      status: 'REJECTED',
-      createdAt: '1405/03/28',
-    }
-  ];
-
-  const getLeaveRequests = (req: any, res: any) => {
+  // --- Leave Requests (Persisted to DATA_DIR) ---
+  const getLeaveRequests = (_req: express.Request, res: express.Response) => {
     res.json(inMemoryLeaveRequests);
   };
-
-  const createLeaveRequest = (req: any, res: any) => {
+  const createLeaveRequest = (req: express.Request, res: express.Response) => {
     const item = req.body;
-    if (!item.id) {
-      item.id = Date.now();
-    }
+    if (!item.id) item.id = Date.now();
     inMemoryLeaveRequests.unshift(item as ServerLeaveRequest);
+    schedulePersist();
     res.status(201).json(item);
   };
-
-  const updateLeaveRequest = (req: any, res: any) => {
+  const updateLeaveRequest = (req: express.Request, res: express.Response) => {
     const item = req.body;
-    const index = inMemoryLeaveRequests.findIndex(x => x.id === Number(item.id));
+    const index = inMemoryLeaveRequests.findIndex((x) => x.id === Number(item.id));
     if (index !== -1) {
       inMemoryLeaveRequests[index] = { ...inMemoryLeaveRequests[index], ...item };
+      schedulePersist();
       res.json(inMemoryLeaveRequests[index]);
     } else {
       res.status(404).json({ error: "درخواست مرخصی یافت نشد" });
     }
   };
-
-  const deleteLeaveRequest = (req: any, res: any) => {
+  const deleteLeaveRequest = (req: express.Request, res: express.Response) => {
     const { id } = req.body;
     const initialLength = inMemoryLeaveRequests.length;
-    inMemoryLeaveRequests = inMemoryLeaveRequests.filter(x => x.id !== Number(id));
+    inMemoryLeaveRequests = inMemoryLeaveRequests.filter((x) => x.id !== Number(id));
     if (inMemoryLeaveRequests.length < initialLength) {
+      schedulePersist();
       res.json({ success: true });
     } else {
       res.status(404).json({ error: "درخواست مرخصی یافت نشد" });
@@ -454,30 +598,60 @@ ${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : 
   app.post("/LeaveReguests", createLeaveRequest);
   app.put("/LeaveReguests", updateLeaveRequest);
   app.delete("/LeaveReguests", deleteLeaveRequest);
-
   app.get("/api/LeaveReguests", getLeaveRequests);
   app.post("/api/LeaveReguests", createLeaveRequest);
   app.put("/api/LeaveReguests", updateLeaveRequest);
   app.delete("/api/LeaveReguests", deleteLeaveRequest);
 
-  // Vite middleware for development
-  if (process.env.NODE_ENV !== "production") {
+  // Vite middleware (development only — dynamically imported so production needs zero devDependencies!)
+  if (!isProd) {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    const distPath = path.join(process.cwd(), "dist");
+    app.use(
+      express.static(distPath, {
+        maxAge: "7d",
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith("index.html") || filePath.endsWith("service-worker.js") || filePath.endsWith("runtime-config.js")) {
+            res.setHeader("Cache-Control", "no-store");
+          }
+        },
+      })
+    );
+    // Express 5 compatible SPA fallback (avoids path-to-regexp v8 "*" crash)
+    app.use((req, res, next) => {
+      if (req.method !== "GET" && req.method !== "HEAD") return next();
+      if (req.path.startsWith("/api/")) return next();
+      res.setHeader("Cache-Control", "no-store");
+      res.sendFile(path.join(distPath, "index.html"));
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    const lanUrls = getLanAddresses(PORT);
+    console.log("=====================================================");
+    console.log(`AutoLead Server (${isProd ? "PRODUCTION / STANDALONE" : "DEV"})`);
+    console.log(`Local:    http://localhost:${PORT}`);
+    if (lanUrls.length > 0) {
+      lanUrls.forEach((u) => console.log(`Intranet: ${u}`));
+    }
+    console.log(`API:      ${apiBaseUrl}${enableProxy ? " (via /api/proxy)" : ""}`);
+    console.log(`Data Dir: ${dataDir}`);
+    console.log("=====================================================");
   });
+
+  const handleShutdown = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    flushStateNow();
+    server.close(() => process.exit(0));
+  };
+  process.on("SIGINT", handleShutdown);
+  process.on("SIGTERM", handleShutdown);
 }
 
 startServer();

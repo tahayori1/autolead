@@ -2,6 +2,8 @@
 import React, { useState, useEffect } from 'react';
 import { login, createUserAccount } from '../services/api';
 import PwaInstallModal from '../components/PwaInstallModal';
+import IntranetServerConfigModal from '../components/IntranetServerConfigModal';
+import { sha256Hex } from '../utils/runtimeConfig';
 
 interface LoginPageProps {
     onLoginSuccess: (token: string, id: number, remember: boolean) => void;
@@ -17,6 +19,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     const [error, setError] = useState<string | null>(null);
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
     const [showInstallModal, setShowInstallModal] = useState(false);
+    const [showServerConfigModal, setShowServerConfigModal] = useState(false);
 
     useEffect(() => {
         const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
@@ -31,12 +34,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     }, []);
 
     const hashPassword = async (password: string): Promise<string> => {
-        const encoder = new TextEncoder();
-        const data = encoder.encode(password);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-        return hashHex;
+        return sha256Hex(password);
     };
 
     const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -215,12 +213,22 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                             {isLoginView ? 'حساب کاربری ندارید؟ ایجاد کنید' : 'حساب کاربری دارید؟ وارد شوید'}
                         </button>
                     </div>
+                    <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-700 text-center">
+                        <button
+                            type="button"
+                            onClick={() => setShowServerConfigModal(true)}
+                            className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+                        >
+                            <span>تنظیمات اتصال سرور / اینترانت</span>
+                        </button>
+                    </div>
                 </div>
                  <footer className="text-center mt-8 text-slate-500 dark:text-slate-500 text-sm">
                     &copy; {new Date().getFullYear()} Hoseini Khodro. All rights reserved.
                 </footer>
             </div>
             <PwaInstallModal isOpen={showInstallModal} onClose={() => setShowInstallModal(false)} />
+            <IntranetServerConfigModal isOpen={showServerConfigModal} onClose={() => setShowServerConfigModal(false)} />
         </div>
     );
 };

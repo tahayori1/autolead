@@ -6,9 +6,9 @@ import type {
     UploadedIdentityDocument
 } from '../types/uploads';
 import { parseExtractedIdentityResponse } from './documentAutoFillService';
+import { buildApiUrl } from '../utils/runtimeConfig';
 
-export const UPLOADS_API_ENDPOINT =
-    'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/uploads/';
+export const UPLOADS_API_ENDPOINT = buildApiUrl('/uploads/');
 
 export interface DocumentCategoryMeta {
     id: IdentityDocumentCategory;

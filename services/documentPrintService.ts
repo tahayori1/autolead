@@ -110,11 +110,7 @@ export async function printOfficialDocument(
 function collectParentStyles(): string {
     const styleChunks: string[] = [];
 
-    styleChunks.push(`
-        <link rel="preconnect" href="https://fonts.googleapis.com">
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-        <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-    `);
+    // Fonts are bundled locally via @fontsource/vazirmatn and collected from document.styleSheets below (no external Google Fonts CDN).
 
     let inlinedRules = '';
     try {

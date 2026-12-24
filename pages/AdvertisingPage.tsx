@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { buildApiUrl } from '../utils/runtimeConfig';
 import { 
     Rocket, 
     Sparkles, 
@@ -164,7 +165,7 @@ export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, 
     const fetchContactFromWebhook = async (silent = false) => {
         if (!silent) setIsContactFetching(true);
         try {
-            const resp = await fetch('https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/settings');
+            const resp = await fetch(buildApiUrl('/settings'));
             if (resp.ok) {
                 const data = await resp.json();
                 const settings = Array.isArray(data) ? (data[0] || {}) : (data || {});
@@ -262,7 +263,7 @@ export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, 
                     setBusinessSettings(settingsData);
                 } else {
                     // Try direct fetch without auth header fallback
-                    const resp = await fetch('https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/settings');
+                    const resp = await fetch(buildApiUrl('/settings'));
                     if (resp.ok) {
                         const directSettings = await resp.json();
                         if (Array.isArray(directSettings) && directSettings.length > 0) {

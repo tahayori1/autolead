@@ -1,11 +1,12 @@
 import type { BankLetter, SavedBankAccount } from '../types/bankLetter';
 import { formatCurrencyWithCommas, numberToPersianWords, toPersianDigits, validateIranianSheba } from './bankLetterValidation';
+import { getApiBaseUrl } from '../utils/runtimeConfig';
 
 const BANK_LETTERS_STORAGE_KEY = 'autolead_bank_letters_v1';
 const SAVED_ACCOUNTS_STORAGE_KEY = 'autolead_saved_bank_accounts_v1';
 
-// Webhook endpoint
-const API_BASE_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1';
+// Webhook endpoint (supports intranet runtime override and /api/proxy)
+const API_BASE_URL = getApiBaseUrl();
 
 // Initial pre-configured seed accounts for Hosseini Khodro Shiraz
 export const INITIAL_SAVED_ACCOUNTS: SavedBankAccount[] = [

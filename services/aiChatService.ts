@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatSession, ChatExportData, ChatWebhookPayload } from '../types/aiChat';
+import { getAiChatWebhookUrl } from '../utils/runtimeConfig';
 
-const AI_CHAT_WEBHOOK_URL = 'https://api.hoseinikhodro.com/webhook/chatbot-customer';
 const SESSIONS_STORAGE_KEY = 'autolead_ai_chat_sessions_v1';
 const MESSAGES_STORAGE_PREFIX = 'autolead_ai_chat_msgs_';
 const ACTIVE_SESSION_KEY = 'autolead_ai_chat_active_session_id';
@@ -192,7 +192,7 @@ export async function sendChatMessageToWebhook(
         message: messageText.trim()
     };
 
-    const response = await fetch(AI_CHAT_WEBHOOK_URL, {
+    const response = await fetch(getAiChatWebhookUrl(), {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',

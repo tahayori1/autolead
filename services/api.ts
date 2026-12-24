@@ -1,4 +1,4 @@
-
+import { getApiBaseUrl, sha256Hex, shouldBlockOffline } from '../utils/runtimeConfig';
 import type { 
     Car, 
     CarSaleCondition, 
@@ -50,7 +50,7 @@ import type {
 
 export type { StorageItem, StockTransaction };
 
-const API_BASE_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1';
+const API_BASE_URL = getApiBaseUrl();
 
 const handleResponse = async (response: Response) => {
     if (response.status === 401) {
@@ -115,7 +115,7 @@ const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutM
 };
 
 const ensureOnline = () => {
-    if (!navigator.onLine) {
+    if (shouldBlockOffline()) {
         throw new Error('این عملیات در حالت آفلاین امکان‌پذیر نیست.');
     }
 };
@@ -123,12 +123,7 @@ const ensureOnline = () => {
 // --- Auth ---
 
 export const hashPassword = async (password: string): Promise<string> => {
-    const encoder = new TextEncoder();
-    const data = encoder.encode(password);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    return hashHex;
+    return sha256Hex(password);
 };
 
 // --- User Activity & Presence Tracking ---
@@ -1373,7 +1368,7 @@ export const deleteUser = async (id: number): Promise<void> => {
 };
 
 // --- Announcements (CRM Organizational Announcements) ---
-const ANNOUNCEMENTS_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/crm/anouncement';
+const ANNOUNCEMENTS_URL = `${API_BASE_URL}/crm/anouncement`;
 
 // Ensure no legacy persistent browser data remains
 try {
@@ -1779,7 +1774,7 @@ export const getDivarPrices = async (
         signal.addEventListener('abort', () => controller.abort());
     }
 
-    const webhookUrl = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/divar-prices';
+    const webhookUrl = `${API_BASE_URL}/divar-prices`;
     const params = new URLSearchParams();
     if (model && model.trim()) {
         params.set('mode', model.trim());
@@ -1906,7 +1901,7 @@ export const getDivarArbitragePrices = async (
         signal.addEventListener('abort', () => controller.abort());
     }
 
-    const webhookUrl = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/divar-arbitrage';
+    const webhookUrl = `${API_BASE_URL}/divar-arbitrage`;
     const params = new URLSearchParams();
     if (title && title.trim()) {
         params.set('title', title.trim());
@@ -2041,7 +2036,7 @@ export const getDivarAdvDetails = async (adUrl: string, signal?: AbortSignal): P
     }
 
     const encodedUrl = encodeURIComponent(adUrl);
-    const endpoint = `https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/divar-adv?url=${encodedUrl}`;
+    const endpoint = `${API_BASE_URL}/divar-adv?url=${encodedUrl}`;
 
     try {
         const response = await fetch(endpoint, {
@@ -2186,7 +2181,7 @@ export const sendBaleMessage = async (number: string, message: string, botId: nu
     if (!formattedPhone) {
         throw new Error('شماره تلفن نامعتبر است یا قابلیت ارسال پیام به بله را ندارد (باید شماره موبایل معتبر باشد).');
     }
-    const response = await fetch('https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/bale/send', {
+    const response = await fetch(`${API_BASE_URL}/bale/send`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -2357,7 +2352,7 @@ const MY_PROFILE_URL = `${API_BASE_URL}/MyProfile`;
 const PERMISSIONS_URL = `${API_BASE_URL}/Permissions`;
 const MEETING_MINUTES_URL = `${API_BASE_URL}/MeetingMinutes`;
 const AD_CAMPAIGNS_URL = `${API_BASE_URL}/AdCampaigns`;
-const ADVERTISEMENT_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/advertisment';
+const ADVERTISEMENT_URL = `${API_BASE_URL}/advertisment`;
 const USED_CARS_URL = `${API_BASE_URL}/UsedCars`;
 const CAR_ORDERS_URL = `${API_BASE_URL}/CarOrders`;
 const OVERTIME_URL = `${API_BASE_URL}/overtime`;
@@ -3356,7 +3351,7 @@ export const clearAllCrmLocks = async (): Promise<void> => {
 };
 
 // --- Collaboration Showrooms Services ---
-export const COLLAB_WEBHOOK_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/collabration';
+export const COLLAB_WEBHOOK_URL = `${API_BASE_URL}/collabration`;
 
 export const getCollaborations = async (): Promise<CollaborationShowroom[]> => {
     try {
@@ -3413,7 +3408,7 @@ export const deleteCollaboration = async (id: string | number): Promise<void> =>
 };
 
 // --- Collaboration Cars / Partner Inventory Services ---
-export const COLLAB_CAR_LIST_WEBHOOK_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/collabration-car-list';
+export const COLLAB_CAR_LIST_WEBHOOK_URL = `${API_BASE_URL}/collabration-car-list`;
 
 export const getCollabCars = async (): Promise<CollaborationCar[]> => {
     try {
@@ -3470,8 +3465,8 @@ export const deleteCollabCar = async (id: string | number): Promise<void> => {
 };
 
 // --- Storage Center Services (سامانه استاندارد مدیریت انبار و گردش کالا - اتصال مستقیم API) ---
-export const STORAGE_WEBHOOK_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/storage-center';
-export const STORAGE_TRANSACTIONS_WEBHOOK_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/storage-transactions';
+export const STORAGE_WEBHOOK_URL = `${API_BASE_URL}/storage-center`;
+export const STORAGE_TRANSACTIONS_WEBHOOK_URL = `${API_BASE_URL}/storage-transactions`;
 
 // Helper to get current Gregorian datetime (e.g. "2026-10-13 14:30")
 export const getNowGregorianDateTime = (): string => {

@@ -1,7 +1,8 @@
 import * as XLSX from 'xlsx';
 import type { EmployeeTimesheet, TimesheetDayRecord, TimesheetSummary } from '../types';
+import { buildApiUrl } from '../utils/runtimeConfig';
 
-export const TIMESHEET_API_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/timesheet';
+export const TIMESHEET_API_URL = buildApiUrl('/timesheet');
 
 export const RAW_SAMPLE_TIMESHEET_CSV = `حسيني خودرو شيراز,,,,,,,,,,,,,,,,,,,,,
 گزارش تردد و کارکرد يک فرد,,,,,,,,,,,,,,,,,,,,,

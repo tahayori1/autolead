@@ -4,8 +4,9 @@ import {
     numberToPersianWords, 
     toPersianDigits 
 } from './bankLetterValidation';
+import { getApiBaseUrl } from '../utils/runtimeConfig';
 
-const API_BASE_URL = 'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1';
+const API_BASE_URL = getApiBaseUrl();
 const PEACE_CONTRACTS_STORAGE_KEY = 'autolead_car_peace_contracts_v1';
 
 export const DEFAULT_PEACE_CONTRACT: CarPeaceContract = {

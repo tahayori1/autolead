@@ -5,6 +5,7 @@ import type { AppSettings } from '../services/api';
 import Spinner from '../components/Spinner';
 import Toast from '../components/Toast';
 import { NotificationIcon } from '../components/icons/NotificationIcon';
+import { IntranetServerConfigPanel } from '../components/IntranetServerConfigModal';
 
 import { 
     MENU_GROUPS_REGISTRY, 
@@ -610,6 +611,16 @@ const SettingsPage: React.FC = () => {
                                     <FormField label="کلید API پیامک (SMS)" name="smsApiKey" type="text" value={settings.smsApiKey || ''} onChange={handleSettingsChange} disabled={isSaving} />
                                     <FormField label="کلید API دیدار" name="didarApiKey" type="text" value={settings.didarApiKey || ''} onChange={handleSettingsChange} disabled={isSaving} />
                                 </div>
+                            </div>
+
+                            <div className="bg-white dark:bg-slate-800 p-6 rounded-lg shadow-md">
+                                <h3 className="text-xl font-bold text-slate-700 dark:text-slate-200 mb-2 border-b pb-3 dark:border-slate-700">
+                                    تنظیمات اتصال سرور و حالت اینترانت مستقل
+                                </h3>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+                                    آدرس پیش‌فرض <span className="font-mono dir-ltr inline-block">api.hoseinikhodro.com</span> در فضای اینترانت فعال است. در صورت نیاز می‌توانید آدرس سرور یا حالت پراکسی داخلی را اینجا تغییر دهید.
+                                </p>
+                                <IntranetServerConfigPanel />
                             </div>
 
                         </div>
