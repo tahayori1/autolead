@@ -45,10 +45,25 @@ interface ServerLeaveRequest {
   createdAt: string;
 }
 
+interface ServerPasswordResetRequest {
+  id: string;
+  username: string;
+  fullName?: string;
+  contactInfo?: string;
+  reason?: string;
+  status: "PENDING" | "RESOLVED" | "REJECTED";
+  requestedAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  adminNote?: string;
+  trackingCode: string;
+}
+
 interface PersistedState {
   callLogs: ServerCallLog[];
   salaryAdvances: ServerSalaryAdvanceRequest[];
   leaveRequests: ServerLeaveRequest[];
+  passwordResetRequests: ServerPasswordResetRequest[];
 }
 
 const DEFAULT_SALARY_ADVANCES: ServerSalaryAdvanceRequest[] = [
@@ -178,6 +193,9 @@ async function startServer() {
           leaveRequests: Array.isArray(parsed.leaveRequests)
             ? parsed.leaveRequests
             : DEFAULT_LEAVE_REQUESTS,
+          passwordResetRequests: Array.isArray(parsed.passwordResetRequests)
+            ? parsed.passwordResetRequests
+            : [],
         };
       }
     } catch (e) {
@@ -187,6 +205,7 @@ async function startServer() {
       callLogs: [],
       salaryAdvances: [...DEFAULT_SALARY_ADVANCES],
       leaveRequests: [...DEFAULT_LEAVE_REQUESTS],
+      passwordResetRequests: [],
     };
   };
 
@@ -200,6 +219,7 @@ async function startServer() {
         callLogs: inMemoryCallLogs,
         salaryAdvances: inMemorySalaryAdvances,
         leaveRequests: inMemoryLeaveRequests,
+        passwordResetRequests: inMemoryPasswordResetRequests,
       };
       fs.writeFileSync(stateFilePath, JSON.stringify(payload, null, 2), "utf-8");
     } catch (e) {
@@ -216,6 +236,8 @@ async function startServer() {
   let inMemoryCallLogs: ServerCallLog[] = initialState.callLogs;
   let inMemorySalaryAdvances: ServerSalaryAdvanceRequest[] = initialState.salaryAdvances;
   let inMemoryLeaveRequests: ServerLeaveRequest[] = initialState.leaveRequests;
+  let inMemoryPasswordResetRequests: ServerPasswordResetRequest[] =
+    initialState.passwordResetRequests;
 
   // Allow generous JSON payloads for document/excel imports in LAN mode
   app.use(express.json({ limit: "25mb" }));
@@ -602,6 +624,69 @@ ${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : 
   app.post("/api/LeaveReguests", createLeaveRequest);
   app.put("/api/LeaveReguests", updateLeaveRequest);
   app.delete("/api/LeaveReguests", deleteLeaveRequest);
+
+  // --- Password Reset Requests (Persisted to DATA_DIR, works before login) ---
+  app.get("/api/password-reset-requests", (_req, res) => {
+    res.json(inMemoryPasswordResetRequests);
+  });
+
+  app.post("/api/password-reset-requests", (req, res) => {
+    const body = req.body || {};
+    const username = String(body.username || "").trim();
+    if (!username) {
+      return res.status(400).json({ error: "نام کاربری الزامی است." });
+    }
+    const id = String(body.id || `pwd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const trackingCode = String(
+      body.trackingCode || `PR-${String(Date.now()).slice(-6)}`
+    );
+    const newReq: ServerPasswordResetRequest = {
+      id,
+      username,
+      fullName: body.fullName ? String(body.fullName).trim() : undefined,
+      contactInfo: body.contactInfo ? String(body.contactInfo).trim() : undefined,
+      reason: body.reason ? String(body.reason).trim() : undefined,
+      status: "PENDING",
+      requestedAt: body.requestedAt || new Date().toISOString(),
+      trackingCode,
+    };
+    inMemoryPasswordResetRequests = [
+      newReq,
+      ...inMemoryPasswordResetRequests.filter((x) => x.id !== id),
+    ];
+    schedulePersist();
+    res.status(201).json(newReq);
+  });
+
+  app.patch("/api/password-reset-requests/:id", (req, res) => {
+    const { id } = req.params;
+    const idx = inMemoryPasswordResetRequests.findIndex((x) => x.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: "درخواست یافت نشد." });
+    }
+    const body = req.body || {};
+    inMemoryPasswordResetRequests[idx] = {
+      ...inMemoryPasswordResetRequests[idx],
+      status: body.status || inMemoryPasswordResetRequests[idx].status,
+      resolvedAt: body.resolvedAt || new Date().toISOString(),
+      resolvedBy: body.resolvedBy || inMemoryPasswordResetRequests[idx].resolvedBy,
+      adminNote: body.adminNote !== undefined ? body.adminNote : inMemoryPasswordResetRequests[idx].adminNote,
+    };
+    schedulePersist();
+    res.json(inMemoryPasswordResetRequests[idx]);
+  });
+
+  app.delete("/api/password-reset-requests/:id", (req, res) => {
+    const { id } = req.params;
+    const before = inMemoryPasswordResetRequests.length;
+    inMemoryPasswordResetRequests = inMemoryPasswordResetRequests.filter((x) => x.id !== id);
+    if (inMemoryPasswordResetRequests.length < before) {
+      schedulePersist();
+      res.json({ success: true });
+    } else {
+      res.status(404).json({ error: "درخواست یافت نشد." });
+    }
+  });
 
   // Vite middleware (development only — dynamically imported so production needs zero devDependencies!)
   if (!isProd) {

@@ -425,6 +425,400 @@ export const syncPasswordChangeToWebhook = async (username: string, passwordHash
     }
 };
 
+/**
+ * Verifies a user's current password WITHOUT calling handleResponse (so a 401 does NOT reload the page or log the user out).
+ */
+export const verifyUserPasswordRaw = async (username: string, passwordHash: string): Promise<boolean> => {
+    ensureOnline();
+    const response = await fetch(`${API_BASE_URL}/auth`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ username, password: passwordHash }),
+    });
+    if (!response.ok) {
+        return false;
+    }
+    try {
+        const data = await response.json();
+        if (Array.isArray(data)) return data.length > 0 && Boolean(data[0]?.token || data[0]?.id);
+        return Boolean(data && typeof data === 'object' && (data.token || data.id));
+    } catch {
+        return true;
+    }
+};
+
+/**
+ * Sets a new password for any user by Admin.
+ * Tries all supported backend password update endpoints and throws a real Persian error if none succeed.
+ */
+export const setUserPasswordByAdmin = async (
+    userId: number | undefined,
+    username: string,
+    newPasswordHash: string
+): Promise<{ ok: true; updatedVia: string[] }> => {
+    ensureOnline();
+    const cleanUsername = (username || '').trim();
+    if (!cleanUsername) {
+        throw new Error('نام کاربری برای تغییر رمز عبور الزامی است.');
+    }
+    if (!newPasswordHash) {
+        throw new Error('هش رمز عبور جدید نامعتبر است.');
+    }
+
+    const updatedVia: string[] = [];
+    const errors: string[] = [];
+    const headers = getAuthHeaders();
+
+    // 1. Primary n8n password update webhook: PUT /auth/new
+    try {
+        const res = await fetch(`${API_BASE_URL}/auth/new`, {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({ username: cleanUsername, password: newPasswordHash }),
+        });
+        if (res.ok) {
+            updatedVia.push('auth/new');
+        } else {
+            errors.push(`auth/new (${res.status})`);
+        }
+    } catch (e: any) {
+        errors.push(`auth/new (${e?.message || 'network'})`);
+    }
+
+    // 2. User management endpoint: PUT /auth/user (when userId is available)
+    if (typeof userId === 'number') {
+        try {
+            const res = await fetch(`${API_BASE_URL}/auth/user`, {
+                method: 'PUT',
+                headers,
+                body: JSON.stringify({ id: userId, username: cleanUsername, password: newPasswordHash }),
+            });
+            if (res.ok) {
+                updatedVia.push('auth/user');
+            } else {
+                errors.push(`auth/user (${res.status})`);
+            }
+        } catch (e: any) {
+            errors.push(`auth/user (${e?.message || 'network'})`);
+        }
+    }
+
+    // 3. Fallback auth endpoint: PUT /auth
+    if (updatedVia.length === 0) {
+        try {
+            const payload: Record<string, any> = { username: cleanUsername, password: newPasswordHash };
+            if (typeof userId === 'number') payload.id = userId;
+            const res = await fetch(`${API_BASE_URL}/auth`, {
+                method: 'PUT',
+                headers,
+                body: JSON.stringify(payload),
+            });
+            if (res.ok) {
+                updatedVia.push('auth');
+            } else {
+                errors.push(`auth (${res.status})`);
+            }
+        } catch (e: any) {
+            errors.push(`auth (${e?.message || 'network'})`);
+        }
+    }
+
+    if (updatedVia.length === 0) {
+        throw new Error(`ثبت رمز عبور جدید روی سرور انجام نشد. جزئیات: ${errors.join(' | ')}`);
+    }
+
+    return { ok: true, updatedVia };
+};
+
+// --- Forgot Password Reset Requests (Dual Server + Permissions API + Local Fallback) ---
+
+export interface PasswordResetRequest {
+    id: string;
+    apiId?: number;
+    username: string;
+    fullName?: string;
+    contactInfo?: string;
+    reason?: string;
+    status: 'PENDING' | 'RESOLVED' | 'REJECTED';
+    requestedAt: string;
+    resolvedAt?: string;
+    resolvedBy?: string;
+    adminNote?: string;
+    trackingCode: string;
+}
+
+const PWD_RESET_LOCAL_KEY = 'autolead_password_reset_requests_v1';
+
+const getLocalPasswordResetRequests = (): PasswordResetRequest[] => {
+    if (typeof window === 'undefined') return [];
+    try {
+        const raw = localStorage.getItem(PWD_RESET_LOCAL_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+};
+
+const saveLocalPasswordResetRequests = (list: PasswordResetRequest[]) => {
+    if (typeof window === 'undefined') return;
+    try {
+        localStorage.setItem(PWD_RESET_LOCAL_KEY, JSON.stringify(list));
+    } catch {
+        // ignore quota
+    }
+};
+
+const getLocalServerApiUrl = (path: string) => {
+    if (typeof window === 'undefined') return path;
+    return `${window.location.origin}${path}`;
+};
+
+export const submitPasswordResetRequest = async (input: {
+    username: string;
+    fullName?: string;
+    contactInfo?: string;
+    reason?: string;
+}): Promise<PasswordResetRequest> => {
+    const cleanUsername = input.username.trim();
+    if (!cleanUsername) {
+        throw new Error('لطفاً نام کاربری خود را وارد کنید.');
+    }
+
+    const requestObj: PasswordResetRequest = {
+        id: `pwd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        username: cleanUsername,
+        fullName: input.fullName?.trim() || undefined,
+        contactInfo: input.contactInfo?.trim() || undefined,
+        reason: input.reason?.trim() || undefined,
+        status: 'PENDING',
+        requestedAt: new Date().toISOString(),
+        trackingCode: `PR-${String(Date.now()).slice(-6)}`
+    };
+
+    // 1. Always save locally as immediate fallback
+    const localList = getLocalPasswordResetRequests();
+    saveLocalPasswordResetRequests([requestObj, ...localList]);
+
+    // 2. Save to standalone intranet Express server (persists to DATA_DIR, works unauthenticated)
+    try {
+        const res = await fetch(getLocalServerApiUrl('/api/password-reset-requests'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestObj)
+        });
+        if (res.ok) {
+            const saved = await res.json();
+            if (saved?.id) requestObj.id = saved.id;
+            if (saved?.trackingCode) requestObj.trackingCode = saved.trackingCode;
+        }
+    } catch {
+        // Static hosting or dev proxy might not have endpoint
+    }
+
+    // 3. Also attempt external forgot-password webhook if available
+    try {
+        await fetch(`${API_BASE_URL}/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestObj)
+        });
+    } catch {
+        // Optional endpoint
+    }
+
+    // 4. Also attempt storing via Permissions endpoint with __PWD_RESET__: prefix (raw fetch, never triggers 401 reload)
+    try {
+        await fetch(`${API_BASE_URL}/Permissions`, {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({
+                username: `__PWD_RESET__:${requestObj.id}`,
+                isPasswordResetRequest: true,
+                requestId: requestObj.id,
+                targetUsername: requestObj.username,
+                fullName: requestObj.fullName || '',
+                contactInfo: requestObj.contactInfo || '',
+                reason: requestObj.reason || '',
+                status: 'PENDING',
+                trackingCode: requestObj.trackingCode,
+                requestedAt: requestObj.requestedAt
+            })
+        });
+    } catch {
+        // Unauthenticated users may not have access to /Permissions
+    }
+
+    return requestObj;
+};
+
+export const getPasswordResetRequests = async (): Promise<PasswordResetRequest[]> => {
+    const mergedMap = new Map<string, PasswordResetRequest>();
+
+    // Local fallback
+    for (const item of getLocalPasswordResetRequests()) {
+        if (item?.id) mergedMap.set(item.id, item);
+    }
+
+    // Standalone intranet Express server
+    try {
+        const res = await fetch(getLocalServerApiUrl('/api/password-reset-requests'), {
+            method: 'GET',
+            headers: { 'Accept': 'application/json' }
+        });
+        if (res.ok) {
+            const serverItems = await res.json();
+            if (Array.isArray(serverItems)) {
+                for (const item of serverItems) {
+                    if (item?.id) mergedMap.set(item.id, item);
+                }
+            }
+        }
+    } catch {
+        // ignore if not available
+    }
+
+    // Permissions API __PWD_RESET__: records
+    try {
+        const allPerms = await permissionsService.getAll().catch(() => []);
+        if (Array.isArray(allPerms)) {
+            for (const p of allPerms) {
+                if (
+                    p &&
+                    (p.isPasswordResetRequest === true ||
+                        p.isPasswordResetRequest === 1 ||
+                        (typeof p.username === 'string' && p.username.startsWith('__PWD_RESET__:')))
+                ) {
+                    const id = String(
+                        p.requestId ||
+                            (typeof p.username === 'string' ? p.username.replace('__PWD_RESET__:', '') : p.id)
+                    );
+                    if (!id) continue;
+                    const existing = mergedMap.get(id);
+                    const status = (p.status || existing?.status || 'PENDING') as PasswordResetRequest['status'];
+                    mergedMap.set(id, {
+                        id,
+                        apiId: p.id,
+                        username: p.targetUsername || existing?.username || 'نامشخص',
+                        fullName: p.fullName || existing?.fullName,
+                        contactInfo: p.contactInfo || existing?.contactInfo,
+                        reason: p.reason || existing?.reason,
+                        status: existing?.status === 'RESOLVED' ? 'RESOLVED' : status,
+                        requestedAt: p.requestedAt || existing?.requestedAt || new Date().toISOString(),
+                        resolvedAt: p.resolvedAt || existing?.resolvedAt,
+                        resolvedBy: p.resolvedBy || existing?.resolvedBy,
+                        adminNote: p.adminNote || existing?.adminNote,
+                        trackingCode: p.trackingCode || existing?.trackingCode || `PR-${id.slice(-6)}`
+                    });
+                }
+            }
+        }
+    } catch {
+        // ignore
+    }
+
+    return Array.from(mergedMap.values()).sort(
+        (a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()
+    );
+};
+
+export const resolvePasswordResetRequest = async (
+    requestId: string,
+    resolvedBy: string,
+    adminNote?: string,
+    apiId?: number
+): Promise<void> => {
+    const resolvedAt = new Date().toISOString();
+
+    // Update local cache
+    const localList = getLocalPasswordResetRequests().map((item) =>
+        item.id === requestId
+            ? { ...item, status: 'RESOLVED' as const, resolvedAt, resolvedBy, adminNote }
+            : item
+    );
+    saveLocalPasswordResetRequests(localList);
+
+    // Update standalone server
+    try {
+        await fetch(getLocalServerApiUrl(`/api/password-reset-requests/${encodeURIComponent(requestId)}`), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'RESOLVED', resolvedAt, resolvedBy, adminNote })
+        });
+    } catch {
+        // ignore
+    }
+
+    // Update Permissions API record if present
+    try {
+        if (apiId) {
+            await permissionsService.update({
+                id: apiId,
+                status: 'RESOLVED',
+                resolvedAt,
+                resolvedBy,
+                adminNote
+            });
+        } else {
+            const allPerms = await permissionsService.getAll().catch(() => []);
+            const found = Array.isArray(allPerms)
+                ? allPerms.find(
+                      (p: any) =>
+                          p &&
+                          (p.requestId === requestId || p.username === `__PWD_RESET__:${requestId}`)
+                  )
+                : null;
+            if (found?.id) {
+                await permissionsService.update({
+                    ...found,
+                    status: 'RESOLVED',
+                    resolvedAt,
+                    resolvedBy,
+                    adminNote
+                });
+            }
+        }
+    } catch {
+        // ignore
+    }
+};
+
+export const deletePasswordResetRequest = async (requestId: string, apiId?: number): Promise<void> => {
+    const localList = getLocalPasswordResetRequests().filter((item) => item.id !== requestId);
+    saveLocalPasswordResetRequests(localList);
+
+    try {
+        await fetch(getLocalServerApiUrl(`/api/password-reset-requests/${encodeURIComponent(requestId)}`), {
+            method: 'DELETE'
+        });
+    } catch {
+        // ignore
+    }
+
+    try {
+        if (apiId) {
+            await permissionsService.delete(apiId);
+        } else {
+            const allPerms = await permissionsService.getAll().catch(() => []);
+            const found = Array.isArray(allPerms)
+                ? allPerms.find(
+                      (p: any) =>
+                          p &&
+                          (p.requestId === requestId || p.username === `__PWD_RESET__:${requestId}`)
+                  )
+                : null;
+            if (found?.id) {
+                await permissionsService.delete(found.id);
+            }
+        }
+    } catch {
+        // ignore
+    }
+};
+
 // --- Staff Management ---
 
 let cachedStaffUsers: StaffUser[] = [];
@@ -468,9 +862,14 @@ export const getStaffUsers = async (): Promise<StaffUser[]> => {
         const usernameKey = (user.username || '').trim().toLowerCase();
         const activity = activityMap[usernameKey];
         
-        // Find permission record for this user (excluding role definition records)
+        // Find permission record for this user (excluding role definition & password reset records)
         const permRecord = (allPermissions as any[]).find((p: any) => 
-            p && p.username === user.username && !p.isRoleDefinition && !String(p.username).startsWith('__ROLE__:')
+            p &&
+            p.username === user.username &&
+            !p.isRoleDefinition &&
+            !p.isPasswordResetRequest &&
+            !String(p.username).startsWith('__ROLE__:') &&
+            !String(p.username).startsWith('__PWD_RESET__:')
         );
 
         const userLevel = permRecord?.level !== undefined ? Number(permRecord.level) : (isAdmin ? 10 : (user.permission_level === 0 ? 10 : 2));
@@ -637,13 +1036,10 @@ export const saveStaffUser = async (user: Omit<Partial<StaffUser & MyProfile>, '
         }
     }
 
-    // Sync password to webhook if password is set or changed
+    // Sync password to backend if password is set or changed (do NOT silently swallow errors!)
     if (user.password && usernameValue) {
-        try {
-            await syncPasswordChangeToWebhook(usernameValue, user.password);
-        } catch (pwdErr) {
-            console.warn("Password sync warning:", pwdErr);
-        }
+        const numericId = createdUser?.id ?? (typeof user.id === 'number' ? user.id : undefined);
+        await setUserPasswordByAdmin(numericId, usernameValue, user.password);
     }
     
     // The permissions & role assignment logic via Permissions API endpoint
@@ -652,7 +1048,12 @@ export const saveStaffUser = async (user: Omit<Partial<StaffUser & MyProfile>, '
         try {
             const allPermissions = await permissionsService.getAll();
             const existingRecord = (allPermissions as any[]).find((p: any) => 
-                p && p.username === usernameForPerms && !p.isRoleDefinition && !String(p.username).startsWith('__ROLE__:')
+                p &&
+                p.username === usernameForPerms &&
+                !p.isRoleDefinition &&
+                !p.isPasswordResetRequest &&
+                !String(p.username).startsWith('__ROLE__:') &&
+                !String(p.username).startsWith('__PWD_RESET__:')
             );
 
             const userRoleTitle = user.roleTitle || (user.role === 'ADMIN' ? 'مدیر ارشد سیستم' : 'کاربر سیستم');
@@ -698,7 +1099,12 @@ export const deleteStaffUser = async (id: number, username: string): Promise<voi
     try {
         const allPermissions = await permissionsService.getAll();
         const existingRecord = (allPermissions as any[]).find((p: any) => 
-            p && p.username === username && !p.isRoleDefinition && !String(p.username).startsWith('__ROLE__:')
+            p &&
+            p.username === username &&
+            !p.isRoleDefinition &&
+            !p.isPasswordResetRequest &&
+            !String(p.username).startsWith('__ROLE__:') &&
+            !String(p.username).startsWith('__PWD_RESET__:')
         );
         if (existingRecord && existingRecord.id) {
             await permissionsService.delete(existingRecord.id);
@@ -2311,34 +2717,78 @@ export const updateUserCredentials = async (
     currentPasswordHash: string,
     newUsername: string,
     newPasswordHash?: string,
-    currentUsername?: string
+    currentUsername?: string,
+    userId?: number
 ): Promise<void> => {
     ensureOnline();
-    const payload: any = {
-        currentPassword: currentPasswordHash,
-    };
-    if (newUsername) payload.username = newUsername;
-    if (newPasswordHash) payload.password = newPasswordHash;
 
-    // Do not send if no changes are requested besides current password
     if (!newUsername && !newPasswordHash) {
         return Promise.resolve();
     }
 
-    const response = await fetch(`${API_BASE_URL}/auth`, {
-        method: 'PUT',
-        headers: getAuthHeaders(),
-        body: JSON.stringify(payload),
-    });
-    
-    await handleResponse(response);
+    const activeUsername = (newUsername || currentUsername || '').trim();
 
-    // If password was changed, trigger password update webhook
-    if (newPasswordHash) {
-        const activeUsername = newUsername || currentUsername;
-        if (activeUsername) {
-            await syncPasswordChangeToWebhook(activeUsername, newPasswordHash);
+    // 1. Verify current password directly via POST /auth (without triggering global 401 reload/logout)
+    if (currentUsername && currentPasswordHash) {
+        const isCurrentValid = await verifyUserPasswordRaw(currentUsername.trim(), currentPasswordHash);
+        if (!isCurrentValid) {
+            throw new Error('رمز عبور فعلی اشتباه است.');
         }
+    }
+
+    const payload: Record<string, any> = {
+        currentPassword: currentPasswordHash,
+    };
+    if (typeof userId === 'number') payload.id = userId;
+    if (activeUsername) payload.username = activeUsername;
+    if (newPasswordHash) payload.password = newPasswordHash;
+
+    const updatedVia: string[] = [];
+    const errors: string[] = [];
+
+    // 2. Try PUT /auth (raw fetch so 401/404 never wipes session)
+    try {
+        const response = await fetch(`${API_BASE_URL}/auth`, {
+            method: 'PUT',
+            headers: getAuthHeaders(),
+            body: JSON.stringify(payload),
+        });
+        if (response.ok) {
+            updatedVia.push('auth');
+        } else {
+            errors.push(`auth (${response.status})`);
+        }
+    } catch (e: any) {
+        errors.push(`auth (${e?.message || 'network'})`);
+    }
+
+    // 3. If password changed, also update via PUT /auth/new and PUT /auth/user
+    if (newPasswordHash && activeUsername) {
+        try {
+            const res = await setUserPasswordByAdmin(userId, activeUsername, newPasswordHash);
+            updatedVia.push(...res.updatedVia);
+        } catch (err: any) {
+            errors.push(err?.message || 'auth/new');
+        }
+    } else if (newUsername && typeof userId === 'number' && updatedVia.length === 0) {
+        try {
+            const res = await fetch(`${API_BASE_URL}/auth/user`, {
+                method: 'PUT',
+                headers: getAuthHeaders(),
+                body: JSON.stringify({ id: userId, username: newUsername }),
+            });
+            if (res.ok) {
+                updatedVia.push('auth/user');
+            } else {
+                errors.push(`auth/user (${res.status})`);
+            }
+        } catch (e: any) {
+            errors.push(`auth/user (${e?.message || 'network'})`);
+        }
+    }
+
+    if (updatedVia.length === 0) {
+        throw new Error(`به‌روزرسانی اطلاعات ورود روی سرور ناموفق بود. (${errors.join(' | ')})`);
     }
 };
 
@@ -2466,6 +2916,13 @@ export const getCustomRolesFromApi = async (): Promise<UserRoleDefinition[]> => 
 
         const roleDefRecords = allRecords.filter((item: any) => {
             if (!item || typeof item !== 'object') return false;
+            if (
+                item.isPasswordResetRequest === true ||
+                item.isPasswordResetRequest === 1 ||
+                (typeof item.username === 'string' && item.username.startsWith('__PWD_RESET__:'))
+            ) {
+                return false;
+            }
             return (
                 item.isRoleDefinition === true ||
                 item.isRoleDefinition === 1 ||

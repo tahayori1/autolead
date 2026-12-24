@@ -11,9 +11,13 @@ import {
     recordUserActivity,
     getCustomRolesFromApi,
     saveCustomRoleToApi,
-    deleteCustomRoleFromApi
+    deleteCustomRoleFromApi,
+    getPasswordResetRequests,
+    resolvePasswordResetRequest,
+    deletePasswordResetRequest
 } from '../services/api';
-import type { StaffUser, Permission, MyProfile, UserRoleDefinition } from '../types';
+import type { PasswordResetRequest } from '../services/api';
+import type { StaffUser, MyProfile, UserRoleDefinition } from '../types';
 import { 
     SYSTEM_ROLE_LEVELS, 
     DEFAULT_SYSTEM_ROLES, 
@@ -23,7 +27,12 @@ import {
 import Spinner from '../components/Spinner';
 import Toast from '../components/Toast';
 import DeleteConfirmModal from '../components/DeleteConfirmModal';
-import PermissionMatrix from '../components/PermissionMatrix';
+import PermissionMatrix, { ALL_MODULES_META } from '../components/PermissionMatrix';
+import AdminResetPasswordModal, {
+    evaluatePasswordStrength,
+    generateStrongPassword
+} from '../components/AdminResetPasswordModal';
+import type { AdminResetPasswordTarget } from '../components/AdminResetPasswordModal';
 import { 
     Users, 
     Shield, 
@@ -32,44 +41,32 @@ import {
     Trash2, 
     Edit, 
     X, 
-    Check, 
     Calendar, 
     Activity, 
     User, 
-    Lock, 
     Layers, 
-    Sliders,
     Search,
-    AlertCircle,
     KeyRound,
-    Sparkles,
-    CheckCircle2
+    CheckCircle2,
+    LayoutGrid,
+    List,
+    RefreshCw,
+    Eye,
+    EyeOff,
+    Clock,
+    Copy,
+    Check
 } from 'lucide-react';
 
 type ModalUser = Omit<Partial<StaffUser & MyProfile>, 'id'> & { id?: number | string };
 
-const MODULE_LABELS: Record<string, string> = {
-    'users': 'مشتریان',
-    'cars': 'کاتالوگ خودرو',
-    'conditions': 'شرایط فروش',
-    'prices': 'قیمت بازار',
-    'vehicle-exit': 'خروج خودرو',
-    'announcements': 'بخشنامه‌ها',
-    'inventory': 'موجودی',
-    'reports': 'گزارشات',
-    'commission': 'کمیسیون',
-    'corrective-actions': 'اقدامات اصلاحی',
-    'meeting-minutes': 'صورتجلسات',
-    'attendance': 'حضور و غیاب و مرخصی',
-    'leave-requests': 'مرخصی‌ها',
-    'anonymous-feedback': 'صدای همکار',
-    'zero-car-delivery': 'ورود و خروج خودروها',
+const MODULE_LABELS: Record<string, string> = ALL_MODULES_META.reduce<Record<string, string>>((acc, m) => {
+    acc[m.key] = m.label;
+    return acc;
+}, {
     'settings': 'تنظیمات',
-    'access-control': 'دسترسی‌ها',
-    'poll': 'نظرسنجی',
-    'org-chart': 'چارت سازمانی',
-    'activity-management': 'مدیریت و ثبت فعالیت‌ها'
-};
+    'access-control': 'دسترسی‌ها'
+});
 
 const getRoleColorBadge = (color?: string) => {
     switch (color) {
@@ -91,14 +88,22 @@ const getRoleColorBadge = (color?: string) => {
 };
 
 const AccessControlPage: React.FC = () => {
-    const [activeTab, setActiveTab] = useState<'USERS' | 'ROLES'>('USERS');
+    const [activeTab, setActiveTab] = useState<'USERS' | 'ROLES' | 'RESET_REQUESTS'>('USERS');
     const [users, setUsers] = useState<StaffUser[]>([]);
     const [roles, setRoles] = useState<UserRoleDefinition[]>(DEFAULT_SYSTEM_ROLES);
+    const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
     const [levelFilter, setLevelFilter] = useState<'ALL' | '10' | '8' | '6' | '4' | '2'>('ALL');
+    const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+    const [sortBy, setSortBy] = useState<'level' | 'name' | 'activity' | 'newest'>('level');
+
+    // Dedicated Admin Password Reset Modal State
+    const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+    const [resetTargetUser, setResetTargetUser] = useState<AdminResetPasswordTarget | null>(null);
+    const [activeResetRequest, setActiveResetRequest] = useState<PasswordResetRequest | null>(null);
 
     // User Edit Modal State
     const [isModalOpen, setIsModalOpen] = useState(false);
@@ -107,6 +112,8 @@ const AccessControlPage: React.FC = () => {
     const [customLevel, setCustomLevel] = useState<number>(2);
     const [newPassword, setNewPassword] = useState('');
     const [confirmNewPassword, setConfirmNewPassword] = useState('');
+    const [showModalPassword, setShowModalPassword] = useState(false);
+    const [copiedModalCred, setCopiedModalCred] = useState(false);
     const [modalLoading, setModalLoading] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [modalTab, setModalTab] = useState<'profile' | 'access' | 'security' | 'activity'>('profile');
@@ -131,13 +138,15 @@ const AccessControlPage: React.FC = () => {
         setLoading(true);
         setError(null);
         try {
-            const [usersData, customRolesData] = await Promise.all([
+            const [usersData, customRolesData, resetReqData] = await Promise.all([
                 getStaffUsers(),
-                getCustomRolesFromApi()
+                getCustomRolesFromApi(),
+                getPasswordResetRequests().catch(() => [])
             ]);
             setUsers(usersData);
             const merged = mergeRoles(customRolesData);
             setRoles(merged);
+            setResetRequests(resetReqData);
         } catch (err) {
             setError('خطا در بارگذاری اطلاعات دسترسی و کاربران از سرور');
         } finally {
@@ -329,6 +338,11 @@ const AccessControlPage: React.FC = () => {
             setModalTab('security');
             return;
         }
+        if (newPassword && newPassword.length < 6) {
+            showToast('رمز عبور جدید باید حداقل ۶ کاراکتر باشد.', 'error');
+            setModalTab('security');
+            return;
+        }
         if (newPassword && newPassword !== confirmNewPassword) {
             showToast('رمزهای عبور جدید مطابقت ندارند.', 'error');
             setModalTab('security');
@@ -435,14 +449,70 @@ const AccessControlPage: React.FC = () => {
         }
     };
 
-    // Filter users by search and level
+    const handleOpenResetPassword = (user: StaffUser, linkedRequest?: PasswordResetRequest) => {
+        const resolved = resolveUserRole(user.username, user.role, user.permission_level, {
+            roleId: user.roleId,
+            roleTitle: user.roleTitle,
+            level: user.userLevel
+        }, roles);
+        setResetTargetUser({
+            id: user.id,
+            username: user.username,
+            fullName: user.fullName || user.username,
+            roleTitle: resolved.roleTitle,
+            mobile: user.mobile,
+            email: user.email
+        });
+        setActiveResetRequest(linkedRequest || null);
+        setIsResetModalOpen(true);
+    };
+
+    const handleOpenResetFromRequest = (req: PasswordResetRequest) => {
+        const matchedUser = users.find(
+            (u) => u.username.trim().toLowerCase() === req.username.trim().toLowerCase()
+        );
+        if (matchedUser) {
+            handleOpenResetPassword(matchedUser, req);
+            return;
+        }
+        setResetTargetUser({
+            username: req.username,
+            fullName: req.fullName || req.username
+        });
+        setActiveResetRequest(req);
+        setIsResetModalOpen(true);
+    };
+
+    const handleMarkRequestResolved = async (req: PasswordResetRequest) => {
+        try {
+            const adminName = localStorage.getItem('currentUsername') || 'مدیر سیستم';
+            await resolvePasswordResetRequest(req.id, adminName, 'بررسی و بسته شد', req.apiId);
+            showToast('درخواست به‌عنوان انجام‌شده علامت‌گذاری شد.', 'success');
+            fetchData();
+        } catch {
+            showToast('خطا در به‌روزرسانی وضعیت درخواست.', 'error');
+        }
+    };
+
+    const handleDeleteResetRequest = async (req: PasswordResetRequest) => {
+        try {
+            await deletePasswordResetRequest(req.id, req.apiId);
+            showToast('درخواست حذف شد.', 'success');
+            fetchData();
+        } catch {
+            showToast('خطا در حذف درخواست.', 'error');
+        }
+    };
+
+    // Filter and sort users
     const filteredUsers = useMemo(() => {
-        return users.filter(user => {
+        const list = users.filter(user => {
+            const q = searchQuery.toLowerCase();
             const matchesSearch = 
-                (user.fullName && user.fullName.toLowerCase().includes(searchQuery.toLowerCase())) ||
-                (user.username && user.username.toLowerCase().includes(searchQuery.toLowerCase())) ||
+                (user.fullName && user.fullName.toLowerCase().includes(q)) ||
+                (user.username && user.username.toLowerCase().includes(q)) ||
                 (user.mobile && user.mobile.includes(searchQuery)) ||
-                (user.email && user.email.toLowerCase().includes(searchQuery.toLowerCase()));
+                (user.email && user.email.toLowerCase().includes(q));
             
             if (!matchesSearch) return false;
 
@@ -461,7 +531,28 @@ const AccessControlPage: React.FC = () => {
 
             return true;
         });
-    }, [users, searchQuery, levelFilter, roles]);
+
+        return [...list].sort((a, b) => {
+            if (sortBy === 'name') {
+                return (a.fullName || a.username).localeCompare(b.fullName || b.username, 'fa');
+            }
+            if (sortBy === 'activity') {
+                const ta = new Date(a.lastActivity || a.last_activity || 0).getTime();
+                const tb = new Date(b.lastActivity || b.last_activity || 0).getTime();
+                return tb - ta;
+            }
+            if (sortBy === 'newest') {
+                const ta = new Date(a.registerTime || a.register_time || 0).getTime();
+                const tb = new Date(b.registerTime || b.register_time || 0).getTime();
+                return tb - ta;
+            }
+            const ra = resolveUserRole(a.username, a.role, a.permission_level, { roleId: a.roleId, roleTitle: a.roleTitle, level: a.userLevel }, roles);
+            const rb = resolveUserRole(b.username, b.role, b.permission_level, { roleId: b.roleId, roleTitle: b.roleTitle, level: b.userLevel }, roles);
+            return rb.userLevel - ra.userLevel;
+        });
+    }, [users, searchQuery, levelFilter, roles, sortBy]);
+
+    const pendingResetCount = resetRequests.filter((r) => r.status === 'PENDING').length;
 
     const onlineCount = users.filter(u => {
         const presence = getUserPresenceStatus(u.lastActivity || u.last_activity);
@@ -496,28 +587,44 @@ const AccessControlPage: React.FC = () => {
                     </div>
 
                     {/* View Switcher Tabs */}
-                    <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl w-full sm:w-auto">
+                    <div className="flex flex-wrap items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl w-full sm:w-auto">
                         <button
                             onClick={() => setActiveTab('USERS')}
-                            className={`flex-1 sm:flex-initial px-5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
                                 activeTab === 'USERS'
                                     ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                         >
                             <Users className="w-4 h-4" />
-                            <span>کاربران و پرسنل ({users.length})</span>
+                            <span>کاربران ({users.length})</span>
                         </button>
                         <button
                             onClick={() => setActiveTab('ROLES')}
-                            className={`flex-1 sm:flex-initial px-5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
                                 activeTab === 'ROLES'
                                     ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-xs'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                         >
                             <Layers className="w-4 h-4" />
-                            <span>تعریف نقش‌ها و سطوح ({roles.length})</span>
+                            <span>نقش‌ها ({roles.length})</span>
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('RESET_REQUESTS')}
+                            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                                activeTab === 'RESET_REQUESTS'
+                                    ? 'bg-white dark:bg-slate-700 text-amber-700 dark:text-amber-300 shadow-xs'
+                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                        >
+                            <KeyRound className="w-4 h-4" />
+                            <span>درخواست‌های رمز</span>
+                            {pendingResetCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black leading-none">
+                                    {pendingResetCount}
+                                </span>
+                            )}
                         </button>
                     </div>
                 </div>
@@ -618,13 +725,55 @@ const AccessControlPage: React.FC = () => {
                                     سطح ۱-۲ (کارمندان)
                                 </button>
 
-                                <button
-                                    onClick={handleAddUser}
-                                    className="mr-auto sm:mr-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition-all"
-                                >
-                                    <Plus className="w-4 h-4" />
-                                    <span>افزودن کاربر</span>
-                                </button>
+                                <div className="flex items-center gap-1.5 mr-auto sm:mr-2">
+                                    <select
+                                        value={sortBy}
+                                        onChange={(e) => setSortBy(e.target.value as any)}
+                                        className="px-2.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 outline-none"
+                                        title="مرتب‌سازی"
+                                    >
+                                        <option value="level">مرتب: سطح دسترسی</option>
+                                        <option value="name">مرتب: نام</option>
+                                        <option value="activity">مرتب: آخرین فعالیت</option>
+                                        <option value="newest">مرتب: جدیدترین</option>
+                                    </select>
+
+                                    <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                                        <button
+                                            type="button"
+                                            onClick={() => setViewMode('cards')}
+                                            className={`p-1.5 rounded-lg transition-colors ${viewMode === 'cards' ? 'bg-white dark:bg-slate-700 text-slate-800 dark:text-white shadow-xs' : 'text-slate-500'}`}
+                                            title="نمایش کارتی"
+                                        >
+                                            <LayoutGrid className="w-4 h-4" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setViewMode('table')}
+                                            className={`p-1.5 rounded-lg transition-colors ${viewMode === 'table' ? 'bg-white dark:bg-slate-700 text-slate-800 dark:text-white shadow-xs' : 'text-slate-500'}`}
+                                            title="نمایش جدولی"
+                                        >
+                                            <List className="w-4 h-4" />
+                                        </button>
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        onClick={fetchData}
+                                        className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
+                                        title="بروزرسانی لیست"
+                                    >
+                                        <RefreshCw className="w-4 h-4" />
+                                    </button>
+
+                                    <button
+                                        onClick={handleAddUser}
+                                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition-all"
+                                    >
+                                        <Plus className="w-4 h-4" />
+                                        <span>افزودن کاربر</span>
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -681,6 +830,106 @@ const AccessControlPage: React.FC = () => {
                 ) : error ? (
                     <div className="p-8 text-center bg-rose-50 dark:bg-rose-950/30 rounded-2xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 font-bold">
                         {error}
+                    </div>
+                ) : (
+                viewMode === 'table' ? (
+                    <div className="bg-white dark:bg-slate-850 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-right text-xs">
+                                <thead className="bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400">
+                                    <tr>
+                                        <th className="px-4 py-3 font-bold">کاربر</th>
+                                        <th className="px-4 py-3 font-bold">نام کاربری</th>
+                                        <th className="px-4 py-3 font-bold">نقش و سطح</th>
+                                        <th className="px-4 py-3 font-bold">وضعیت</th>
+                                        <th className="px-4 py-3 font-bold">ماژول‌های مجاز</th>
+                                        <th className="px-4 py-3 font-bold">آخرین فعالیت</th>
+                                        <th className="px-4 py-3 font-bold text-center">عملیات</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                    {filteredUsers.map(user => {
+                                        const presence = getUserPresenceStatus(user.lastActivity || user.last_activity);
+                                        const activityStr = user.lastActivity || user.last_activity;
+                                        const resolved = resolveUserRole(user.username, user.role, user.permission_level, {
+                                            roleId: user.roleId,
+                                            roleTitle: user.roleTitle,
+                                            level: user.userLevel
+                                        }, roles);
+                                        return (
+                                            <tr key={user.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                                                <td className="px-4 py-3">
+                                                    <div className="flex items-center gap-2.5">
+                                                        <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs text-white ${resolved.userLevel >= 10 ? 'bg-rose-600' : 'bg-indigo-600'}`}>
+                                                            {user.fullName ? user.fullName.charAt(0) : user.username.charAt(0).toUpperCase()}
+                                                        </div>
+                                                        <div>
+                                                            <p className="font-bold text-slate-800 dark:text-white">{user.fullName || user.username}</p>
+                                                            {user.mobile && <p className="text-[10px] text-slate-400 font-mono" dir="ltr">{user.mobile}</p>}
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 font-mono text-slate-600 dark:text-slate-300" dir="ltr">@{user.username}</td>
+                                                <td className="px-4 py-3">
+                                                    <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${getRoleColorBadge(resolved.color)}`}>
+                                                        {resolved.roleTitle} (سطح {resolved.userLevel})
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${presence.colorClass}`}>
+                                                        <span className={`w-1.5 h-1.5 rounded-full ${presence.dotClass}`}></span>
+                                                        {presence.label}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    {resolved.userLevel >= 10 ? (
+                                                        <span className="text-rose-600 dark:text-rose-400 font-bold">دسترسی کامل</span>
+                                                    ) : (
+                                                        <span className="font-bold text-slate-700 dark:text-slate-300">{(user.permissions || []).length} بخش</span>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-slate-500">{getRelativeTimeAgo(activityStr)}</td>
+                                                <td className="px-4 py-3">
+                                                    <div className="flex items-center justify-center gap-1.5">
+                                                        <button
+                                                            onClick={() => handleOpenResetPassword(user)}
+                                                            className="px-2.5 py-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 rounded-lg border border-amber-200 dark:border-amber-800 flex items-center gap-1"
+                                                            title="ریست رمز عبور و تعریف رمز جدید"
+                                                        >
+                                                            <KeyRound className="w-3.5 h-3.5" />
+                                                            <span>ریست رمز</span>
+                                                        </button>
+                                                        <button
+                                                            onClick={() => handleEditUser(user)}
+                                                            className="px-2.5 py-1.5 text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg border border-sky-200 dark:border-sky-800/60 flex items-center gap-1"
+                                                        >
+                                                            <Edit className="w-3.5 h-3.5" />
+                                                            <span>ویرایش</span>
+                                                        </button>
+                                                        {user.role !== 'ADMIN' && (
+                                                            <button
+                                                                onClick={() => handleDeleteClick(user)}
+                                                                className="p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg border border-rose-200 dark:border-rose-800/60"
+                                                                title="حذف کاربر"
+                                                            >
+                                                                <Trash2 className="w-3.5 h-3.5" />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                    {filteredUsers.length === 0 && (
+                                        <tr>
+                                            <td colSpan={7} className="text-center py-12 text-slate-400 font-bold">
+                                                کاربری با این مشخصات یافت نشد.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
@@ -799,18 +1048,26 @@ const AccessControlPage: React.FC = () => {
                                     </div>
 
                                     {/* Bottom Actions Bar */}
-                                    <div className="flex justify-between items-center px-5 py-3 bg-slate-50/80 dark:bg-slate-900/40 border-t border-slate-100 dark:border-slate-800">
+                                    <div className="flex justify-between items-center px-4 py-3 bg-slate-50/80 dark:bg-slate-900/40 border-t border-slate-100 dark:border-slate-800 gap-2">
                                         <span className="text-[11px] text-slate-400 font-mono">
                                             ID: {user.id}
                                         </span>
                                         <div className="flex items-center gap-1.5">
                                             <button 
+                                                onClick={() => handleOpenResetPassword(user)} 
+                                                className="px-2.5 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 rounded-xl transition-colors flex items-center gap-1 border border-amber-200 dark:border-amber-800"
+                                                title="ریست رمز عبور و تعریف رمز جدید"
+                                            >
+                                                <KeyRound className="w-3.5 h-3.5" />
+                                                <span>ریست رمز</span>
+                                            </button>
+                                            <button 
                                                 onClick={() => handleEditUser(user)} 
-                                                className="px-3 py-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors flex items-center gap-1 border border-sky-200 dark:border-sky-800/60"
+                                                className="px-2.5 py-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors flex items-center gap-1 border border-sky-200 dark:border-sky-800/60"
                                                 title="ویرایش کاربر و سطح دسترسی"
                                             >
                                                 <Edit className="w-3.5 h-3.5" />
-                                                <span>ویرایش و دسترسی</span>
+                                                <span>دسترسی</span>
                                             </button>
                                             {user.role !== 'ADMIN' && (
                                                 <button 
@@ -834,7 +1091,7 @@ const AccessControlPage: React.FC = () => {
                             </div>
                         )}
                     </div>
-                )
+                ))
             )}
 
             {/* TAB 2 CONTENT: ROLES & PERMISSION DEFINITIONS LIST */}
@@ -927,6 +1184,117 @@ const AccessControlPage: React.FC = () => {
                             </div>
                         </div>
                     ))}
+                </div>
+            )}
+
+            {/* TAB 3 CONTENT: PASSWORD RESET REQUESTS */}
+            {activeTab === 'RESET_REQUESTS' && (
+                <div className="space-y-4">
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-850 p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800">
+                        <div>
+                            <h3 className="font-black text-slate-800 dark:text-white text-base flex items-center gap-2">
+                                <KeyRound className="w-5 h-5 text-amber-500" />
+                                درخواست‌های فراموشی و ریست رمز عبور
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                                درخواست‌های ارسال‌شده از صفحه ورود یا پروفایل کاربران در اینجا نمایش داده می‌شوند. با یک کلیک می‌توانید رمز جدید تعیین کنید.
+                            </p>
+                        </div>
+                        <button
+                            onClick={fetchData}
+                            className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5"
+                        >
+                            <RefreshCw className="w-4 h-4" />
+                            <span>بروزرسانی</span>
+                        </button>
+                    </div>
+
+                    {resetRequests.length === 0 ? (
+                        <div className="bg-white dark:bg-slate-850 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center space-y-2">
+                            <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
+                            <p className="font-bold text-slate-700 dark:text-slate-300">درخواستی برای بازیابی رمز عبور ثبت نشده است.</p>
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {resetRequests.map((req) => {
+                                const isPending = req.status === 'PENDING';
+                                return (
+                                    <div
+                                        key={req.id}
+                                        className={`bg-white dark:bg-slate-850 rounded-3xl border p-5 space-y-3 shadow-xs ${
+                                            isPending
+                                                ? 'border-amber-300 dark:border-amber-700/70'
+                                                : 'border-slate-200/80 dark:border-slate-800 opacity-80'
+                                        }`}
+                                    >
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div>
+                                                <div className="flex items-center gap-2">
+                                                    <h4 className="font-black text-slate-800 dark:text-white text-sm">
+                                                        {req.fullName || req.username}
+                                                    </h4>
+                                                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                                        isPending
+                                                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                                    }`}>
+                                                        {isPending ? 'در انتظار رسیدگی' : 'انجام شده'}
+                                                    </span>
+                                                </div>
+                                                <p className="text-xs font-mono text-slate-500 mt-0.5" dir="ltr">
+                                                    @{req.username} • {req.trackingCode}
+                                                </p>
+                                            </div>
+                                            <span className="text-[11px] text-slate-400 flex items-center gap-1 shrink-0">
+                                                <Clock className="w-3.5 h-3.5" />
+                                                {getRelativeTimeAgo(req.requestedAt)}
+                                            </span>
+                                        </div>
+
+                                        {(req.contactInfo || req.reason) && (
+                                            <div className="p-3 bg-slate-50 dark:bg-slate-900/60 rounded-2xl text-xs space-y-1 text-slate-600 dark:text-slate-300">
+                                                {req.contactInfo && (
+                                                    <p>تماس: <span className="font-mono font-bold" dir="ltr">{req.contactInfo}</span></p>
+                                                )}
+                                                {req.reason && <p>توضیح: {req.reason}</p>}
+                                            </div>
+                                        )}
+
+                                        {req.resolvedBy && (
+                                            <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                                                رسیدگی توسط {req.resolvedBy} • {formatJalaliDateTime(req.resolvedAt)}
+                                            </p>
+                                        )}
+
+                                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                                            <button
+                                                onClick={() => handleOpenResetFromRequest(req)}
+                                                className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs"
+                                            >
+                                                <KeyRound className="w-3.5 h-3.5" />
+                                                <span>ریست و تعیین رمز جدید</span>
+                                            </button>
+                                            {isPending && (
+                                                <button
+                                                    onClick={() => handleMarkRequestResolved(req)}
+                                                    className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 rounded-xl text-xs font-bold"
+                                                >
+                                                    بستن درخواست
+                                                </button>
+                                            )}
+                                            <button
+                                                onClick={() => handleDeleteResetRequest(req)}
+                                                className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl"
+                                                title="حذف درخواست"
+                                            >
+                                                <Trash2 className="w-4 h-4" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -1122,29 +1490,89 @@ const AccessControlPage: React.FC = () => {
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
-                                                    {typeof currentUser.id === 'number' ? 'رمز عبور جدید (اختیاری)' : 'رمز عبور اولیه (الزامی)'}
-                                                </label>
-                                                <input 
-                                                    type="password" 
-                                                    value={newPassword} 
-                                                    onChange={e => setNewPassword(e.target.value)} 
-                                                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 dark:text-white text-xs" 
-                                                    dir="ltr" 
-                                                    placeholder="••••••••"
-                                                />
+                                                <div className="flex items-center justify-between mb-1">
+                                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400">
+                                                        {typeof currentUser.id === 'number' ? 'رمز عبور جدید (اختیاری - خالی = بدون تغییر)' : 'رمز عبور اولیه (الزامی - حداقل ۶ کاراکتر)'}
+                                                    </label>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const pwd = generateStrongPassword(10);
+                                                            setNewPassword(pwd);
+                                                            setConfirmNewPassword(pwd);
+                                                            setShowModalPassword(true);
+                                                        }}
+                                                        className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                                                    >
+                                                        <RefreshCw className="w-3 h-3" />
+                                                        <span>تولید رمز تصادفی</span>
+                                                    </button>
+                                                </div>
+                                                <div className="relative">
+                                                    <input 
+                                                        type={showModalPassword ? 'text' : 'password'} 
+                                                        value={newPassword} 
+                                                        onChange={e => setNewPassword(e.target.value)} 
+                                                        className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 dark:text-white text-xs font-mono" 
+                                                        dir="ltr" 
+                                                        placeholder="••••••••"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowModalPassword(p => !p)}
+                                                        className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                                                        aria-label="نمایش رمز"
+                                                    >
+                                                        {showModalPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                                    </button>
+                                                </div>
+                                                {newPassword && (() => {
+                                                    const st = evaluatePasswordStrength(newPassword);
+                                                    return (
+                                                        <div className="mt-2 space-y-1">
+                                                            <div className="flex items-center justify-between text-[11px]">
+                                                                <span className="text-slate-400">قدرت رمز عبور:</span>
+                                                                <span className={`font-bold ${st.colorClass}`}>{st.label}</span>
+                                                            </div>
+                                                            <div className="grid grid-cols-4 gap-1 h-1.5">
+                                                                {[1, 2, 3, 4].map(step => (
+                                                                    <div key={step} className={`rounded-full ${step <= st.score ? st.barClass : 'bg-slate-200 dark:bg-slate-700'}`} />
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })()}
                                             </div>
                                             <div>
                                                 <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">تکرار رمز عبور جدید</label>
                                                 <input 
-                                                    type="password" 
+                                                    type={showModalPassword ? 'text' : 'password'} 
                                                     value={confirmNewPassword} 
                                                     onChange={e => setConfirmNewPassword(e.target.value)} 
-                                                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 dark:text-white text-xs" 
+                                                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 dark:text-white text-xs font-mono" 
                                                     dir="ltr" 
                                                     placeholder="••••••••"
                                                 />
                                             </div>
+                                            {newPassword && currentUser.username && (
+                                                <button
+                                                    type="button"
+                                                    onClick={async () => {
+                                                        const text = `نام کاربری: ${currentUser.username}\nرمز عبور: ${newPassword}`;
+                                                        try {
+                                                            await navigator.clipboard?.writeText(text);
+                                                            setCopiedModalCred(true);
+                                                            setTimeout(() => setCopiedModalCred(false), 2000);
+                                                        } catch {
+                                                            // ignore
+                                                        }
+                                                    }}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 rounded-xl text-xs font-bold"
+                                                >
+                                                    {copiedModalCred ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                                                    <span>{copiedModalCred ? 'کپی شد!' : 'کپی نام کاربری و رمز عبور'}</span>
+                                                </button>
+                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -1307,6 +1735,22 @@ const AccessControlPage: React.FC = () => {
                 onConfirm={handleConfirmDelete}
                 title="حذف کاربر"
                 message={`آیا از حذف کاربر "${userToDelete?.username}" اطمینان دارید؟ این عملیات قابل بازگشت نیست.`}
+            />
+
+            {/* Admin Reset Password Modal */}
+            <AdminResetPasswordModal
+                isOpen={isResetModalOpen}
+                onClose={() => {
+                    setIsResetModalOpen(false);
+                    setActiveResetRequest(null);
+                }}
+                user={resetTargetUser}
+                resetRequest={activeResetRequest}
+                onSuccess={(msg) => {
+                    showToast(msg, 'success');
+                    fetchData();
+                }}
+                onError={(msg) => showToast(msg, 'error')}
             />
 
             {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}

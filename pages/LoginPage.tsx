@@ -1,9 +1,11 @@
 
 import React, { useState, useEffect } from 'react';
-import { login, createUserAccount } from '../services/api';
+import { login, createUserAccount, submitPasswordResetRequest } from '../services/api';
+import type { PasswordResetRequest } from '../services/api';
 import PwaInstallModal from '../components/PwaInstallModal';
 import IntranetServerConfigModal from '../components/IntranetServerConfigModal';
 import { sha256Hex } from '../utils/runtimeConfig';
+import { Eye, EyeOff, KeyRound, X, CheckCircle2, Copy, Check, AlertCircle } from 'lucide-react';
 
 interface LoginPageProps {
     onLoginSuccess: (token: string, id: number, remember: boolean) => void;
@@ -14,12 +16,24 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const [rememberMe, setRememberMe] = useState(() => localStorage.getItem('rememberMe') === 'true');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
     const [showInstallModal, setShowInstallModal] = useState(false);
     const [showServerConfigModal, setShowServerConfigModal] = useState(false);
+
+    // Forgot Password Modal State
+    const [showForgotModal, setShowForgotModal] = useState(false);
+    const [forgotUsername, setForgotUsername] = useState('');
+    const [forgotFullName, setForgotFullName] = useState('');
+    const [forgotContact, setForgotContact] = useState('');
+    const [forgotReason, setForgotReason] = useState('');
+    const [forgotLoading, setForgotLoading] = useState(false);
+    const [forgotError, setForgotError] = useState<string | null>(null);
+    const [forgotResult, setForgotResult] = useState<PasswordResetRequest | null>(null);
+    const [copiedForgot, setCopiedForgot] = useState(false);
 
     useEffect(() => {
         const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
@@ -28,18 +42,18 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         if (!isStandalone && !wasDismissed) {
             const timer = setTimeout(() => {
                 setShowInstallModal(true);
-            }, 2000); // Show modal after 2 seconds
+            }, 2000);
             return () => clearTimeout(timer);
         }
     }, []);
 
-    const hashPassword = async (password: string): Promise<string> => {
-        return sha256Hex(password);
+    const hashPassword = async (pwd: string): Promise<string> => {
+        return sha256Hex(pwd);
     };
 
     const handleLoginSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!username || !password) {
+        if (!username.trim() || !password) {
             setError('نام کاربری و رمز عبور الزامی است.');
             return;
         }
@@ -48,7 +62,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         setSuccessMessage(null);
         try {
             const hashedPassword = await hashPassword(password);
-            const response = await login(username, hashedPassword);
+            const response = await login(username.trim(), hashedPassword);
             if (response.token && response.id) {
                 onLoginSuccess(response.token, response.id, rememberMe);
             } else {
@@ -63,8 +77,12 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
     const handleSignUpSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!username || !password || !confirmPassword) {
+        if (!username.trim() || !password || !confirmPassword) {
             setError('تمام فیلدها الزامی است.');
+            return;
+        }
+        if (password.length < 6) {
+            setError('رمز عبور باید حداقل ۶ کاراکتر باشد.');
             return;
         }
         if (password !== confirmPassword) {
@@ -76,7 +94,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         setSuccessMessage(null);
         try {
             const hashedPassword = await hashPassword(password);
-            await createUserAccount(username, hashedPassword);
+            await createUserAccount(username.trim(), hashedPassword);
             setSuccessMessage('کاربر جدید با موفقیت ایجاد شد. اکنون می‌توانید وارد شوید.');
             setIsLoginView(true);
             setPassword('');
@@ -85,6 +103,71 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             setError(err instanceof Error ? err.message : 'یک خطای ناشناخته رخ داد.');
         } finally {
             setLoading(false);
+        }
+    };
+
+    const openForgotPasswordModal = () => {
+        setForgotUsername(username.trim());
+        setForgotFullName('');
+        setForgotContact('');
+        setForgotReason('');
+        setForgotError(null);
+        setForgotResult(null);
+        setCopiedForgot(false);
+        setShowForgotModal(true);
+    };
+
+    const handleForgotSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setForgotError(null);
+        if (!forgotUsername.trim()) {
+            setForgotError('لطفاً نام کاربری خود را وارد کنید.');
+            return;
+        }
+        setForgotLoading(true);
+        try {
+            const req = await submitPasswordResetRequest({
+                username: forgotUsername.trim(),
+                fullName: forgotFullName.trim() || undefined,
+                contactInfo: forgotContact.trim() || undefined,
+                reason: forgotReason.trim() || undefined
+            });
+            setForgotResult(req);
+        } catch (err) {
+            setForgotError(err instanceof Error ? err.message : 'خطا در ثبت درخواست بازیابی رمز عبور.');
+        } finally {
+            setForgotLoading(false);
+        }
+    };
+
+    const handleCopyForgotMessage = async () => {
+        if (!forgotResult) return;
+        const msg = [
+            'درخواست بازیابی رمز عبور - سامانه AutoLead',
+            `کد پیگیری: ${forgotResult.trackingCode}`,
+            `نام کاربری: ${forgotResult.username}`,
+            forgotResult.fullName ? `نام و نام خانوادگی: ${forgotResult.fullName}` : '',
+            forgotResult.contactInfo ? `اطلاعات تماس: ${forgotResult.contactInfo}` : '',
+            forgotResult.reason ? `توضیحات: ${forgotResult.reason}` : ''
+        ].filter(Boolean).join('\n');
+
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(msg);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = msg;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+            }
+            setCopiedForgot(true);
+            setTimeout(() => setCopiedForgot(false), 2000);
+        } catch {
+            // ignore
         }
     };
 
@@ -128,7 +211,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                         </div>
                     )}
 
-                    <form onSubmit={isLoginView ? handleLoginSubmit : handleSignUpSubmit} className="space-y-6">
+                    <form onSubmit={isLoginView ? handleLoginSubmit : handleSignUpSubmit} className="space-y-5">
                         <div>
                             <label htmlFor="username" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                                 نام کاربری
@@ -139,25 +222,50 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                                 value={username}
                                 onChange={(e) => setUsername(e.target.value)}
                                 required
-                                className="w-full px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
+                                className="w-full px-4 py-2.5 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
                                 disabled={loading}
                                 aria-label="Username"
+                                dir="ltr"
+                                autoComplete="username"
                             />
                         </div>
                         <div>
-                             <label htmlFor="password" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                رمز عبور
-                            </label>
-                            <input
-                                id="password"
-                                type="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                required
-                                className="w-full px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
-                                disabled={loading}
-                                aria-label="Password"
-                            />
+                             <div className="flex items-center justify-between mb-2">
+                                <label htmlFor="password" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                                    رمز عبور
+                                </label>
+                                {isLoginView && (
+                                    <button
+                                        type="button"
+                                        onClick={openForgotPasswordModal}
+                                        className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                                    >
+                                        فراموشی رمز عبور؟
+                                    </button>
+                                )}
+                             </div>
+                             <div className="relative">
+                                <input
+                                    id="password"
+                                    type={showPassword ? 'text' : 'password'}
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    required
+                                    className="w-full pl-10 pr-4 py-2.5 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
+                                    disabled={loading}
+                                    aria-label="Password"
+                                    dir="ltr"
+                                    autoComplete={isLoginView ? 'current-password' : 'new-password'}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setShowPassword(prev => !prev)}
+                                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                    aria-label={showPassword ? 'مخفی کردن رمز عبور' : 'نمایش رمز عبور'}
+                                >
+                                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                             </div>
                         </div>
                         {!isLoginView && (
                              <div>
@@ -166,13 +274,15 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                                 </label>
                                 <input
                                     id="confirmPassword"
-                                    type="password"
+                                    type={showPassword ? 'text' : 'password'}
                                     value={confirmPassword}
                                     onChange={(e) => setConfirmPassword(e.target.value)}
                                     required
-                                    className="w-full px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
+                                    className="w-full px-4 py-2.5 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
                                     disabled={loading}
                                     aria-label="Confirm Password"
+                                    dir="ltr"
+                                    autoComplete="new-password"
                                 />
                             </div>
                         )}
@@ -227,6 +337,183 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     &copy; {new Date().getFullYear()} Hoseini Khodro. All rights reserved.
                 </footer>
             </div>
+
+            {/* Forgot Password Modal */}
+            {showForgotModal && (
+                <div
+                    className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-50 p-4"
+                    onClick={() => setShowForgotModal(false)}
+                >
+                    <div
+                        className="bg-white dark:bg-slate-800 rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <header className="p-5 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between bg-sky-50/70 dark:bg-sky-950/30">
+                            <div className="flex items-center gap-2.5">
+                                <div className="p-2 bg-sky-600 text-white rounded-xl">
+                                    <KeyRound className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <h3 className="font-bold text-slate-800 dark:text-white text-base">
+                                        بازیابی / فراموشی رمز عبور
+                                    </h3>
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        ثبت درخواست بازنشانی رمز عبور برای مدیر سیستم
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowForgotModal(false)}
+                                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                                aria-label="بستن"
+                            >
+                                <X className="w-5 h-5" />
+                            </button>
+                        </header>
+
+                        <div className="p-6">
+                            {forgotResult ? (
+                                <div className="space-y-4">
+                                    <div className="p-4 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl text-center space-y-2">
+                                        <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
+                                        <p className="font-bold text-sm text-emerald-800 dark:text-emerald-300">
+                                            درخواست شما با موفقیت ثبت شد
+                                        </p>
+                                        <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
+                                            این درخواست در پنل «مدیریت دسترسی کاربران» برای مدیر سیستم نمایش داده می‌شود تا رمز عبور جدید برای شما تنظیم گردد.
+                                        </p>
+                                    </div>
+
+                                    <div className="p-3.5 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
+                                        <div className="flex justify-between">
+                                            <span className="text-slate-500">کد پیگیری:</span>
+                                            <span className="font-mono font-bold text-sky-600 dark:text-sky-400" dir="ltr">
+                                                {forgotResult.trackingCode}
+                                            </span>
+                                        </div>
+                                        <div className="flex justify-between">
+                                            <span className="text-slate-500">نام کاربری:</span>
+                                            <span className="font-mono font-bold text-slate-800 dark:text-white" dir="ltr">
+                                                {forgotResult.username}
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={handleCopyForgotMessage}
+                                            className="flex-1 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+                                        >
+                                            {copiedForgot ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                                            <span>{copiedForgot ? 'کپی شد!' : 'کپی متن برای ارسال به مدیر'}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowForgotModal(false)}
+                                            className="px-4 py-2.5 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl font-bold text-xs"
+                                        >
+                                            بستن
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <form onSubmit={handleForgotSubmit} className="space-y-4">
+                                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                                        نام کاربری خود را وارد کنید تا درخواست ریست رمز عبور برای مدیر سیستم ثبت شود.
+                                    </p>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            نام کاربری (الزامی)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={forgotUsername}
+                                            onChange={(e) => setForgotUsername(e.target.value)}
+                                            required
+                                            dir="ltr"
+                                            placeholder="username"
+                                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-sm font-mono focus:ring-2 focus:ring-sky-500 outline-none"
+                                            disabled={forgotLoading}
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            نام و نام خانوادگی (اختیاری)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={forgotFullName}
+                                            onChange={(e) => setForgotFullName(e.target.value)}
+                                            placeholder="مثال: علی محمدی"
+                                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-sky-500 outline-none"
+                                            disabled={forgotLoading}
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            شماره موبایل یا ایمیل (جهت دریافت رمز جدید)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={forgotContact}
+                                            onChange={(e) => setForgotContact(e.target.value)}
+                                            dir="ltr"
+                                            placeholder="0912... / user@domain.com"
+                                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-sky-500 outline-none"
+                                            disabled={forgotLoading}
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            توضیحات (اختیاری)
+                                        </label>
+                                        <textarea
+                                            value={forgotReason}
+                                            onChange={(e) => setForgotReason(e.target.value)}
+                                            rows={2}
+                                            placeholder="توضیح کوتاه برای مدیر سیستم..."
+                                            className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-sky-500 outline-none"
+                                            disabled={forgotLoading}
+                                        />
+                                    </div>
+
+                                    {forgotError && (
+                                        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+                                            <AlertCircle className="w-4 h-4 shrink-0" />
+                                            <span>{forgotError}</span>
+                                        </div>
+                                    )}
+
+                                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-700">
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowForgotModal(false)}
+                                            className="px-4 py-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl text-xs font-bold"
+                                            disabled={forgotLoading}
+                                        >
+                                            انصراف
+                                        </button>
+                                        <button
+                                            type="submit"
+                                            disabled={forgotLoading}
+                                            className="px-5 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white font-bold rounded-xl text-xs flex items-center gap-2"
+                                        >
+                                            {forgotLoading ? 'در حال ثبت...' : 'ارسال درخواست بازیابی'}
+                                        </button>
+                                    </div>
+                                </form>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
             <PwaInstallModal isOpen={showInstallModal} onClose={() => setShowInstallModal(false)} />
             <IntranetServerConfigModal isOpen={showServerConfigModal} onClose={() => setShowServerConfigModal(false)} />
         </div>

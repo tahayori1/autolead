@@ -7,7 +7,8 @@ import {
     formatJalaliDateTime, 
     getRelativeTimeAgo, 
     getUserPresenceStatus,
-    recordUserActivity
+    recordUserActivity,
+    submitPasswordResetRequest
 } from '../services/api';
 import type { MyProfile } from '../types';
 import Toast from '../components/Toast';
@@ -16,7 +17,8 @@ import Spinner from '../components/Spinner';
 import { SecurityIcon } from '../components/icons/SecurityIcon';
 import { CalendarIcon } from '../components/icons/CalendarIcon';
 import { BoltIcon } from '../components/icons/BoltIcon';
-import { ShieldCheckIcon } from '../components/icons/ShieldCheckIcon';
+import { evaluatePasswordStrength } from '../components/AdminResetPasswordModal';
+import { Eye, EyeOff, CheckCircle2, KeyRound, AlertCircle } from 'lucide-react';
 
 const ProfileField: React.FC<{ 
     label: string; 
@@ -47,40 +49,74 @@ const CredFormField: React.FC<{
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => void; 
     error?: string; 
     disabled?: boolean; 
-    placeholder?: string; 
-}> = ({ label, name, type, value, onChange, error, disabled = false, placeholder }) => (
+    placeholder?: string;
+    showToggle?: boolean;
+    onToggleVisibility?: () => void;
+    isVisible?: boolean;
+    readOnly?: boolean;
+}> = ({
+    label,
+    name,
+    type,
+    value,
+    onChange,
+    error,
+    disabled = false,
+    placeholder,
+    showToggle = false,
+    onToggleVisibility,
+    isVisible = false,
+    readOnly = false
+}) => (
     <div>
         <label htmlFor={name} className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">{label}</label>
-        <input
-            id={name}
-            name={name}
-            type={type}
-            value={value}
-            onChange={onChange}
-            disabled={disabled}
-            placeholder={placeholder}
-            className={`w-full px-3.5 py-2.5 border rounded-xl dark:bg-slate-700 dark:text-white ${error ? 'border-red-500' : 'border-slate-300 dark:border-slate-600'} focus:ring-2 focus:ring-sky-500 outline-none text-sm transition-all`}
-            dir="ltr"
-        />
+        <div className="relative">
+            <input
+                id={name}
+                name={name}
+                type={showToggle ? (isVisible ? 'text' : 'password') : type}
+                value={value}
+                onChange={onChange}
+                disabled={disabled}
+                readOnly={readOnly}
+                placeholder={placeholder}
+                className={`w-full ${showToggle ? 'pl-10 pr-3.5' : 'px-3.5'} py-2.5 border rounded-xl dark:bg-slate-700 dark:text-white ${
+                    error ? 'border-red-500' : 'border-slate-300 dark:border-slate-600'
+                } ${readOnly ? 'bg-slate-50 dark:bg-slate-800 opacity-80' : ''} focus:ring-2 focus:ring-sky-500 outline-none text-sm transition-all font-mono`}
+                dir="ltr"
+            />
+            {showToggle && onToggleVisibility && (
+                <button
+                    type="button"
+                    onClick={onToggleVisibility}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    aria-label={isVisible ? 'مخفی کردن رمز' : 'نمایش رمز'}
+                >
+                    {isVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+            )}
+        </div>
         {error && <p className="text-xs text-red-500 mt-1 font-medium">{error}</p>}
     </div>
 );
 
 const MyProfilePage: React.FC = () => {
-    // 1. Profile Data State
     const [profileData, setProfileData] = useState<Partial<MyProfile>>({});
     const [profileLoading, setProfileLoading] = useState(true);
     const [profileSaving, setProfileSaving] = useState(false);
 
-    // 2. Credentials Data State
     const [credForm, setCredForm] = useState({
         username: '',
         currentPassword: '',
         newPassword: '',
         confirmNewPassword: ''
     });
+    const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+    const [showNewPwd, setShowNewPwd] = useState(false);
     const [credSaving, setCredSaving] = useState(false);
     const [credErrors, setCredErrors] = useState<Record<string, string>>({});
+    const [credSuccess, setCredSuccess] = useState<string | null>(null);
+    const [resetRequesting, setResetRequesting] = useState(false);
     
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -145,10 +181,12 @@ const MyProfilePage: React.FC = () => {
     const handleCredFormChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const { name, value } = e.target;
         setCredForm(prev => ({ ...prev, [name]: value }));
-        if (credErrors[name]) {
+        setCredSuccess(null);
+        if (credErrors[name] || credErrors.general) {
             setCredErrors(prevErrors => {
                 const newErrors = { ...prevErrors };
                 delete newErrors[name];
+                delete newErrors.general;
                 return newErrors;
             });
         }
@@ -159,14 +197,19 @@ const MyProfilePage: React.FC = () => {
         if (!credForm.currentPassword) {
             newErrors.currentPassword = 'رمز عبور فعلی الزامی است.';
         }
-        if (credForm.newPassword && credForm.newPassword !== credForm.confirmNewPassword) {
-            newErrors.confirmNewPassword = 'رمزهای عبور جدید مطابقت ندارند.';
+        const usernameChanged = Boolean(credForm.username.trim() && credForm.username.trim() !== (profileData.username || ''));
+        if (!credForm.newPassword && !usernameChanged) {
+            newErrors.general = 'حداقل رمز عبور جدید یا نام کاربری جدید باید وارد شود.';
         }
-        if ((credForm.newPassword || credForm.username !== profileData.username) && !credForm.currentPassword) {
-            newErrors.currentPassword = 'برای ایجاد تغییر، رمز عبور فعلی الزامی است.';
-        }
-        if (!credForm.newPassword && credForm.username === profileData.username) {
-            newErrors.general = 'حداقل نام کاربری جدید یا رمز عبور جدید باید وارد شود.';
+        if (credForm.newPassword) {
+            if (credForm.newPassword.length < 6) {
+                newErrors.newPassword = 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.';
+            } else if (credForm.newPassword === credForm.currentPassword) {
+                newErrors.newPassword = 'رمز عبور جدید نمی‌تواند با رمز عبور فعلی یکسان باشد.';
+            }
+            if (credForm.newPassword !== credForm.confirmNewPassword) {
+                newErrors.confirmNewPassword = 'رمزهای عبور جدید مطابقت ندارند.';
+            }
         }
         setCredErrors(newErrors);
         return Object.keys(newErrors).length === 0;
@@ -174,26 +217,68 @@ const MyProfilePage: React.FC = () => {
 
     const handleChangeCredentialsSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        setCredSuccess(null);
         if (!validateCredentials()) return;
         
         setCredSaving(true);
         try {
             const currentPasswordHash = await hashPassword(credForm.currentPassword);
             const newPasswordHash = credForm.newPassword ? await hashPassword(credForm.newPassword) : undefined;
-            const newUsername = credForm.username !== profileData.username ? credForm.username : '';
+            const trimmedUsername = credForm.username.trim();
+            const newUsername = trimmedUsername && trimmedUsername !== profileData.username ? trimmedUsername : '';
 
-            await updateUserCredentials(currentPasswordHash, newUsername, newPasswordHash, profileData?.username || '');
+            await updateUserCredentials(
+                currentPasswordHash,
+                newUsername,
+                newPasswordHash,
+                profileData?.username || '',
+                typeof profileData?.id === 'number' ? profileData.id : undefined
+            );
             recordUserActivity('تغییر اطلاعات ورود و رمز عبور');
-            showToast('اطلاعات ورود به‌روزرسانی شد. ممکن است لازم باشد دوباره وارد شوید.', 'success');
-            setCredForm({ ...credForm, currentPassword: '', newPassword: '', confirmNewPassword: '' });
+            setCredSuccess('رمز عبور و اطلاعات ورود شما با موفقیت روی سرور به‌روزرسانی شد.');
+            showToast('رمز عبور با موفقیت تغییر یافت.', 'success');
+            setCredForm(prev => ({
+                ...prev,
+                username: newUsername || prev.username,
+                currentPassword: '',
+                newPassword: '',
+                confirmNewPassword: ''
+            }));
+            if (newUsername) {
+                setProfileData(prev => ({ ...prev, username: newUsername }));
+            }
         } catch (err) {
             const errorMessage = err instanceof Error ? err.message : 'خطا در به‌روزرسانی اطلاعات';
-            showToast(errorMessage.includes('401') ? 'رمز عبور فعلی اشتباه است.' : errorMessage, 'error');
+            setCredErrors({ general: errorMessage });
+            showToast(errorMessage, 'error');
         } finally {
             setCredSaving(false);
         }
     };
 
+    const handleRequestResetToAdmin = async () => {
+        const uname = profileData.username || credForm.username;
+        if (!uname) {
+            showToast('نام کاربری یافت نشد.', 'error');
+            return;
+        }
+        setResetRequesting(true);
+        try {
+            const req = await submitPasswordResetRequest({
+                username: uname,
+                fullName: profileData.full_name || undefined,
+                contactInfo: profileData.mobile || profileData.email || undefined,
+                reason: 'درخواست ریست رمز عبور از صفحه پروفایل (فراموشی رمز فعلی)'
+            });
+            showToast(`درخواست بازیابی با کد پیگیری ${req.trackingCode} برای مدیر سیستم ارسال شد.`, 'success');
+        } catch {
+            showToast('خطا در ارسال درخواست بازیابی به مدیر.', 'error');
+        } finally {
+            setResetRequesting(false);
+        }
+    };
+
+    const strength = evaluatePasswordStrength(credForm.newPassword);
     const presence = getUserPresenceStatus(profileData.last_activity);
     const isAdmin = profileData.isAdmin === 1;
 
@@ -230,7 +315,6 @@ const MyProfilePage: React.FC = () => {
 
             {/* Account Activity Summary Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {/* 1. Register Date */}
                 <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-start justify-between">
                     <div className="space-y-1">
                         <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
@@ -249,7 +333,6 @@ const MyProfilePage: React.FC = () => {
                     </div>
                 </div>
 
-                {/* 2. Last Login */}
                 <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-start justify-between">
                     <div className="space-y-1">
                         <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
@@ -268,7 +351,6 @@ const MyProfilePage: React.FC = () => {
                     </div>
                 </div>
 
-                {/* 3. Last Activity */}
                 <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-start justify-between">
                     <div className="space-y-1">
                         <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
@@ -338,20 +420,48 @@ const MyProfilePage: React.FC = () => {
                 <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 h-fit space-y-6">
                     <h3 className="text-lg font-black text-slate-800 dark:text-white flex items-center gap-2 pb-4 border-b border-slate-100 dark:border-slate-700">
                         <SecurityIcon className="w-6 h-6 text-rose-500" />
-                        امنیت و رمز عبور
+                        امنیت و تغییر رمز عبور
                     </h3>
 
                     <form onSubmit={handleChangeCredentialsSubmit} className="space-y-4">
-                        <CredFormField 
-                            label="رمز عبور فعلی (الزامی برای هر تغییر)" 
-                            name="currentPassword" 
-                            type="password" 
-                            value={credForm.currentPassword} 
-                            onChange={handleCredFormChange} 
-                            error={credErrors.currentPassword} 
-                            disabled={credSaving} 
-                            placeholder="رمز فعلی خود را وارد کنید"
+                        <CredFormField
+                            label="نام کاربری حساب"
+                            name="username"
+                            type="text"
+                            value={credForm.username}
+                            onChange={handleCredFormChange}
+                            disabled={credSaving}
+                            readOnly
+                            placeholder="username"
                         />
+
+                        <div>
+                            <CredFormField 
+                                label="رمز عبور فعلی (جهت تایید هویت)" 
+                                name="currentPassword" 
+                                type="password" 
+                                value={credForm.currentPassword} 
+                                onChange={handleCredFormChange} 
+                                error={credErrors.currentPassword} 
+                                disabled={credSaving} 
+                                placeholder="رمز فعلی خود را وارد کنید"
+                                showToggle
+                                isVisible={showCurrentPwd}
+                                onToggleVisibility={() => setShowCurrentPwd(p => !p)}
+                            />
+                            <div className="mt-1.5 text-left">
+                                <button
+                                    type="button"
+                                    onClick={handleRequestResetToAdmin}
+                                    disabled={resetRequesting}
+                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-50"
+                                >
+                                    <KeyRound className="w-3.5 h-3.5" />
+                                    <span>{resetRequesting ? 'در حال ارسال درخواست...' : 'رمز فعلی را فراموش کرده‌ام (ارسال درخواست به مدیر)'}</span>
+                                </button>
+                            </div>
+                        </div>
+
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <CredFormField 
                                 label="رمز عبور جدید" 
@@ -361,7 +471,10 @@ const MyProfilePage: React.FC = () => {
                                 onChange={handleCredFormChange} 
                                 error={credErrors.newPassword} 
                                 disabled={credSaving} 
-                                placeholder="رمز جدید (اختیاری)"
+                                placeholder="حداقل ۶ کاراکتر"
+                                showToggle
+                                isVisible={showNewPwd}
+                                onToggleVisibility={() => setShowNewPwd(p => !p)}
                             />
                             <CredFormField 
                                 label="تکرار رمز عبور جدید" 
@@ -372,12 +485,42 @@ const MyProfilePage: React.FC = () => {
                                 error={credErrors.confirmNewPassword} 
                                 disabled={credSaving} 
                                 placeholder="تکرار رمز جدید"
+                                showToggle
+                                isVisible={showNewPwd}
+                                onToggleVisibility={() => setShowNewPwd(p => !p)}
                             />
                         </div>
+
+                        {credForm.newPassword && (
+                            <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-slate-500">قدرت رمز عبور جدید:</span>
+                                    <span className={`font-bold ${strength.colorClass}`}>{strength.label}</span>
+                                </div>
+                                <div className="grid grid-cols-4 gap-1 h-1.5">
+                                    {[1, 2, 3, 4].map((step) => (
+                                        <div
+                                            key={step}
+                                            className={`rounded-full transition-colors ${
+                                                step <= strength.score ? strength.barClass : 'bg-slate-200 dark:bg-slate-700'
+                                            }`}
+                                        />
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                         
                         {credErrors.general && (
-                            <div className="bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs font-bold text-center border border-red-200 dark:border-red-800">
-                                {credErrors.general}
+                            <div className="bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs font-bold flex items-center gap-2 border border-red-200 dark:border-red-800">
+                                <AlertCircle className="w-4 h-4 shrink-0" />
+                                <span>{credErrors.general}</span>
+                            </div>
+                        )}
+
+                        {credSuccess && (
+                            <div className="bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 p-3 rounded-xl text-xs font-bold flex items-center gap-2 border border-emerald-200 dark:border-emerald-800">
+                                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                <span>{credSuccess}</span>
                             </div>
                         )}
 
@@ -385,7 +528,7 @@ const MyProfilePage: React.FC = () => {
                             <button 
                                 type="submit" 
                                 disabled={credSaving} 
-                                className="px-8 py-2.5 bg-rose-600 text-white rounded-xl hover:bg-rose-700 disabled:bg-rose-400 flex items-center justify-center min-w-[150px] shadow-md shadow-rose-600/20 transition-all active:scale-95 font-bold text-sm"
+                                className="px-8 py-2.5 bg-rose-600 text-white rounded-xl hover:bg-rose-700 disabled:bg-rose-400 flex items-center justify-center min-w-[160px] shadow-md shadow-rose-600/20 transition-all active:scale-95 font-bold text-sm"
                             >
                                 {credSaving ? <Spinner /> : 'به‌روزرسانی رمز عبور'}
                             </button>
