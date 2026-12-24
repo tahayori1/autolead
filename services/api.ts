@@ -872,9 +872,9 @@ export const getStaffUsers = async (): Promise<StaffUser[]> => {
             !String(p.username).startsWith('__PWD_RESET__:')
         );
 
-        const userLevel = permRecord?.level !== undefined ? Number(permRecord.level) : (isAdmin ? 10 : (user.permission_level === 0 ? 10 : 2));
-        const roleTitle = permRecord?.roleTitle || (isAdmin ? 'مدیر ارشد سیستم' : (userLevel >= 10 ? 'مدیر ارشد سیستم' : 'کارمند اداری'));
-        const roleId = permRecord?.roleId || (isAdmin ? 'super-admin' : (userLevel >= 10 ? 'super-admin' : 'staff-office'));
+        const userLevel = permRecord?.level !== undefined ? Number(permRecord.level) : (isAdmin ? 10 : (user.permission_level === 0 ? 10 : 4));
+        const roleTitle = permRecord?.roleTitle || (isAdmin ? 'مدیریت (دسترسی کامل)' : (userLevel >= 10 ? 'مدیریت (دسترسی کامل)' : 'کارشناس فروش'));
+        const roleId = permRecord?.roleId || (isAdmin ? 'management' : (userLevel >= 10 ? 'management' : 'sales-expert'));
         
         // If user is admin, they have implicit full permissions. Otherwise, use stored permissions.
         const permissions = isAdmin ? [] : (permRecord?.permissions || []);
@@ -1056,16 +1056,16 @@ export const saveStaffUser = async (user: Omit<Partial<StaffUser & MyProfile>, '
                 !String(p.username).startsWith('__PWD_RESET__:')
             );
 
-            const userRoleTitle = user.roleTitle || (user.role === 'ADMIN' ? 'مدیر ارشد سیستم' : 'کاربر سیستم');
-            const userRoleId = user.roleId || (user.role === 'ADMIN' ? 'super-admin' : 'staff-office');
-            const userLevel = user.userLevel !== undefined ? user.userLevel : (user.role === 'ADMIN' ? 10 : 2);
+            const userRoleTitle = user.roleTitle || (user.role === 'ADMIN' ? 'مدیریت (دسترسی کامل)' : 'کارشناس فروش');
+            const userRoleId = user.roleId || (user.role === 'ADMIN' ? 'management' : 'sales-expert');
+            const userLevel = user.userLevel !== undefined ? user.userLevel : (user.role === 'ADMIN' ? 10 : 4);
             const permList = user.role === 'ADMIN' ? [] : (user.permissions || []);
 
             const permPayload = {
                 username: usernameForPerms,
                 roleId: userRoleId,
                 roleTitle: userRoleTitle,
-                roleCode: user.role === 'ADMIN' ? 'SUPER_ADMIN' : 'STAFF',
+                roleCode: user.role === 'ADMIN' ? (userRoleId === 'software-author' ? 'SOFTWARE_AUTHOR' : 'MANAGEMENT') : userRoleId.toUpperCase().replace(/-/g, '_'),
                 level: userLevel,
                 permissions: permList,
                 updatedAt: new Date().toISOString()

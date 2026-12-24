@@ -426,6 +426,8 @@ const ActivityManagementPage: React.FC<ActivityManagementPageProps> = ({ loggedI
         if (
             matchedStaff?.role === 'ADMIN' ||
             (matchedStaff?.userLevel ?? 0) >= 8 ||
+            matchedStaff?.roleId === 'software-author' ||
+            matchedStaff?.roleId === 'management' ||
             matchedStaff?.roleId === 'super-admin'
         ) {
             return true;

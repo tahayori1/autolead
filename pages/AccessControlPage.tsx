@@ -82,6 +82,14 @@ const getRoleColorBadge = (color?: string) => {
             return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800';
         case 'purple':
             return 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200 dark:border-purple-800';
+        case 'teal':
+            return 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-200 dark:border-teal-800';
+        case 'cyan':
+            return 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800';
+        case 'orange':
+            return 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300 border-orange-200 dark:border-orange-800';
+        case 'pink':
+            return 'bg-pink-100 text-pink-800 dark:bg-pink-950/60 dark:text-pink-300 border-pink-200 dark:border-pink-800';
         default:
             return 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700';
     }
@@ -97,6 +105,7 @@ const AccessControlPage: React.FC = () => {
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
     const [levelFilter, setLevelFilter] = useState<'ALL' | '10' | '8' | '6' | '4' | '2'>('ALL');
+    const [roleFilter, setRoleFilter] = useState<string>('ALL');
     const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
     const [sortBy, setSortBy] = useState<'level' | 'name' | 'activity' | 'newest'>('level');
 
@@ -108,8 +117,8 @@ const AccessControlPage: React.FC = () => {
     // User Edit Modal State
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [currentUser, setCurrentUser] = useState<ModalUser>({});
-    const [selectedRoleId, setSelectedRoleId] = useState<string>('staff-office');
-    const [customLevel, setCustomLevel] = useState<number>(2);
+    const [selectedRoleId, setSelectedRoleId] = useState<string>('sales-expert');
+    const [customLevel, setCustomLevel] = useState<number>(4);
     const [newPassword, setNewPassword] = useState('');
     const [confirmNewPassword, setConfirmNewPassword] = useState('');
     const [showModalPassword, setShowModalPassword] = useState(false);
@@ -177,7 +186,7 @@ const AccessControlPage: React.FC = () => {
 
     const handleAddUser = () => {
         const nowIso = new Date().toISOString();
-        const defaultRole = roles.find(r => r.id === 'staff-office') || roles[0];
+        const defaultRole = roles.find(r => r.id === 'sales-expert') || roles[0];
         
         setCurrentUser({ 
             id: `new-${Date.now()}`,
@@ -185,9 +194,9 @@ const AccessControlPage: React.FC = () => {
             fullName: '',
             full_name: '',
             role: 'STAFF', 
-            roleTitle: defaultRole?.name || 'کارمند اداری',
-            roleId: defaultRole?.id || 'staff-office',
-            userLevel: defaultRole?.level || 2,
+            roleTitle: defaultRole?.name || 'کارشناس فروش',
+            roleId: defaultRole?.id || 'sales-expert',
+            userLevel: defaultRole?.level || 4,
             permissions: defaultRole?.permissions || [],
             register_time: nowIso,
             registerTime: nowIso,
@@ -197,8 +206,8 @@ const AccessControlPage: React.FC = () => {
             lastActivity: undefined,
             isActive: true 
         });
-        setSelectedRoleId(defaultRole?.id || 'staff-office');
-        setCustomLevel(defaultRole?.level || 2);
+        setSelectedRoleId(defaultRole?.id || 'sales-expert');
+        setCustomLevel(defaultRole?.level || 4);
         setNewPassword('');
         setConfirmNewPassword('');
         setModalTab('profile');
@@ -516,18 +525,21 @@ const AccessControlPage: React.FC = () => {
             
             if (!matchesSearch) return false;
 
-            if (levelFilter === 'ALL') return true;
+            if (levelFilter === 'ALL' && roleFilter === 'ALL') return true;
 
             const resolved = resolveUserRole(user.username, user.role, user.permission_level, {
                 roleId: user.roleId,
                 roleTitle: user.roleTitle,
                 level: user.userLevel
             }, roles);
+
+            if (roleFilter !== 'ALL' && resolved.roleId !== roleFilter) return false;
+
             if (levelFilter === '10') return resolved.userLevel >= 10;
-            if (levelFilter === '8') return resolved.userLevel === 8;
-            if (levelFilter === '6') return resolved.userLevel === 6;
+            if (levelFilter === '8') return resolved.userLevel >= 7 && resolved.userLevel <= 8;
+            if (levelFilter === '6') return resolved.userLevel >= 5 && resolved.userLevel <= 6;
             if (levelFilter === '4') return resolved.userLevel === 4;
-            if (levelFilter === '2') return resolved.userLevel <= 2;
+            if (levelFilter === '2') return resolved.userLevel <= 3;
 
             return true;
         });
@@ -550,7 +562,7 @@ const AccessControlPage: React.FC = () => {
             const rb = resolveUserRole(b.username, b.role, b.permission_level, { roleId: b.roleId, roleTitle: b.roleTitle, level: b.userLevel }, roles);
             return rb.userLevel - ra.userLevel;
         });
-    }, [users, searchQuery, levelFilter, roles, sortBy]);
+    }, [users, searchQuery, levelFilter, roleFilter, roles, sortBy]);
 
     const pendingResetCount = resetRequests.filter((r) => r.status === 'PENDING').length;
 
@@ -698,32 +710,38 @@ const AccessControlPage: React.FC = () => {
                                     onClick={() => setLevelFilter('10')}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${levelFilter === '10' ? 'bg-rose-600 text-white shadow-xs' : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'}`}
                                 >
-                                    سطح ۱۰ (مدیران ارشد)
+                                    دسترسی کامل (۱۰)
                                 </button>
                                 <button
                                     onClick={() => setLevelFilter('8')}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${levelFilter === '8' ? 'bg-indigo-600 text-white shadow-xs' : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'}`}
                                 >
-                                    سطح ۸ (مدیران بخش)
+                                    مدیر / سرپرست (۷-۸)
                                 </button>
                                 <button
                                     onClick={() => setLevelFilter('6')}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${levelFilter === '6' ? 'bg-sky-600 text-white shadow-xs' : 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300'}`}
                                 >
-                                    سطح ۶ (سرپرستان)
+                                    منابع / تبلیغات / CRM (۵-۶)
                                 </button>
                                 <button
                                     onClick={() => setLevelFilter('4')}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${levelFilter === '4' ? 'bg-emerald-600 text-white shadow-xs' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'}`}
                                 >
-                                    سطح ۴ (کارشناسان)
+                                    کارشناس / تدارکات (۴)
                                 </button>
-                                <button
-                                    onClick={() => setLevelFilter('2')}
-                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${levelFilter === '2' ? 'bg-amber-600 text-white shadow-xs' : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'}`}
+
+                                <select
+                                    value={roleFilter}
+                                    onChange={(e) => setRoleFilter(e.target.value)}
+                                    className="px-2.5 py-1.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 outline-none"
+                                    title="فیلتر بر اساس نقش سازمانی"
                                 >
-                                    سطح ۱-۲ (کارمندان)
-                                </button>
+                                    <option value="ALL">همه نقش‌ها ({roles.length})</option>
+                                    {roles.map(r => (
+                                        <option key={r.id} value={r.id}>{r.name}</option>
+                                    ))}
+                                </select>
 
                                 <div className="flex items-center gap-1.5 mr-auto sm:mr-2">
                                     <select
@@ -1658,11 +1676,13 @@ const AccessControlPage: React.FC = () => {
                                         onChange={e => setEditingRole({ ...editingRole, level: Number(e.target.value) })}
                                         className="w-full px-3 py-2 border rounded-xl dark:bg-slate-800 dark:border-slate-700 dark:text-white text-xs font-bold"
                                     >
-                                        <option value={10}>سطح ۱۰ - مدیر ارشد سیستم (Super Admin)</option>
-                                        <option value={8}>سطح ۸ - مدیر ارشد بخش / بازرگانی</option>
-                                        <option value={6}>سطح ۶ - سرپرست واحد / قراردادها</option>
-                                        <option value={4}>سطح ۴ - کارشناس تخصصی</option>
-                                        <option value={2}>سطح ۲ - کارمند اجرایی / اداری</option>
+                                        <option value={10}>سطح ۱۰ - دسترسی کامل (نویسنده نرم افزار / مدیریت)</option>
+                                        <option value={8}>سطح ۸ - مدیر فروش</option>
+                                        <option value={7}>سطح ۷ - سرپرست حسابداری</option>
+                                        <option value={6}>سطح ۶ - منابع انسانی</option>
+                                        <option value={5}>سطح ۵ - تبلیغات / امور مشتریان</option>
+                                        <option value={4}>سطح ۴ - کارشناس فروش / حسابداری / تدارکات</option>
+                                        <option value={2}>سطح ۲ - کارمند اجرایی</option>
                                         <option value={1}>سطح ۱ - مشاهده‌گر فقط‌خواندنی</option>
                                     </select>
                                 </div>
@@ -1677,7 +1697,11 @@ const AccessControlPage: React.FC = () => {
                                         <option value="indigo">نیلی (Indigo)</option>
                                         <option value="sky">آبی روشن (Sky)</option>
                                         <option value="emerald">زمردی (Emerald)</option>
+                                        <option value="teal">سبزآبی (Teal)</option>
+                                        <option value="cyan">فیروزه‌ای (Cyan)</option>
                                         <option value="amber">کهربایی (Amber)</option>
+                                        <option value="orange">نارنجی (Orange)</option>
+                                        <option value="pink">صورتی (Pink)</option>
                                         <option value="rose">سرخ (Rose)</option>
                                         <option value="purple">بنفش (Purple)</option>
                                         <option value="slate">خاکستری (Slate)</option>
