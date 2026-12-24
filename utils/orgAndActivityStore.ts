@@ -5,13 +5,28 @@ import type {
     ActivityTask,
     OrgChartNode,
     StaffUser,
+    UserRoleDefinition,
 } from '../types';
-import { resolveUserRole } from './roleDefinitions';
+import {
+    DEFAULT_SYSTEM_ROLES,
+    findRoleById,
+    normalizeRoleId,
+    resolveUserRole,
+} from './roleDefinitions';
 
 declare const moment: any;
 
 export const ORG_CHART_UPDATED_EVENT = 'autolead_org_chart_updated';
+export const ACCESS_CONTROL_UPDATED_EVENT = 'autolead_access_control_updated';
 export const ACTIVITY_DATA_UPDATED_EVENT = 'autolead_activity_data_updated';
+
+export const emitAccessControlUpdated = () => {
+    try {
+        window.dispatchEvent(new CustomEvent(ACCESS_CONTROL_UPDATED_EVENT));
+    } catch {
+        // ignore
+    }
+};
 
 // Iranian Labor Law (قانون کار جمهوری اسلامی ایران - ماده ۵۱) & International PMI/ISO Standards
 export const IRAN_STANDARD_WEEKLY_HOURS = 44; // سقف ساعت کار عادی هفتگی
@@ -510,25 +525,37 @@ export const saveAllOrgNodes = async (nodes: OrgChartNode[]): Promise<void> => {
 
 export const inferDepartmentFromRole = (roleName: string, username: string): { department: string; color: string } => {
     const text = `${roleName} ${username}`.toLowerCase();
+    if (text.includes('نویسنده نرم') || text.includes('software_author') || text.includes('فناوری') || text.includes('it') || text.includes('برنامه‌نویس')) {
+        return { department: 'فناوری و پشتیبانی', color: 'purple' };
+    }
     if (text.includes('مدیرعامل') || text.includes('ارشد') || text.includes('admin') || text.includes('مدیریت')) {
         return { department: 'مدیریت ارشد', color: 'rose' };
     }
-    if (text.includes('بازاریاب') || text.includes('تبلیغ') || text.includes('محتوا') || text.includes('market')) {
-        return { department: 'بازاریابی و تبلیغات', color: 'purple' };
+    if (text.includes('تبلیغ') || text.includes('بازاریاب') || text.includes('محتوا') || text.includes('market') || text.includes('advertis')) {
+        return { department: 'بازاریابی و تبلیغات', color: 'amber' };
     }
-    if (text.includes('مالی') || text.includes('حسابدار') || text.includes('لیزینگ') || text.includes('قرارداد')) {
-        return { department: 'مالی، اسناد و لیزینگ', color: 'indigo' };
+    if (text.includes('سرپرست حسابدار')) {
+        return { department: 'مالی، اسناد و لیزینگ', color: 'teal' };
     }
-    if (text.includes('تحویل') || text.includes('انبار') || text.includes('کارشناس خودرو') || text.includes('لجستیک')) {
-        return { department: 'تحویل، انبار و کارشناسی', color: 'emerald' };
+    if (text.includes('حسابدار') || text.includes('مالی') || text.includes('لیزینگ') || text.includes('قرارداد')) {
+        return { department: 'مالی، اسناد و لیزینگ', color: 'cyan' };
     }
-    if (text.includes('فروش') || text.includes('پذیرش') || text.includes('crm') || text.includes('اپراتور')) {
+    if (text.includes('تدارکات') || text.includes('تحویل') || text.includes('انبار') || text.includes('کارشناس خودرو') || text.includes('لجستیک') || text.includes('procure')) {
+        return { department: 'تحویل، انبار و کارشناسی', color: 'orange' };
+    }
+    if (text.includes('منابع انسانی') || text.includes('hr') || text.includes('اداری')) {
+        return { department: 'امور اداری و منابع انسانی', color: 'pink' };
+    }
+    if (text.includes('مدیر فروش')) {
+        return { department: 'فروش و ارتباط با مشتری', color: 'indigo' };
+    }
+    if (text.includes('امور مشتریان') || text.includes('crm')) {
         return { department: 'فروش و ارتباط با مشتری', color: 'sky' };
     }
-    if (text.includes('فنی') || text.includes('it') || text.includes('پشتیبان')) {
-        return { department: 'فناوری و پشتیبانی', color: 'teal' };
+    if (text.includes('فروش') || text.includes('پذیرش') || text.includes('اپراتور')) {
+        return { department: 'فروش و ارتباط با مشتری', color: 'emerald' };
     }
-    return { department: 'امور اداری و منابع انسانی', color: 'amber' };
+    return { department: 'امور اداری و منابع انسانی', color: 'slate' };
 };
 
 export const getPresetsForDepartment = (department: string): string[] => {
@@ -536,31 +563,96 @@ export const getPresetsForDepartment = (department: string): string[] => {
     return found ? found.defaultPresets : ORG_DEPARTMENTS[5].defaultPresets;
 };
 
-export const resolveStaffRoleInfo = (s: StaffUser) =>
-    resolveUserRole(s.username, s.role, s.permission_level, {
-        roleId: s.roleId,
-        roleTitle: s.roleTitle,
-        level: s.userLevel,
-    });
+export const resolveStaffRoleInfo = (s: StaffUser, availableRoles?: UserRoleDefinition[]) =>
+    resolveUserRole(
+        s.username,
+        s.role,
+        s.permission_level,
+        {
+            roleId: s.roleId,
+            roleTitle: s.roleTitle,
+            level: s.userLevel,
+        },
+        availableRoles
+    );
+
+/**
+ * Checks whether an OrgChartNode's linked role/level/name differs from its StaffUser in Access Control.
+ */
+export const isOrgNodeOutOfSync = (
+    node: OrgChartNode,
+    staff: StaffUser | undefined,
+    availableRoles: UserRoleDefinition[] = DEFAULT_SYSTEM_ROLES
+): boolean => {
+    if (!staff) return false;
+    const roleInfo = resolveStaffRoleInfo(staff, availableRoles);
+    const staffLevel = staff.userLevel ?? roleInfo.userLevel;
+    const nodeRoleNorm = normalizeRoleId(node.roleId);
+    const staffRoleNorm = normalizeRoleId(roleInfo.roleId);
+    const staffFullName = (staff.fullName || staff.full_name || staff.username).trim();
+    return (
+        nodeRoleNorm !== staffRoleNorm ||
+        node.level !== staffLevel ||
+        (node.fullName || '').trim() !== staffFullName ||
+        node.color !== roleInfo.color
+    );
+};
+
+const pickBestParentNodeId = (
+    roleId: string,
+    nodes: OrgChartNode[],
+    availableRoles: UserRoleDefinition[],
+    excludeNodeId?: string
+): string | null => {
+    const roleDef = findRoleById(roleId, availableRoles);
+    const visited = new Set<string>();
+    let candidateRoleId = normalizeRoleId(roleDef?.parentRoleId || undefined);
+
+    while (candidateRoleId && !visited.has(candidateRoleId)) {
+        visited.add(candidateRoleId);
+        const parentNode = nodes.find(
+            (n) => n.id !== excludeNodeId && normalizeRoleId(n.roleId) === candidateRoleId
+        );
+        if (parentNode) return parentNode.id;
+        const parentDef = findRoleById(candidateRoleId, availableRoles);
+        candidateRoleId = normalizeRoleId(parentDef?.parentRoleId || undefined);
+    }
+
+    // Fallback to management root or highest-level non-excluded node
+    const mgmtNode = nodes.find(
+        (n) => n.id !== excludeNodeId && normalizeRoleId(n.roleId) === 'management'
+    );
+    if (mgmtNode) return mgmtNode.id;
+
+    const rootNode = nodes
+        .filter((n) => n.id !== excludeNodeId && !n.parentId)
+        .sort((a, b) => b.level - a.level)[0];
+    return rootNode ? rootNode.id : null;
+};
 
 /**
  * Generates an initial graphical hierarchy directly from real system StaffUsers,
- * preserving full linkage of positionTitle + fullName + username + roleTitle + level.
+ * synchronized with the 10-role Access Control hierarchy (parentRoleId + department + color).
  */
-export const buildStarterOrgChartFromStaff = (staffList: StaffUser[]): OrgChartNode[] => {
+export const buildStarterOrgChartFromStaff = (
+    staffList: StaffUser[],
+    availableRoles: UserRoleDefinition[] = DEFAULT_SYSTEM_ROLES
+): OrgChartNode[] => {
     const now = new Date().toISOString();
     if (!Array.isArray(staffList) || staffList.length === 0) {
         return [
             {
                 id: 'org_root_default',
                 parentId: null,
-                positionTitle: 'مدیریت ارشد مجموعه',
+                positionTitle: 'مدیریت (دسترسی کامل)',
                 positionCode: 'ORG-001',
                 department: 'مدیریت ارشد',
                 level: 10,
                 staffUserId: null,
                 username: '',
                 fullName: '',
+                roleId: 'management',
+                roleTitle: 'مدیریت (دسترسی کامل)',
                 color: 'rose',
                 employmentType: 'FULL_TIME',
                 weeklyCapacityHours: IRAN_STANDARD_WEEKLY_HOURS,
@@ -574,100 +666,266 @@ export const buildStarterOrgChartFromStaff = (staffList: StaffUser[]): OrgChartN
 
     const enriched = staffList
         .map((s) => {
-            const roleInfo = resolveStaffRoleInfo(s);
+            const roleInfo = resolveStaffRoleInfo(s, availableRoles);
             const fullName = (s.fullName || s.full_name || s.username).trim();
             const level = s.userLevel ?? roleInfo.userLevel ?? (s.role === 'ADMIN' ? 10 : 4);
-            const roleTitle = s.roleTitle || roleInfo.roleTitle;
+            const roleTitle = roleInfo.roleTitle || s.roleTitle || 'کارشناس فروش';
             const inferred = inferDepartmentFromRole(roleTitle, s.username);
-            return { s, fullName, level, roleTitle, roleId: roleInfo.roleId, ...inferred };
+            const department = roleInfo.department || inferred.department;
+            const color = roleInfo.color || inferred.color;
+            return {
+                s,
+                fullName,
+                level,
+                roleTitle,
+                roleId: roleInfo.roleId,
+                parentRoleId: roleInfo.parentRoleId ?? null,
+                department,
+                color,
+            };
         })
-        .sort((a, b) => b.level - a.level);
+        .sort((a, b) => {
+            if (b.level !== a.level) return b.level - a.level;
+            // Put management first at level 10
+            if (a.roleId === 'management' && b.roleId !== 'management') return -1;
+            if (b.roleId === 'management' && a.roleId !== 'management') return 1;
+            return a.fullName.localeCompare(b.fullName, 'fa');
+        });
 
-    const rootItem = enriched[0];
-    const rootId = `org_${rootItem.s.id}`;
-    const nodes: OrgChartNode[] = [
-        {
-            id: rootId,
-            parentId: null,
-            positionTitle: rootItem.level >= 9 ? 'مدیرعامل / مدیر ارشد سیستم' : rootItem.roleTitle,
-            positionCode: 'ORG-001',
-            department: rootItem.department,
-            level: rootItem.level,
-            staffUserId: rootItem.s.id,
-            username: rootItem.s.username,
-            fullName: rootItem.fullName,
-            roleTitle: rootItem.roleTitle,
-            roleId: rootItem.roleId,
-            mobile: rootItem.s.mobile || undefined,
-            color: rootItem.color,
-            employmentType: 'FULL_TIME',
-            weeklyCapacityHours: IRAN_STANDARD_WEEKLY_HOURS,
-            quickTaskPresets: getPresetsForDepartment(rootItem.department),
-            isVacant: false,
-            createdAt: now,
-            updatedAt: now,
-        },
-    ];
+    // First pass: create nodes without parentId
+    const nodes: OrgChartNode[] = enriched.map((m, idx) => ({
+        id: `org_${m.s.id}`,
+        parentId: null,
+        positionTitle: m.roleTitle,
+        positionCode: `ORG-${String(idx + 1).padStart(3, '0')}`,
+        department: m.department,
+        level: m.level,
+        staffUserId: m.s.id,
+        username: m.s.username,
+        fullName: m.fullName,
+        roleTitle: m.roleTitle,
+        roleId: m.roleId,
+        mobile: m.s.mobile || undefined,
+        color: m.color,
+        employmentType: 'FULL_TIME',
+        weeklyCapacityHours: IRAN_STANDARD_WEEKLY_HOURS,
+        quickTaskPresets: getPresetsForDepartment(m.department),
+        isVacant: false,
+        createdAt: now,
+        updatedAt: now,
+    }));
 
-    // Group mid-level managers (level >= 6) under root, and staff (< 6) under matching department head or root
-    const managers = enriched.slice(1).filter((e) => e.level >= 6);
-    const staffMembers = enriched.slice(1).filter((e) => e.level < 6);
-
-    const deptHeadNodeIdByDept = new Map<string, string>();
-    managers.forEach((m, idx) => {
-        const nodeId = `org_${m.s.id}`;
-        if (!deptHeadNodeIdByDept.has(m.department)) {
-            deptHeadNodeIdByDept.set(m.department, nodeId);
+    // Second pass: wire parentId strictly according to role hierarchy (keeping software-author & management as roots)
+    nodes.forEach((node) => {
+        const roleId = normalizeRoleId(node.roleId) || 'sales-expert';
+        if (roleId === 'management' || roleId === 'software-author') {
+            node.parentId = null;
+            return;
         }
-        nodes.push({
-            id: nodeId,
-            parentId: rootId,
-            positionTitle: m.roleTitle,
-            positionCode: `ORG-${String(idx + 2).padStart(3, '0')}`,
-            department: m.department,
-            level: m.level,
-            staffUserId: m.s.id,
-            username: m.s.username,
-            fullName: m.fullName,
-            roleTitle: m.roleTitle,
-            roleId: m.roleId,
-            mobile: m.s.mobile || undefined,
-            color: m.color,
-            employmentType: 'FULL_TIME',
-            weeklyCapacityHours: IRAN_STANDARD_WEEKLY_HOURS,
-            quickTaskPresets: getPresetsForDepartment(m.department),
-            isVacant: false,
-            createdAt: now,
-            updatedAt: now,
-        });
+        node.parentId = pickBestParentNodeId(roleId, nodes, availableRoles, node.id);
     });
 
-    staffMembers.forEach((m, idx) => {
-        const parentId = deptHeadNodeIdByDept.get(m.department) || rootId;
-        nodes.push({
-            id: `org_${m.s.id}`,
-            parentId,
-            positionTitle: m.roleTitle,
-            positionCode: `ORG-${String(managers.length + idx + 2).padStart(3, '0')}`,
-            department: m.department,
-            level: m.level,
-            staffUserId: m.s.id,
-            username: m.s.username,
-            fullName: m.fullName,
-            roleTitle: m.roleTitle,
-            roleId: m.roleId,
-            mobile: m.s.mobile || undefined,
-            color: m.color,
-            employmentType: 'FULL_TIME',
-            weeklyCapacityHours: IRAN_STANDARD_WEEKLY_HOURS,
-            quickTaskPresets: getPresetsForDepartment(m.department),
-            isVacant: false,
-            createdAt: now,
-            updatedAt: now,
-        });
-    });
+    // Ensure at least one root exists and avoid accidental cycles
+    if (!nodes.some((n) => !n.parentId) && nodes.length > 0) {
+        nodes[0].parentId = null;
+    }
 
     return nodes;
+};
+
+/**
+ * Non-destructive sync: updates existing Org Chart nodes linked to StaffUsers
+ * and appends any unassigned StaffUser under their role's parent node.
+ */
+export const syncOrgChartWithStaffAndRoles = (
+    existingNodes: OrgChartNode[],
+    staffList: StaffUser[],
+    availableRoles: UserRoleDefinition[] = DEFAULT_SYSTEM_ROLES
+): { nodes: OrgChartNode[]; updatedCount: number; addedCount: number; unchangedCount: number } => {
+    const now = new Date().toISOString();
+    let updatedCount = 0;
+    let addedCount = 0;
+    let unchangedCount = 0;
+
+    const staffById = new Map<string, StaffUser>();
+    const staffByUsername = new Map<string, StaffUser>();
+    staffList.forEach((s) => {
+        staffById.set(String(s.id), s);
+        if (s.username) staffByUsername.set(s.username.trim().toLowerCase(), s);
+    });
+
+    const linkedUsernames = new Set<string>();
+    const nextNodes: OrgChartNode[] = existingNodes.map((node) => {
+        const matchedStaff =
+            (node.staffUserId !== undefined && node.staffUserId !== null
+                ? staffById.get(String(node.staffUserId))
+                : undefined) ||
+            (node.username ? staffByUsername.get(node.username.trim().toLowerCase()) : undefined);
+
+        if (!matchedStaff) {
+            unchangedCount++;
+            return node;
+        }
+
+        if (matchedStaff.username) {
+            linkedUsernames.add(matchedStaff.username.trim().toLowerCase());
+        }
+
+        const roleInfo = resolveStaffRoleInfo(matchedStaff, availableRoles);
+        const fullName = (matchedStaff.fullName || matchedStaff.full_name || matchedStaff.username).trim();
+        const level = matchedStaff.userLevel ?? roleInfo.userLevel;
+        const shouldUpdateTitle =
+            !node.positionTitle ||
+            node.positionTitle === node.roleTitle ||
+            node.positionTitle === 'مدیرعامل / مدیر ارشد سیستم';
+        const nextRoleTitle = roleInfo.roleTitle;
+        const nextDepartment = node.department || roleInfo.department || inferDepartmentFromRole(nextRoleTitle, matchedStaff.username).department;
+        const nextColor = roleInfo.color || node.color;
+        const changed =
+            normalizeRoleId(node.roleId) !== normalizeRoleId(roleInfo.roleId) ||
+            node.roleTitle !== nextRoleTitle ||
+            node.level !== level ||
+            (node.fullName || '').trim() !== fullName ||
+            node.color !== nextColor ||
+            node.mobile !== (matchedStaff.mobile || undefined) ||
+            Boolean(node.isVacant);
+
+        if (!changed) {
+            unchangedCount++;
+            return node;
+        }
+
+        updatedCount++;
+        return {
+            ...node,
+            staffUserId: matchedStaff.id,
+            username: matchedStaff.username,
+            fullName,
+            roleId: roleInfo.roleId,
+            roleTitle: nextRoleTitle,
+            positionTitle: shouldUpdateTitle ? nextRoleTitle : node.positionTitle,
+            department: nextDepartment,
+            level,
+            color: nextColor,
+            mobile: matchedStaff.mobile || undefined,
+            isVacant: false,
+            updatedAt: now,
+        };
+    });
+
+    // Add missing staff members under their role's parent node
+    const missingStaff = staffList
+        .filter((s) => s.username && !linkedUsernames.has(s.username.trim().toLowerCase()))
+        .sort((a, b) => {
+            const ra = resolveStaffRoleInfo(a, availableRoles);
+            const rb = resolveStaffRoleInfo(b, availableRoles);
+            return rb.userLevel - ra.userLevel;
+        });
+
+    missingStaff.forEach((s) => {
+        const roleInfo = resolveStaffRoleInfo(s, availableRoles);
+        const fullName = (s.fullName || s.full_name || s.username).trim();
+        const level = s.userLevel ?? roleInfo.userLevel;
+        const inferred = inferDepartmentFromRole(roleInfo.roleTitle, s.username);
+        const department = roleInfo.department || inferred.department;
+        const parentId =
+            roleInfo.roleId === 'management' || roleInfo.roleId === 'software-author'
+                ? null
+                : pickBestParentNodeId(roleInfo.roleId, nextNodes, availableRoles);
+
+        nextNodes.push({
+            id: `org_${s.id}_${Date.now().toString(36).slice(-3)}`,
+            parentId,
+            positionTitle: roleInfo.roleTitle,
+            positionCode: `ORG-${String(nextNodes.length + 1).padStart(3, '0')}`,
+            department,
+            level,
+            staffUserId: s.id,
+            username: s.username,
+            fullName,
+            roleTitle: roleInfo.roleTitle,
+            roleId: roleInfo.roleId,
+            mobile: s.mobile || undefined,
+            color: roleInfo.color || inferred.color,
+            employmentType: 'FULL_TIME',
+            weeklyCapacityHours: IRAN_STANDARD_WEEKLY_HOURS,
+            quickTaskPresets: getPresetsForDepartment(department),
+            isVacant: false,
+            createdAt: now,
+            updatedAt: now,
+        });
+        addedCount++;
+    });
+
+    return { nodes: nextNodes, updatedCount, addedCount, unchangedCount };
+};
+
+/**
+ * Propagates a single StaffUser edit from Access Control into the linked Org Chart node(s).
+ */
+export const syncOrgNodeFromStaffChange = async (
+    staff: {
+        id?: number | string;
+        username?: string;
+        fullName?: string;
+        full_name?: string;
+        role?: string;
+        roleId?: string;
+        roleTitle?: string;
+        userLevel?: number;
+        permission_level?: number;
+        mobile?: string | null;
+    },
+    availableRoles: UserRoleDefinition[] = DEFAULT_SYSTEM_ROLES
+): Promise<boolean> => {
+    if (!staff.username && staff.id === undefined) return false;
+    const nodes = await loadOrgNodes();
+    if (nodes.length === 0) return false;
+
+    const uname = (staff.username || '').trim().toLowerCase();
+    const roleInfo = resolveUserRole(
+        staff.username,
+        staff.role,
+        staff.permission_level,
+        {
+            roleId: staff.roleId,
+            roleTitle: staff.roleTitle,
+            level: staff.userLevel,
+        },
+        availableRoles
+    );
+    const fullName = (staff.fullName || staff.full_name || staff.username || '').trim();
+    const nextLevel = staff.userLevel ?? roleInfo.userLevel;
+    const now = new Date().toISOString();
+
+    let updated = false;
+    const nextNodes = nodes.map((n) => {
+        const matchesId = staff.id !== undefined && n.staffUserId !== undefined && n.staffUserId !== null && String(n.staffUserId) === String(staff.id);
+        const matchesUsername = Boolean(uname) && (n.username || '').trim().toLowerCase() === uname;
+        if (!matchesId && !matchesUsername) return n;
+
+        updated = true;
+        const shouldUpdateTitle = !n.positionTitle || n.positionTitle === n.roleTitle;
+        return {
+            ...n,
+            staffUserId: staff.id ?? n.staffUserId,
+            username: staff.username || n.username,
+            fullName: fullName || n.fullName,
+            roleId: roleInfo.roleId,
+            roleTitle: roleInfo.roleTitle,
+            positionTitle: shouldUpdateTitle ? roleInfo.roleTitle : n.positionTitle,
+            level: nextLevel,
+            color: roleInfo.color || n.color,
+            mobile: staff.mobile ?? n.mobile,
+            isVacant: false,
+            updatedAt: now,
+        };
+    });
+
+    if (updated) {
+        await saveAllOrgNodes(nextNodes);
+    }
+    return updated;
 };
 
 export const getSubordinateUsernames = (nodes: OrgChartNode[], managerUsername: string): Set<string> => {

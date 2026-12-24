@@ -17,17 +17,31 @@ import {
     deletePasswordResetRequest
 } from '../services/api';
 import type { PasswordResetRequest } from '../services/api';
-import type { StaffUser, MyProfile, UserRoleDefinition } from '../types';
+import type { OrgChartNode, StaffUser, MyProfile, UserRoleDefinition } from '../types';
 import { 
     SYSTEM_ROLE_LEVELS, 
     DEFAULT_SYSTEM_ROLES, 
     mergeRoles, 
-    resolveUserRole 
+    resolveUserRole,
+    findRoleById,
+    normalizeRoleId
 } from '../utils/roleDefinitions';
+import {
+    ORG_CHART_UPDATED_EVENT,
+    ORG_DEPARTMENTS,
+    buildStarterOrgChartFromStaff,
+    emitAccessControlUpdated,
+    isOrgNodeOutOfSync,
+    loadOrgNodes,
+    saveAllOrgNodes,
+    syncOrgChartWithStaffAndRoles,
+    syncOrgNodeFromStaffChange
+} from '../utils/orgAndActivityStore';
 import Spinner from '../components/Spinner';
 import Toast from '../components/Toast';
 import DeleteConfirmModal from '../components/DeleteConfirmModal';
 import PermissionMatrix, { ALL_MODULES_META } from '../components/PermissionMatrix';
+import AccessHierarchyView from '../components/AccessHierarchyView';
 import AdminResetPasswordModal, {
     evaluatePasswordStrength,
     generateStrongPassword
@@ -55,7 +69,11 @@ import {
     EyeOff,
     Clock,
     Copy,
-    Check
+    Check,
+    GitBranch,
+    Network,
+    Building2,
+    AlertTriangle
 } from 'lucide-react';
 
 type ModalUser = Omit<Partial<StaffUser & MyProfile>, 'id'> & { id?: number | string };
@@ -95,10 +113,16 @@ const getRoleColorBadge = (color?: string) => {
     }
 };
 
-const AccessControlPage: React.FC = () => {
-    const [activeTab, setActiveTab] = useState<'USERS' | 'ROLES' | 'RESET_REQUESTS'>('USERS');
+interface AccessControlPageProps {
+    onNavigateToOrgChart?: () => void;
+}
+
+const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgChart }) => {
+    const [activeTab, setActiveTab] = useState<'USERS' | 'HIERARCHY' | 'ROLES' | 'RESET_REQUESTS'>('USERS');
     const [users, setUsers] = useState<StaffUser[]>([]);
     const [roles, setRoles] = useState<UserRoleDefinition[]>(DEFAULT_SYSTEM_ROLES);
+    const [orgNodes, setOrgNodes] = useState<OrgChartNode[]>([]);
+    const [isSyncingOrg, setIsSyncingOrg] = useState(false);
     const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -106,6 +130,8 @@ const AccessControlPage: React.FC = () => {
     const [searchQuery, setSearchQuery] = useState('');
     const [levelFilter, setLevelFilter] = useState<'ALL' | '10' | '8' | '6' | '4' | '2'>('ALL');
     const [roleFilter, setRoleFilter] = useState<string>('ALL');
+    const [departmentFilter, setDepartmentFilter] = useState<string>('ALL');
+    const [autoSyncOrgOnSave, setAutoSyncOrgOnSave] = useState<boolean>(true);
     const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
     const [sortBy, setSortBy] = useState<'level' | 'name' | 'activity' | 'newest'>('level');
 
@@ -140,6 +166,8 @@ const AccessControlPage: React.FC = () => {
         description: '',
         level: 4,
         color: 'indigo',
+        department: ORG_DEPARTMENTS[1].name,
+        parentRoleId: 'management',
         permissions: []
     });
 
@@ -147,15 +175,17 @@ const AccessControlPage: React.FC = () => {
         setLoading(true);
         setError(null);
         try {
-            const [usersData, customRolesData, resetReqData] = await Promise.all([
+            const [usersData, customRolesData, resetReqData, savedOrgNodes] = await Promise.all([
                 getStaffUsers(),
                 getCustomRolesFromApi(),
-                getPasswordResetRequests().catch(() => [])
+                getPasswordResetRequests().catch(() => []),
+                loadOrgNodes().catch(() => [] as OrgChartNode[])
             ]);
             setUsers(usersData);
             const merged = mergeRoles(customRolesData);
             setRoles(merged);
             setResetRequests(resetReqData);
+            setOrgNodes(savedOrgNodes);
         } catch (err) {
             setError('خطا در بارگذاری اطلاعات دسترسی و کاربران از سرور');
         } finally {
@@ -172,11 +202,16 @@ const AccessControlPage: React.FC = () => {
         const handleRefresh = () => {
             fetchData();
         };
+        const handleOrgUpdated = () => {
+            loadOrgNodes().then(setOrgNodes).catch(() => {});
+        };
         window.addEventListener('app-refresh', handleRefresh);
         window.addEventListener('user-activity-updated', handleRefresh);
+        window.addEventListener(ORG_CHART_UPDATED_EVENT, handleOrgUpdated);
         return () => {
             window.removeEventListener('app-refresh', handleRefresh);
             window.removeEventListener('user-activity-updated', handleRefresh);
+            window.removeEventListener(ORG_CHART_UPDATED_EVENT, handleOrgUpdated);
         };
     }, []);
 
@@ -379,9 +414,19 @@ const AccessControlPage: React.FC = () => {
             
             await saveStaffUser(userToSave);
 
+            if (autoSyncOrgOnSave && orgNodes.length > 0) {
+                await syncOrgNodeFromStaffChange(userToSave, roles).catch(() => false);
+            }
+            emitAccessControlUpdated();
+
             recordUserActivity(`ذخیره اطلاعات و سطح دسترسی کاربر ${username}`);
             
-            showToast('اطلاعات و سطح کاربری با موفقیت ذخیره شد', 'success');
+            showToast(
+                autoSyncOrgOnSave && orgNodes.length > 0
+                    ? 'اطلاعات کاربر ذخیره و با چارت سازمانی همگام‌سازی شد'
+                    : 'اطلاعات و سطح کاربری با موفقیت ذخیره شد',
+                'success'
+            );
             setIsModalOpen(false);
             fetchData();
         } catch (err) {
@@ -389,6 +434,42 @@ const AccessControlPage: React.FC = () => {
             showToast(msg, 'error');
         } finally {
             setIsSaving(false);
+        }
+    };
+
+    const handleSyncWithOrgChart = async () => {
+        setIsSyncingOrg(true);
+        try {
+            const result = syncOrgChartWithStaffAndRoles(orgNodes, users, roles);
+            await saveAllOrgNodes(result.nodes);
+            setOrgNodes(result.nodes);
+            emitAccessControlUpdated();
+            showToast(
+                `همگام‌سازی انجام شد: ${result.updatedCount.toLocaleString('fa-IR')} بروزرسانی و ${result.addedCount.toLocaleString('fa-IR')} کاربر جدید به چارت متصل شدند.`,
+                'success'
+            );
+        } catch {
+            showToast('خطا در همگام‌سازی با چارت سازمانی', 'error');
+        } finally {
+            setIsSyncingOrg(false);
+        }
+    };
+
+    const handleRebuildOrgFromRoles = async () => {
+        if (orgNodes.length > 0 && !window.confirm('آیا چارت سازمانی بر اساس ۱۰ سطح دسترسی فعلی و سلسله‌مراتب نقش‌ها مجدداً چیدمان شود؟')) {
+            return;
+        }
+        setIsSyncingOrg(true);
+        try {
+            const rebuilt = buildStarterOrgChartFromStaff(users, roles);
+            await saveAllOrgNodes(rebuilt);
+            setOrgNodes(rebuilt);
+            emitAccessControlUpdated();
+            showToast(`چارت سازمانی با ${rebuilt.length.toLocaleString('fa-IR')} جایگاه مطابق سطوح دسترسی بازسازی شد.`, 'success');
+        } catch {
+            showToast('خطا در بازسازی چارت سازمانی', 'error');
+        } finally {
+            setIsSyncingOrg(false);
         }
     };
 
@@ -401,6 +482,8 @@ const AccessControlPage: React.FC = () => {
             description: '',
             level: 4,
             color: 'indigo',
+            department: ORG_DEPARTMENTS[1].name,
+            parentRoleId: 'management',
             isSystem: false,
             isRoleDefinition: true,
             permissions: []
@@ -411,6 +494,8 @@ const AccessControlPage: React.FC = () => {
     const handleEditRole = (role: UserRoleDefinition) => {
         setEditingRole({
             ...role,
+            department: role.department || ORG_DEPARTMENTS[1].name,
+            parentRoleId: role.parentRoleId ?? null,
             permissions: JSON.parse(JSON.stringify(role.permissions || []))
         });
         setIsRoleModalOpen(true);
@@ -420,6 +505,7 @@ const AccessControlPage: React.FC = () => {
         if (window.confirm(`آیا از حذف نقش سفارشی "${role.name}" اطمینان دارید؟`)) {
             try {
                 await deleteCustomRoleFromApi(role.id, role.apiId);
+                emitAccessControlUpdated();
                 showToast('نقش کاربری با موفقیت از سرور حذف شد', 'success');
                 fetchData();
             } catch (err) {
@@ -443,11 +529,14 @@ const AccessControlPage: React.FC = () => {
                 description: editingRole.description || '',
                 level: Number(editingRole.level) || 4,
                 color: editingRole.color || 'indigo',
+                department: editingRole.department || ORG_DEPARTMENTS[1].name,
+                parentRoleId: editingRole.parentRoleId || null,
                 isSystem: false,
                 isRoleDefinition: true,
                 permissions: editingRole.permissions || []
             };
             await saveCustomRoleToApi(roleData);
+            emitAccessControlUpdated();
             setIsRoleModalOpen(false);
             showToast('نقش کاربری با موفقیت در سرور ذخیره شد', 'success');
             fetchData();
@@ -513,17 +602,63 @@ const AccessControlPage: React.FC = () => {
         }
     };
 
+    const orgNodeById = useMemo(() => new Map(orgNodes.map(n => [n.id, n])), [orgNodes]);
+
+    const getUserOrgContext = (user: Pick<StaffUser, 'id' | 'username' | 'fullName' | 'full_name' | 'role' | 'roleId' | 'roleTitle' | 'userLevel' | 'permission_level' | 'mobile'>) => {
+        const node = orgNodes.find(
+            n =>
+                (user.id !== undefined && n.staffUserId !== undefined && n.staffUserId !== null && String(n.staffUserId) === String(user.id)) ||
+                (Boolean(user.username) && (n.username || '').trim().toLowerCase() === user.username.trim().toLowerCase())
+        );
+        const parentNode = node?.parentId ? orgNodeById.get(node.parentId) || null : null;
+        const resolvedRole = resolveUserRole(user.username, user.role, user.permission_level, {
+            roleId: user.roleId,
+            roleTitle: user.roleTitle,
+            level: user.userLevel
+        }, roles);
+        const department = node?.department || resolvedRole.department || '';
+        const outOfSync = node ? isOrgNodeOutOfSync(node, user as StaffUser, roles) : false;
+        return { node: node || null, parentNode, department, outOfSync };
+    };
+
+    const orgAttentionCount = useMemo(() => {
+        if (orgNodes.length === 0) return users.length;
+        return users.filter(u => {
+            const ctx = getUserOrgContext(u);
+            return !ctx.node || ctx.outOfSync;
+        }).length;
+    }, [users, orgNodes, roles, orgNodeById]);
+
+    const userCountByRoleId = useMemo(() => {
+        const map = new Map<string, number>();
+        users.forEach(u => {
+            const resolved = resolveUserRole(u.username, u.role, u.permission_level, {
+                roleId: u.roleId,
+                roleTitle: u.roleTitle,
+                level: u.userLevel
+            }, roles);
+            const key = normalizeRoleId(resolved.roleId) || resolved.roleId;
+            map.set(key, (map.get(key) || 0) + 1);
+        });
+        return map;
+    }, [users, roles]);
+
     // Filter and sort users
     const filteredUsers = useMemo(() => {
         const list = users.filter(user => {
             const q = searchQuery.toLowerCase();
+            const ctx = getUserOrgContext(user);
             const matchesSearch = 
                 (user.fullName && user.fullName.toLowerCase().includes(q)) ||
                 (user.username && user.username.toLowerCase().includes(q)) ||
                 (user.mobile && user.mobile.includes(searchQuery)) ||
-                (user.email && user.email.toLowerCase().includes(q));
+                (user.email && user.email.toLowerCase().includes(q)) ||
+                (ctx.node?.positionTitle && ctx.node.positionTitle.toLowerCase().includes(q)) ||
+                (ctx.department && ctx.department.toLowerCase().includes(q));
             
             if (!matchesSearch) return false;
+
+            if (departmentFilter !== 'ALL' && ctx.department !== departmentFilter) return false;
 
             if (levelFilter === 'ALL' && roleFilter === 'ALL') return true;
 
@@ -562,7 +697,7 @@ const AccessControlPage: React.FC = () => {
             const rb = resolveUserRole(b.username, b.role, b.permission_level, { roleId: b.roleId, roleTitle: b.roleTitle, level: b.userLevel }, roles);
             return rb.userLevel - ra.userLevel;
         });
-    }, [users, searchQuery, levelFilter, roleFilter, roles, sortBy]);
+    }, [users, searchQuery, levelFilter, roleFilter, departmentFilter, roles, orgNodes, orgNodeById, sortBy]);
 
     const pendingResetCount = resetRequests.filter((r) => r.status === 'PENDING').length;
 
@@ -593,16 +728,16 @@ const AccessControlPage: React.FC = () => {
                         <div>
                             <h2 className="text-2xl font-black text-slate-800 dark:text-white">مدیریت دسترسی و سطوح کاربری</h2>
                             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                پیکربندی سلسله‌مراتب سازمانی، تعریف نقش‌ها، تعیین سطوح دسترسی (۱ تا ۱۰) و نظارت بر پرسنل
+                                هماهنگ با چارت سازمانی — پیکربندی سلسله‌مراتب، نقش‌ها، سطوح دسترسی (۱ تا ۱۰) و نظارت بر پرسنل
                             </p>
                         </div>
                     </div>
 
                     {/* View Switcher Tabs */}
-                    <div className="flex flex-wrap items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl w-full sm:w-auto">
+                    <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl w-full sm:w-auto">
                         <button
                             onClick={() => setActiveTab('USERS')}
-                            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                            className={`flex-1 sm:flex-initial px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
                                 activeTab === 'USERS'
                                     ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -612,8 +747,24 @@ const AccessControlPage: React.FC = () => {
                             <span>کاربران ({users.length})</span>
                         </button>
                         <button
+                            onClick={() => setActiveTab('HIERARCHY')}
+                            className={`flex-1 sm:flex-initial px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
+                                activeTab === 'HIERARCHY'
+                                    ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs'
+                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                        >
+                            <GitBranch className="w-4 h-4" />
+                            <span>سلسله‌مراتب</span>
+                            {orgAttentionCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black leading-none">
+                                    {orgAttentionCount}
+                                </span>
+                            )}
+                        </button>
+                        <button
                             onClick={() => setActiveTab('ROLES')}
-                            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                            className={`flex-1 sm:flex-initial px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
                                 activeTab === 'ROLES'
                                     ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-xs'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -624,7 +775,7 @@ const AccessControlPage: React.FC = () => {
                         </button>
                         <button
                             onClick={() => setActiveTab('RESET_REQUESTS')}
-                            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                            className={`flex-1 sm:flex-initial px-3.5 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
                                 activeTab === 'RESET_REQUESTS'
                                     ? 'bg-white dark:bg-slate-700 text-amber-700 dark:text-amber-300 shadow-xs'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -740,6 +891,18 @@ const AccessControlPage: React.FC = () => {
                                     <option value="ALL">همه نقش‌ها ({roles.length})</option>
                                     {roles.map(r => (
                                         <option key={r.id} value={r.id}>{r.name}</option>
+                                    ))}
+                                </select>
+
+                                <select
+                                    value={departmentFilter}
+                                    onChange={(e) => setDepartmentFilter(e.target.value)}
+                                    className="px-2.5 py-1.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 outline-none"
+                                    title="فیلتر بر اساس واحد چارت سازمانی"
+                                >
+                                    <option value="ALL">همه واحدها</option>
+                                    {ORG_DEPARTMENTS.map(d => (
+                                        <option key={d.name} value={d.name}>{d.name}</option>
                                     ))}
                                 </select>
 
@@ -859,6 +1022,7 @@ const AccessControlPage: React.FC = () => {
                                         <th className="px-4 py-3 font-bold">کاربر</th>
                                         <th className="px-4 py-3 font-bold">نام کاربری</th>
                                         <th className="px-4 py-3 font-bold">نقش و سطح</th>
+                                        <th className="px-4 py-3 font-bold">جایگاه در چارت سازمانی</th>
                                         <th className="px-4 py-3 font-bold">وضعیت</th>
                                         <th className="px-4 py-3 font-bold">ماژول‌های مجاز</th>
                                         <th className="px-4 py-3 font-bold">آخرین فعالیت</th>
@@ -874,6 +1038,7 @@ const AccessControlPage: React.FC = () => {
                                             roleTitle: user.roleTitle,
                                             level: user.userLevel
                                         }, roles);
+                                        const orgCtx = getUserOrgContext(user);
                                         return (
                                             <tr key={user.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                                                 <td className="px-4 py-3">
@@ -892,6 +1057,26 @@ const AccessControlPage: React.FC = () => {
                                                     <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${getRoleColorBadge(resolved.color)}`}>
                                                         {resolved.roleTitle} (سطح {resolved.userLevel})
                                                     </span>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    {orgCtx.node ? (
+                                                        <div className="space-y-0.5">
+                                                            <div className="flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200 text-[11px]">
+                                                                <span>{orgCtx.node.positionTitle}</span>
+                                                                {orgCtx.outOfSync && (
+                                                                    <span title="ناهمگام با سطح دسترسی" className="inline-flex">
+                                                                        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <p className="text-[10px] text-slate-400">
+                                                                {orgCtx.department}
+                                                                {orgCtx.parentNode ? ` • گزارش به: ${orgCtx.parentNode.positionTitle}` : ' • راس سازمان'}
+                                                            </p>
+                                                        </div>
+                                                    ) : (
+                                                        <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold">متصل نشده به چارت</span>
+                                                    )}
                                                 </td>
                                                 <td className="px-4 py-3">
                                                     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${presence.colorClass}`}>
@@ -940,7 +1125,7 @@ const AccessControlPage: React.FC = () => {
                                     })}
                                     {filteredUsers.length === 0 && (
                                         <tr>
-                                            <td colSpan={7} className="text-center py-12 text-slate-400 font-bold">
+                                            <td colSpan={8} className="text-center py-12 text-slate-400 font-bold">
                                                 کاربری با این مشخصات یافت نشد.
                                             </td>
                                         </tr>
@@ -961,6 +1146,7 @@ const AccessControlPage: React.FC = () => {
                                 roleTitle: user.roleTitle,
                                 level: user.userLevel
                             }, roles);
+                            const orgCtx = getUserOrgContext(user);
 
                             return (
                                 <div 
@@ -992,6 +1178,35 @@ const AccessControlPage: React.FC = () => {
                                                     {presence.label}
                                                 </span>
                                             </div>
+                                        </div>
+
+                                        {/* Org Chart Linkage Strip */}
+                                        <div className={`px-3 py-2 rounded-2xl border text-[11px] flex items-center justify-between gap-2 ${
+                                            orgCtx.outOfSync
+                                                ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                                                : orgCtx.node
+                                                ? 'bg-sky-50/60 dark:bg-sky-950/20 border-sky-200/70 dark:border-sky-800/60 text-sky-800 dark:text-sky-300'
+                                                : 'bg-slate-50 dark:bg-slate-900/40 border-dashed border-slate-300 dark:border-slate-700 text-slate-500'
+                                        }`}>
+                                            {orgCtx.node ? (
+                                                <div className="min-w-0 flex items-center gap-1.5">
+                                                    <Network className="w-3.5 h-3.5 shrink-0" />
+                                                    <div className="min-w-0 truncate">
+                                                        <span className="font-bold">{orgCtx.node.positionTitle}</span>
+                                                        <span className="opacity-75">
+                                                            {orgCtx.parentNode ? ` • گزارش به: ${orgCtx.parentNode.positionTitle}` : ' • راس سازمان'}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <span className="font-bold">خارج از چارت سازمانی</span>
+                                            )}
+                                            {orgCtx.outOfSync && (
+                                                <span className="shrink-0 text-[10px] font-black flex items-center gap-0.5 text-amber-700 dark:text-amber-300">
+                                                    <AlertTriangle className="w-3 h-3" />
+                                                    ناهمگام
+                                                </span>
+                                            )}
                                         </div>
 
                                         {/* Timestamps Section */}
@@ -1112,10 +1327,39 @@ const AccessControlPage: React.FC = () => {
                 ))
             )}
 
-            {/* TAB 2 CONTENT: ROLES & PERMISSION DEFINITIONS LIST */}
+            {/* TAB 2 CONTENT: HIERARCHY & ORG CHART SYNC */}
+            {activeTab === 'HIERARCHY' && (
+                loading ? (
+                    <div className="flex justify-center p-16"><Spinner /></div>
+                ) : (
+                    <AccessHierarchyView
+                        users={users}
+                        roles={roles}
+                        orgNodes={orgNodes}
+                        onEditUser={handleEditUser}
+                        onResetPassword={(u) => handleOpenResetPassword(u)}
+                        onEditRole={handleEditRole}
+                        onFilterByRole={(rId) => {
+                            setRoleFilter(rId);
+                            setLevelFilter('ALL');
+                            setDepartmentFilter('ALL');
+                            setActiveTab('USERS');
+                        }}
+                        onSyncWithOrgChart={handleSyncWithOrgChart}
+                        onRebuildFromRoles={handleRebuildOrgFromRoles}
+                        isSyncing={isSyncingOrg}
+                        onNavigateToOrgChart={onNavigateToOrgChart}
+                    />
+                )
+            )}
+
+            {/* TAB 3 CONTENT: ROLES & PERMISSION DEFINITIONS LIST */}
             {activeTab === 'ROLES' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {roles.map(role => (
+                    {roles.map(role => {
+                        const parentRole = role.parentRoleId ? findRoleById(role.parentRoleId, roles) : undefined;
+                        const roleUserCount = userCountByRoleId.get(normalizeRoleId(role.id) || role.id) || 0;
+                        return (
                         <div 
                             key={role.id}
                             className="bg-white dark:bg-slate-850 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-md transition-all p-5 flex flex-col justify-between"
@@ -1142,8 +1386,25 @@ const AccessControlPage: React.FC = () => {
                                         </p>
                                     </div>
 
-                                    <span className={`px-2.5 py-1 rounded-xl text-xs font-black border ${getRoleColorBadge(role.color)}`}>
+                                    <span className={`px-2.5 py-1 rounded-xl text-xs font-black border shrink-0 ${getRoleColorBadge(role.color)}`}>
                                         سطح {role.level}
+                                    </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                    {role.department && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold">
+                                            <Building2 className="w-3 h-3" />
+                                            {role.department}
+                                        </span>
+                                    )}
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 font-bold">
+                                        <GitBranch className="w-3 h-3" />
+                                        {parentRole ? `زیرمجموعه: ${parentRole.name}` : 'راس سلسله‌مراتب'}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold">
+                                        <Users className="w-3 h-3" />
+                                        {roleUserCount.toLocaleString('fa-IR')} کاربر
                                     </span>
                                 </div>
 
@@ -1201,7 +1462,8 @@ const AccessControlPage: React.FC = () => {
                                 </div>
                             </div>
                         </div>
-                    ))}
+                        );
+                    })}
                 </div>
             )}
 
@@ -1457,10 +1719,16 @@ const AccessControlPage: React.FC = () => {
                                                     <span className="text-[10px] text-rose-500 font-bold">سطح ۱۰ (Super Admin)</span>
                                                 </div>
 
-                                                <div className="flex justify-between items-center pt-2 border-t border-slate-200/60 dark:border-slate-800">
-                                                    <span className="text-xs text-slate-500">
-                                                        بازنشانی دسترسی‌های ماتریس طبق نقش انتخابی:
-                                                    </span>
+                                                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                                                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={autoSyncOrgOnSave}
+                                                            onChange={(e) => setAutoSyncOrgOnSave(e.target.checked)}
+                                                            className="w-4 h-4 rounded accent-emerald-600"
+                                                        />
+                                                        <span>همگام‌سازی خودکار نقش و سطح با چارت سازمانی</span>
+                                                    </label>
                                                     <button
                                                         type="button"
                                                         onClick={handleResetToRolePermissions}
@@ -1469,6 +1737,22 @@ const AccessControlPage: React.FC = () => {
                                                         اعمال دسترسی‌های پیش‌فرض
                                                     </button>
                                                 </div>
+                                                {currentUser.username && (() => {
+                                                    const modalOrgCtx = getUserOrgContext(currentUser as StaffUser);
+                                                    return (
+                                                        <div className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                                                            <Network className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                                            {modalOrgCtx.node ? (
+                                                                <span>
+                                                                    جایگاه در چارت: <b>{modalOrgCtx.node.positionTitle}</b> ({modalOrgCtx.department})
+                                                                    {modalOrgCtx.parentNode ? ` • گزارش مستقیم به: ${modalOrgCtx.parentNode.positionTitle}` : ' • راس سازمان'}
+                                                                </span>
+                                                            ) : (
+                                                                <span>این کاربر هنوز در چارت سازمانی جایگاهی ندارد (از تب «سلسله‌مراتب» قابل اتصال است).</span>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })()}
                                             </div>
 
                                             {/* Detailed Permission Matrix */}
@@ -1705,6 +1989,35 @@ const AccessControlPage: React.FC = () => {
                                         <option value="rose">سرخ (Rose)</option>
                                         <option value="purple">بنفش (Purple)</option>
                                         <option value="slate">خاکستری (Slate)</option>
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">واحد / دپارتمان در چارت سازمانی</label>
+                                    <select
+                                        value={editingRole.department || ORG_DEPARTMENTS[1].name}
+                                        onChange={e => setEditingRole({ ...editingRole, department: e.target.value })}
+                                        className="w-full px-3 py-2 border rounded-xl dark:bg-slate-800 dark:border-slate-700 dark:text-white text-xs font-bold"
+                                    >
+                                        {ORG_DEPARTMENTS.map(d => (
+                                            <option key={d.name} value={d.name}>{d.name}</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">نقش بالادست (گزارش‌دهی در سلسله‌مراتب)</label>
+                                    <select
+                                        value={editingRole.parentRoleId || ''}
+                                        onChange={e => setEditingRole({ ...editingRole, parentRoleId: e.target.value || null })}
+                                        className="w-full px-3 py-2 border rounded-xl dark:bg-slate-800 dark:border-slate-700 dark:text-white text-xs font-bold"
+                                    >
+                                        <option value="">راس سلسله‌مراتب (بدون بالادست)</option>
+                                        {roles
+                                            .filter(r => r.id !== editingRole.id)
+                                            .map(r => (
+                                                <option key={r.id} value={r.id}>{r.name} (سطح {r.level})</option>
+                                            ))}
                                     </select>
                                 </div>
                             </div>

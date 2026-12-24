@@ -707,7 +707,9 @@ const App: React.FC = () => {
                 )}
                 {activeView === 'car-prices' && <CarPricesPage />}
                 {activeView === 'vehicle-exit' && <VehicleExitPage />}
-                {activeView === 'access-control' && <AccessControlPage />}
+                {activeView === 'access-control' && (
+                    <AccessControlPage onNavigateToOrgChart={() => handleNavigate('org-chart')} />
+                )}
                 {activeView === 'poll' && <PollPage />}
                 {activeView === 'reports' && <ReportsPage loggedInUser={currentUser} />}
                 {activeView === 'operator-scores' && <OperatorCallScoresPage />}
@@ -750,6 +752,7 @@ const App: React.FC = () => {
                     <OrgChartPage
                         loggedInUser={currentUser}
                         onNavigateToActivity={() => handleNavigate('activity-management')}
+                        onNavigateToAccessControl={() => handleNavigate('access-control')}
                     />
                 )}
                 {activeView === 'activity-management' && (

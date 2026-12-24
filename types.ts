@@ -485,13 +485,15 @@ export interface Permission {
 }
 
 export interface UserRoleDefinition {
-    id: string; // e.g. 'super-admin', 'sales-manager', 'sales-staff', 'hr-manager', 'custom-xxx'
+    id: string; // e.g. 'management', 'sales-manager', 'sales-expert', 'human-resources', 'custom-xxx'
     apiId?: number; // Backend database ID from Permissions API
     name: string; // Persian name, e.g. 'مدیر فروش'
     code: string; // e.g. 'SALES_MGR'
     description: string;
-    level: number; // 1 to 10 (Access level rank, 10 being Super Admin)
-    color: string; // e.g. 'rose', 'sky', 'emerald', 'amber', 'purple', 'indigo', 'slate'
+    level: number; // 1 to 10 (Access level rank, 10 being Full Access)
+    color: string; // e.g. 'rose', 'sky', 'emerald', 'amber', 'purple', 'indigo', 'teal', 'cyan', 'orange', 'pink', 'slate'
+    department?: string; // Matching ORG_DEPARTMENTS name for org chart sync
+    parentRoleId?: string | null; // Parent role ID in organizational hierarchy
     isSystem: boolean;
     isRoleDefinition?: boolean;
     permissions: Permission[];

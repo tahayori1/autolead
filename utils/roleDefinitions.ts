@@ -17,6 +17,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'دسترسی کامل و نامحدود فنی و مدیریتی به تمامی ماژول‌ها، تنظیمات سرور، کاربران و داده‌ها',
         level: 10,
         color: 'purple',
+        department: 'فناوری و پشتیبانی',
+        parentRoleId: null,
         isSystem: true,
         permissions: [] // Level 10 has implicit full access
     },
@@ -27,6 +29,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'دسترسی کامل و نامحدود مدیریت ارشد به کلیه ماژول‌ها، گزارشات، کاربران و تنظیمات سامانه',
         level: 10,
         color: 'rose',
+        department: 'مدیریت ارشد',
+        parentRoleId: null,
         isSystem: true,
         permissions: [] // Level 10 has implicit full access
     },
@@ -37,6 +41,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'مدیریت و نظارت کامل بر فرآیند فروش، شرایط واگذاری، سفارشات، قراردادها و گزارشات فروش',
         level: 8,
         color: 'indigo',
+        department: 'فروش و ارتباط با مشتری',
+        parentRoleId: 'management',
         isSystem: true,
         permissions: [
             { module: 'users', actions: ['view', 'add', 'edit', 'delete'] },
@@ -76,6 +82,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'ثبت و پیگیری مشتریان، سفارشات فروش، فرم‌های خروج و مشاهده قیمت و موجودی خودروها',
         level: 4,
         color: 'emerald',
+        department: 'فروش و ارتباط با مشتری',
+        parentRoleId: 'sales-manager',
         isSystem: true,
         permissions: [
             { module: 'users', actions: ['view', 'add', 'edit'] },
@@ -108,6 +116,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'مدیریت کمپین‌های تبلیغاتی، بازاریابی، اطلاعیه‌ها، نظرسنجی و مشاهده اطلاعات محصولات',
         level: 5,
         color: 'amber',
+        department: 'بازاریابی و تبلیغات',
+        parentRoleId: 'sales-manager',
         isSystem: true,
         permissions: [
             { module: 'advertising-report', actions: ['view', 'add', 'edit', 'delete'] },
@@ -135,6 +145,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'مدیریت CRM، باشگاه مشتریان، نظرسنجی، اعلان‌ها، رسیدگی به شکایات و اقدامات اصلاحی',
         level: 5,
         color: 'sky',
+        department: 'فروش و ارتباط با مشتری',
+        parentRoleId: 'sales-manager',
         isSystem: true,
         permissions: [
             { module: 'users', actions: ['view', 'add', 'edit', 'delete'] },
@@ -164,6 +176,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'نظارت و مدیریت کامل اسناد مالی، کمیسیون‌ها، مساعده، اضافه‌کاری، قراردادها و گزارشات مالی',
         level: 7,
         color: 'teal',
+        department: 'مالی، اسناد و لیزینگ',
+        parentRoleId: 'management',
         isSystem: true,
         permissions: [
             { module: 'commission', actions: ['view', 'add', 'edit', 'delete'] },
@@ -198,6 +212,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'ثبت و بررسی اسناد مالی، محاسبه کمیسیون، امور بانکی و مشاهده گزارشات مالی',
         level: 4,
         color: 'cyan',
+        department: 'مالی، اسناد و لیزینگ',
+        parentRoleId: 'accounting-supervisor',
         isSystem: true,
         permissions: [
             { module: 'commission', actions: ['view', 'add', 'edit'] },
@@ -226,6 +242,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'مدیریت انبار مرکزی، موجودی خودرو، ورود و خروج خودروها، تحویل و همکاری با نمایشگاه‌های همکار',
         level: 4,
         color: 'orange',
+        department: 'تحویل، انبار و کارشناسی',
+        parentRoleId: 'management',
         isSystem: true,
         permissions: [
             { module: 'storage-center', actions: ['view', 'add', 'edit', 'delete'] },
@@ -255,6 +273,8 @@ export const DEFAULT_SYSTEM_ROLES: UserRoleDefinition[] = [
         description: 'مدیریت حضور و غیاب، مرخصی‌ها، اضافه‌کاری، مساعده، چارت سازمانی، فعالیت‌های پرسنل و صورتجلسات',
         level: 6,
         color: 'pink',
+        department: 'امور اداری و منابع انسانی',
+        parentRoleId: 'management',
         isSystem: true,
         permissions: [
             { module: 'attendance', actions: ['view', 'add', 'edit', 'delete'] },
@@ -299,7 +319,49 @@ export const isFullAccessRoleId = (roleId?: string): boolean => {
 };
 
 /**
- * Resolve the user's role, level, color and metadata using API data and available roles list.
+ * Map a legacy roleId to its canonical system roleId.
+ */
+export const normalizeRoleId = (roleId?: string): string | undefined => {
+    if (!roleId) return undefined;
+    return LEGACY_ROLE_ID_MAP[roleId] || roleId;
+};
+
+/**
+ * Find a role definition by ID (including legacy ID mapping).
+ */
+export const findRoleById = (
+    roleId?: string,
+    availableRoles: UserRoleDefinition[] = DEFAULT_SYSTEM_ROLES
+): UserRoleDefinition | undefined => {
+    if (!roleId) return undefined;
+    const mappedId = normalizeRoleId(roleId);
+    return availableRoles.find(r => r.id === mappedId) || availableRoles.find(r => r.id === roleId);
+};
+
+/**
+ * Build parent -> children map for rendering the role hierarchy tree.
+ */
+export const buildRoleHierarchyTree = (roles: UserRoleDefinition[]) => {
+    const roleIds = new Set(roles.map(r => r.id));
+    const childrenByParent = new Map<string | null, UserRoleDefinition[]>();
+    roles.forEach(role => {
+        const mappedParent = normalizeRoleId(role.parentRoleId || undefined) || null;
+        const validParent = mappedParent && mappedParent !== role.id && roleIds.has(mappedParent) ? mappedParent : null;
+        const list = childrenByParent.get(validParent) || [];
+        list.push(role);
+        childrenByParent.set(validParent, list);
+    });
+    childrenByParent.forEach(list => {
+        list.sort((a, b) => b.level - a.level || (a.id === 'management' ? -1 : b.id === 'management' ? 1 : a.name.localeCompare(b.name, 'fa')));
+    });
+    return {
+        roots: childrenByParent.get(null) || [],
+        childrenByParent
+    };
+};
+
+/**
+ * Resolve the user's role, level, color, department, parentRoleId and metadata using API data and available roles list.
  */
 export const resolveUserRole = (
     username?: string, 
@@ -307,7 +369,7 @@ export const resolveUserRole = (
     permLevel?: number,
     permRecord?: { roleId?: string; roleTitle?: string; level?: number; roleCode?: string },
     availableRoles?: UserRoleDefinition[]
-): { roleId: string; roleTitle: string; userLevel: number; color: string; code: string; isSystem: boolean } => {
+): { roleId: string; roleTitle: string; userLevel: number; color: string; code: string; isSystem: boolean; department?: string; parentRoleId?: string | null } => {
     const allRoles = availableRoles && availableRoles.length > 0 ? availableRoles : DEFAULT_SYSTEM_ROLES;
 
     // 1. Explicit roleId from Permissions API record (supporting legacy IDs seamlessly)
@@ -321,7 +383,9 @@ export const resolveUserRole = (
                 userLevel: permRecord.level !== undefined ? permRecord.level : found.level,
                 color: found.color,
                 code: found.code,
-                isSystem: found.isSystem
+                isSystem: found.isSystem,
+                department: found.department,
+                parentRoleId: found.parentRoleId ?? null
             };
         }
     }
@@ -335,7 +399,9 @@ export const resolveUserRole = (
             userLevel: 10,
             color: mgmtRole.color,
             code: mgmtRole.code,
-            isSystem: true
+            isSystem: true,
+            department: mgmtRole.department,
+            parentRoleId: mgmtRole.parentRoleId ?? null
         };
     }
 
@@ -350,7 +416,9 @@ export const resolveUserRole = (
                 userLevel: matched.level,
                 color: matched.color,
                 code: matched.code,
-                isSystem: matched.isSystem
+                isSystem: matched.isSystem,
+                department: matched.department,
+                parentRoleId: matched.parentRoleId ?? null
             };
         }
     }
@@ -363,6 +431,8 @@ export const resolveUserRole = (
         userLevel: defaultRole.level,
         color: defaultRole.color,
         code: defaultRole.code,
-        isSystem: true
+        isSystem: true,
+        department: defaultRole.department,
+        parentRoleId: defaultRole.parentRoleId ?? null
     };
 };

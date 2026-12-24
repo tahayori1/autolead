@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { getStaffUsers } from '../services/api';
-import type { ActivityLogEntry, MyProfile, OrgChartNode, OrgEmploymentType, StaffUser } from '../types';
+import { getCustomRolesFromApi, getStaffUsers } from '../services/api';
+import type { ActivityLogEntry, MyProfile, OrgChartNode, OrgEmploymentType, StaffUser, UserRoleDefinition } from '../types';
+import { DEFAULT_SYSTEM_ROLES, mergeRoles } from '../utils/roleDefinitions';
 import {
+    ACCESS_CONTROL_UPDATED_EVENT,
     ACTIVITY_DATA_UPDATED_EVENT,
     IRAN_STANDARD_WEEKLY_HOURS,
     ORG_CHART_UPDATED_EVENT,
@@ -10,10 +12,12 @@ import {
     getIranWeekDays,
     getPresetsForDepartment,
     getTodayJalali,
+    isOrgNodeOutOfSync,
     loadActivityLogs,
     loadOrgNodes,
     resolveStaffRoleInfo,
     saveAllOrgNodes,
+    syncOrgChartWithStaffAndRoles,
     wouldCreateOrgCycle,
 } from '../utils/orgAndActivityStore';
 import Spinner from '../components/Spinner';
@@ -45,11 +49,14 @@ import {
     GripVertical,
     ArrowUpRight,
     Briefcase,
+    RefreshCw,
+    AlertTriangle,
 } from 'lucide-react';
 
 interface OrgChartPageProps {
     loggedInUser: MyProfile | null;
     onNavigateToActivity?: () => void;
+    onNavigateToAccessControl?: () => void;
 }
 
 const COLOR_STYLES: Record<string, { bar: string; border: string; badge: string; softBg: string }> = {
@@ -95,6 +102,24 @@ const COLOR_STYLES: Record<string, { bar: string; border: string; badge: string;
         badge: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800',
         softBg: 'bg-teal-50/40 dark:bg-teal-950/20',
     },
+    cyan: {
+        bar: 'bg-cyan-500',
+        border: 'border-cyan-200 dark:border-cyan-800/80',
+        badge: 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/50 dark:text-cyan-300 dark:border-cyan-800',
+        softBg: 'bg-cyan-50/40 dark:bg-cyan-950/20',
+    },
+    orange: {
+        bar: 'bg-orange-500',
+        border: 'border-orange-200 dark:border-orange-800/80',
+        badge: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/50 dark:text-orange-300 dark:border-orange-800',
+        softBg: 'bg-orange-50/40 dark:bg-orange-950/20',
+    },
+    pink: {
+        bar: 'bg-pink-500',
+        border: 'border-pink-200 dark:border-pink-800/80',
+        badge: 'bg-pink-50 text-pink-700 border-pink-200 dark:bg-pink-950/50 dark:text-pink-300 dark:border-pink-800',
+        softBg: 'bg-pink-50/40 dark:bg-pink-950/20',
+    },
     slate: {
         bar: 'bg-slate-500',
         border: 'border-slate-200 dark:border-slate-700',
@@ -110,11 +135,13 @@ const EMPLOYMENT_LABELS: Record<OrgEmploymentType, string> = {
     INTERN: 'کارآموز',
 };
 
-const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToActivity }) => {
+const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToActivity, onNavigateToAccessControl }) => {
     const [nodes, setNodes] = useState<OrgChartNode[]>([]);
     const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
+    const [roles, setRoles] = useState<UserRoleDefinition[]>(DEFAULT_SYSTEM_ROLES);
     const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
     const [loading, setLoading] = useState<boolean>(true);
+    const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
     const [viewMode, setViewMode] = useState<'tree' | 'departments' | 'table'>('tree');
     const [zoom, setZoom] = useState<number>(1);
@@ -154,16 +181,19 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
     const loadAllData = useCallback(async () => {
         setLoading(true);
         try {
-            const [savedNodes, fetchedStaff, logs] = await Promise.all([
+            const [savedNodes, fetchedStaff, logs, customRoles] = await Promise.all([
                 loadOrgNodes(),
                 getStaffUsers().catch(() => [] as StaffUser[]),
                 loadActivityLogs().catch(() => [] as ActivityLogEntry[]),
+                getCustomRolesFromApi().catch(() => [] as UserRoleDefinition[]),
             ]);
+            const mergedRoles = mergeRoles(customRoles);
+            setRoles(mergedRoles);
             setStaffUsers(fetchedStaff);
             setActivityLogs(logs);
 
             if (savedNodes.length === 0 && fetchedStaff.length > 0) {
-                const starter = buildStarterOrgChartFromStaff(fetchedStaff);
+                const starter = buildStarterOrgChartFromStaff(fetchedStaff, mergedRoles);
                 await saveAllOrgNodes(starter);
                 setNodes(starter);
             } else {
@@ -182,11 +212,24 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
         const onActivityUpdated = () => {
             loadActivityLogs().then(setActivityLogs);
         };
+        const onAccessUpdated = () => {
+            Promise.all([
+                getStaffUsers().catch(() => [] as StaffUser[]),
+                getCustomRolesFromApi().catch(() => [] as UserRoleDefinition[]),
+                loadOrgNodes(),
+            ]).then(([fetchedStaff, customRoles, savedNodes]) => {
+                if (fetchedStaff.length > 0) setStaffUsers(fetchedStaff);
+                setRoles(mergeRoles(customRoles));
+                setNodes(savedNodes);
+            });
+        };
         window.addEventListener(ORG_CHART_UPDATED_EVENT, onOrgUpdated);
         window.addEventListener(ACTIVITY_DATA_UPDATED_EVENT, onActivityUpdated);
+        window.addEventListener(ACCESS_CONTROL_UPDATED_EVENT, onAccessUpdated);
         return () => {
             window.removeEventListener(ORG_CHART_UPDATED_EVENT, onOrgUpdated);
             window.removeEventListener(ACTIVITY_DATA_UPDATED_EVENT, onActivityUpdated);
+            window.removeEventListener(ACCESS_CONTROL_UPDATED_EVENT, onAccessUpdated);
         };
     }, [loadAllData]);
 
@@ -214,15 +257,43 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
         return set;
     }, [nodes]);
 
+    const staffById = useMemo(() => new Map(staffUsers.map((s) => [String(s.id), s])), [staffUsers]);
+    const staffByUsername = useMemo(() => {
+        const m = new Map<string, StaffUser>();
+        staffUsers.forEach((s) => {
+            if (s.username) m.set(s.username.trim().toLowerCase(), s);
+        });
+        return m;
+    }, [staffUsers]);
+
+    const getLinkedStaff = useCallback(
+        (n: OrgChartNode): StaffUser | undefined => {
+            if (n.staffUserId !== undefined && n.staffUserId !== null) {
+                const found = staffById.get(String(n.staffUserId));
+                if (found) return found;
+            }
+            if (n.username) return staffByUsername.get(n.username.trim().toLowerCase());
+            return undefined;
+        },
+        [staffById, staffByUsername]
+    );
+
+    const outOfSyncCount = useMemo(() => {
+        return nodes.filter((n) => {
+            const st = getLinkedStaff(n);
+            return st ? isOrgNodeOutOfSync(n, st, roles) : false;
+        }).length;
+    }, [nodes, getLinkedStaff, roles]);
+
     const staffUsersFilteredForTray = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
         return staffUsers.filter((s) => {
             const fullName = (s.fullName || s.full_name || '').toLowerCase();
             const username = (s.username || '').toLowerCase();
-            const roleTitle = (s.roleTitle || resolveStaffRoleInfo(s).roleTitle || '').toLowerCase();
+            const roleTitle = (s.roleTitle || resolveStaffRoleInfo(s, roles).roleTitle || '').toLowerCase();
             return !q || fullName.includes(q) || username.includes(q) || roleTitle.includes(q);
         });
-    }, [staffUsers, searchQuery]);
+    }, [staffUsers, searchQuery, roles]);
 
     const unassignedStaffCount = useMemo(() => {
         return staffUsers.filter((s) => !assignedUsernameSet.has((s.username || '').toLowerCase())).length;
@@ -300,11 +371,13 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
         if (!staffIdStr) return;
         const staff = staffUsers.find((s) => String(s.id) === staffIdStr);
         if (!staff) return;
-        const roleInfo = resolveStaffRoleInfo(staff);
+        const roleInfo = resolveStaffRoleInfo(staff, roles);
         if (!formPositionTitle.trim()) {
-            setFormPositionTitle(staff.roleTitle || roleInfo.roleTitle);
+            setFormPositionTitle(roleInfo.roleTitle || staff.roleTitle || '');
         }
         setFormLevel(staff.userLevel ?? roleInfo.userLevel ?? formLevel);
+        if (roleInfo.color) setFormColor(roleInfo.color);
+        if (roleInfo.department) setFormDepartment(roleInfo.department);
     };
 
     const handleSaveNode = async (e: React.FormEvent) => {
@@ -320,7 +393,7 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
         }
 
         const linkedStaff = formStaffId ? staffUsers.find((s) => String(s.id) === formStaffId) : undefined;
-        const roleInfo = linkedStaff ? resolveStaffRoleInfo(linkedStaff) : null;
+        const roleInfo = linkedStaff ? resolveStaffRoleInfo(linkedStaff, roles) : null;
         const presets = formPresetsText
             .split(/[،,\n]+/)
             .map((s) => s.trim())
@@ -337,7 +410,7 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
             staffUserId: linkedStaff ? linkedStaff.id : null,
             username: linkedStaff ? linkedStaff.username : undefined,
             fullName: linkedStaff ? (linkedStaff.fullName || linkedStaff.full_name || linkedStaff.username).trim() : undefined,
-            roleTitle: linkedStaff ? (linkedStaff.roleTitle || roleInfo?.roleTitle) : undefined,
+            roleTitle: linkedStaff ? (roleInfo?.roleTitle || linkedStaff.roleTitle) : undefined,
             roleId: roleInfo?.roleId,
             mobile: linkedStaff?.mobile || undefined,
             color: formColor,
@@ -375,11 +448,30 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
             showToast('هیچ کاربری در لیست پرسنل یافت نشد', 'error');
             return;
         }
-        const generated = buildStarterOrgChartFromStaff(staffUsers);
+        const generated = buildStarterOrgChartFromStaff(staffUsers, roles);
         await saveAllOrgNodes(generated);
         setNodes(generated);
         setCollapsedIds(new Set());
-        showToast(`چارت اولیه با ${generated.length.toLocaleString('fa-IR')} سمت و اتصال کامل نام‌های کاربری ساخته شد`, 'success');
+        showToast(`چارت مطابق ۱۰ سطح دسترسی با ${generated.length.toLocaleString('fa-IR')} سمت ساخته شد`, 'success');
+    };
+
+    const handleSyncWithAccessControl = async () => {
+        if (staffUsers.length === 0) {
+            showToast('هیچ کاربری برای همگام‌سازی یافت نشد', 'error');
+            return;
+        }
+        setIsSyncing(true);
+        try {
+            const result = syncOrgChartWithStaffAndRoles(nodes, staffUsers, roles);
+            await saveAllOrgNodes(result.nodes);
+            setNodes(result.nodes);
+            showToast(
+                `همگام‌سازی با سطوح دسترسی انجام شد: ${result.updatedCount.toLocaleString('fa-IR')} بروزرسانی، ${result.addedCount.toLocaleString('fa-IR')} کاربر جدید`,
+                'success'
+            );
+        } finally {
+            setIsSyncing(false);
+        }
     };
 
     // Drag-and-Drop handlers for both re-parenting nodes & assigning staff onto nodes
@@ -391,7 +483,7 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
             const staff = staffUsers.find((s) => String(s.id) === draggedStaffId);
             setDraggedStaffId(null);
             if (!staff) return;
-            const roleInfo = resolveStaffRoleInfo(staff);
+            const roleInfo = resolveStaffRoleInfo(staff, roles);
             const nextNodes = nodes.map((n) =>
                 n.id === targetNode.id
                     ? {
@@ -399,8 +491,10 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
                           staffUserId: staff.id,
                           username: staff.username,
                           fullName: (staff.fullName || staff.full_name || staff.username).trim(),
-                          roleTitle: staff.roleTitle || roleInfo.roleTitle,
+                          roleTitle: roleInfo.roleTitle,
                           roleId: roleInfo.roleId,
+                          level: staff.userLevel ?? roleInfo.userLevel,
+                          color: roleInfo.color || n.color,
                           mobile: staff.mobile || undefined,
                           isVacant: false,
                           updatedAt: new Date().toISOString(),
@@ -410,7 +504,7 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
             await saveAllOrgNodes(nextNodes);
             setNodes(nextNodes);
             showToast(
-                `${staff.fullName || staff.username} (@${staff.username}) به سمت «${targetNode.positionTitle}» متصل شد`,
+                `${staff.fullName || staff.username} (@${staff.username}) با سطح ${staff.userLevel ?? roleInfo.userLevel} به سمت «${targetNode.positionTitle}» متصل شد`,
                 'success'
             );
             return;
@@ -493,6 +587,8 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
     const renderOrgTreeBranch = (node: OrgChartNode) => {
         const children = childrenByParentId.get(node.id) || [];
         const isCollapsed = collapsedIds.has(node.id);
+        const linkedStaff = getLinkedStaff(node);
+        const isOutOfSync = linkedStaff ? isOrgNodeOutOfSync(node, linkedStaff, roles) : false;
         const style = COLOR_STYLES[node.color] || COLOR_STYLES.sky;
         const isHighlighted = matchesSearchOrFilter(node);
         const isDimmed = (searchQuery.trim() !== '' || departmentFilter !== 'ALL') && !isHighlighted;
@@ -532,23 +628,23 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
                     className={`group relative w-64 rounded-2xl bg-white dark:bg-slate-800 border-2 shadow-sm hover:shadow-xl transition-all duration-200 overflow-hidden cursor-grab active:cursor-grabbing ${
                         dropTargetNodeId === node.id
                             ? 'border-sky-500 ring-4 ring-sky-300/50 scale-[1.03]'
+                            : isOutOfSync
+                            ? 'border-amber-400 ring-2 ring-amber-200/70 dark:ring-amber-900/40'
                             : style.border
                     } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
                 >
                     <div className={`h-1.5 w-full ${style.bar}`} />
 
                     <div className="p-3.5 space-y-2.5 text-right">
-                        {/* Header: Department + Code + Drag handle */}
+                        {/* Header: Department + Level + Code + Drag handle */}
                         <div className="flex items-center justify-between gap-1.5">
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border truncate max-w-[165px] ${style.badge}`}>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border truncate max-w-[140px] ${style.badge}`}>
                                 {node.department}
                             </span>
                             <div className="flex items-center gap-1 text-slate-400">
-                                {node.positionCode && (
-                                    <span className="text-[10px] font-mono bg-slate-100 dark:bg-slate-700 px-1.5 py-0.5 rounded">
-                                        {node.positionCode}
-                                    </span>
-                                )}
+                                <span className={`text-[10px] font-black px-1.5 py-0.5 rounded border ${style.badge}`}>
+                                    سطح {node.level}
+                                </span>
                                 <GripVertical className="w-3.5 h-3.5 opacity-60" />
                             </div>
                         </div>
@@ -558,9 +654,17 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
                             <h4 className="text-sm font-black text-slate-800 dark:text-white leading-snug">
                                 {node.positionTitle}
                             </h4>
-                            {node.roleTitle && node.roleTitle !== node.positionTitle && (
-                                <p className="text-[10px] text-slate-400 mt-0.5 truncate">نقش دسترسی: {node.roleTitle}</p>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                {node.roleTitle && node.roleTitle !== node.positionTitle && (
+                                    <p className="text-[10px] text-slate-400 truncate">نقش دسترسی: {node.roleTitle}</p>
+                                )}
+                                {isOutOfSync && (
+                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800">
+                                        <AlertTriangle className="w-3 h-3" />
+                                        ناهمگام
+                                    </span>
+                                )}
+                            </div>
                         </div>
 
                         {/* Linked Person + Username */}
@@ -726,6 +830,17 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                        {onNavigateToAccessControl && (
+                            <button
+                                type="button"
+                                onClick={onNavigateToAccessControl}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition-colors"
+                            >
+                                <Shield className="w-4 h-4" />
+                                مدیریت سطوح دسترسی
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                            </button>
+                        )}
                         {onNavigateToActivity && (
                             <button
                                 type="button"
@@ -733,17 +848,26 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
                                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-colors"
                             >
                                 <Clock className="w-4 h-4" />
-                                ورود به ثبت فعالیت و نفر-ساعت
+                                ثبت فعالیت و نفر-ساعت
                                 <ArrowUpRight className="w-3.5 h-3.5" />
                             </button>
                         )}
+                        <button
+                            type="button"
+                            disabled={isSyncing}
+                            onClick={handleSyncWithAccessControl}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white shadow-sm disabled:opacity-60 transition-colors"
+                        >
+                            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+                            همگام‌سازی با دسترسی‌ها
+                        </button>
                         <button
                             type="button"
                             onClick={handleAutoGenerateFromStaff}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition-colors"
                         >
                             <Sparkles className="w-4 h-4" />
-                            ساخت خودکار از کاربران سیستم
+                            ساخت خودکار از سطوح دسترسی
                         </button>
                         <button
                             type="button"
@@ -776,6 +900,12 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
                         <span className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 font-bold text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800">
                             کاربران منتسب‌نشده: {unassignedStaffCount.toLocaleString('fa-IR')}
                         </span>
+                        {outOfSyncCount > 0 && (
+                            <span className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 font-bold text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 flex items-center gap-1">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                ناهمگام با دسترسی: {outOfSyncCount.toLocaleString('fa-IR')}
+                            </span>
+                        )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -878,7 +1008,7 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
 
                             <div className="max-h-[540px] overflow-y-auto space-y-2 pl-1">
                                 {staffUsersFilteredForTray.map((s) => {
-                                    const roleInfo = resolveStaffRoleInfo(s);
+                                    const roleInfo = resolveStaffRoleInfo(s, roles);
                                     const fullName = (s.fullName || s.full_name || s.username).trim();
                                     const isLinked = assignedUsernameSet.has((s.username || '').toLowerCase());
                                     return (
@@ -1240,7 +1370,7 @@ const OrgChartPage: React.FC<OrgChartPageProps> = ({ loggedInUser, onNavigateToA
                                             );
                                         })
                                         .map((s) => {
-                                            const role = resolveStaffRoleInfo(s);
+                                            const role = resolveStaffRoleInfo(s, roles);
                                             return (
                                                 <option key={s.id} value={String(s.id)}>
                                                     {(s.fullName || s.full_name || s.username).trim()} (@{s.username}) — {s.roleTitle || role.roleTitle}
