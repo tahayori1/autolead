@@ -202,6 +202,7 @@ export interface DealershipInfo {
     threads_url: string;
     competitive_advantages: string;
     description: string;
+    working_hours?: string;
 }
 
 export interface CarPrice {

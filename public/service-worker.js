@@ -3,6 +3,7 @@
 
 const STATIC_CACHE = 'autolead-static-v2';
 const API_CACHE = 'autolead-api-v2';
+const IMAGE_CACHE = 'autolead-images-v2';
 
 const APP_SHELL_URLS = [
   '/',
@@ -60,6 +61,12 @@ const isStaticAssetRequest = (url) => {
   return STATIC_EXTENSIONS.some((ext) => path.endsWith(ext));
 };
 
+const isImageRequest = (request, url) => {
+  if (request.destination === 'image') return true;
+  const path = url.pathname.toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg'].some((ext) => path.endsWith(ext));
+};
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -76,7 +83,7 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  const validCaches = new Set([STATIC_CACHE, API_CACHE]);
+  const validCaches = new Set([STATIC_CACHE, API_CACHE, IMAGE_CACHE]);
   event.waitUntil(
     caches
       .keys()
@@ -95,6 +102,8 @@ self.addEventListener('message', (event) => {
   const data = event.data || {};
   if (data.type === 'CLEAR_API_CACHE') {
     event.waitUntil(caches.delete(API_CACHE));
+  } else if (data.type === 'CLEAR_IMAGE_CACHE') {
+    event.waitUntil(caches.delete(IMAGE_CACHE));
   } else if (data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
@@ -118,14 +127,17 @@ const networkFirstWithCacheFallback = async (request, cacheName, fallbackUrl) =>
   }
 };
 
-const cacheFirstWithNetworkFill = async (request, cacheName) => {
+const cacheFirstWithNetworkFill = async (request, cacheName, allowOpaque = false) => {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(request);
+  const canStore = (resp) =>
+    Boolean(resp && ((resp.ok && resp.status === 200) || (allowOpaque && resp.type === 'opaque')));
+
   if (cached) {
-    // Refresh in background for non-hashed files so offline shell stays fresh
+    // Refresh in background so cached assets and catalog photos stay fresh
     fetch(request)
       .then((resp) => {
-        if (resp && resp.ok && resp.status === 200 && resp.type !== 'opaque') {
+        if (canStore(resp)) {
           cache.put(request, resp.clone()).catch(() => {});
         }
       })
@@ -134,7 +146,7 @@ const cacheFirstWithNetworkFill = async (request, cacheName) => {
   }
 
   const networkResp = await fetch(request);
-  if (networkResp && networkResp.ok && networkResp.status === 200 && networkResp.type !== 'opaque') {
+  if (canStore(networkResp)) {
     cache.put(request, networkResp.clone()).catch(() => {});
   }
   return networkResp;
@@ -181,10 +193,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Same-origin static assets (JS, CSS, fonts, images): cache-first for fast offline loading
+  // 4. Images (including cross-origin car catalog photos): cache-first with opaque support
+  if (isImageRequest(request, url)) {
+    event.respondWith(
+      cacheFirstWithNetworkFill(request, IMAGE_CACHE, true)
+    );
+    return;
+  }
+
+  // 5. Same-origin static assets (JS, CSS, fonts): cache-first for fast offline loading
   if (url.origin === self.location.origin && isStaticAssetRequest(url)) {
     event.respondWith(
-      cacheFirstWithNetworkFill(request, STATIC_CACHE)
+      cacheFirstWithNetworkFill(request, STATIC_CACHE, false)
     );
     return;
   }

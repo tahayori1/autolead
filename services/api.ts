@@ -6,6 +6,7 @@ import {
     notifyOfflineCacheUsed,
     saveApiCacheEntry,
     saveCachedProfile,
+    warmCatalogImagesCache,
 } from '../utils/offlineCache';
 import type { 
     Car, 
@@ -1593,6 +1594,36 @@ export const getConditions = async (): Promise<CarSaleCondition[]> => {
     return Array.isArray(data) ? data.map(normalizeCondition) : [];
 };
 
+/**
+ * Public-safe inventory feed: strictly excludes private items and strips internal owner/audit fields.
+ */
+export const getPublicConditions = async (): Promise<CarSaleCondition[]> => {
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/conditions`, {
+        headers: { 'Content-Type': 'application/json' },
+    });
+    const data = await handleResponse(response);
+    if (!Array.isArray(data)) return [];
+    return data
+        .map(normalizeCondition)
+        .filter((c) => c.is_public !== false)
+        .map((c) => ({
+            id: c.id,
+            status: c.status,
+            car_model: c.car_model,
+            model: c.model,
+            sale_type: c.sale_type,
+            pay_type: c.pay_type,
+            document_status: c.document_status,
+            colors: Array.isArray(c.colors) ? c.colors : [],
+            delivery_time: c.delivery_time,
+            initial_deposit: c.initial_deposit,
+            descriptions: c.descriptions,
+            is_public: true,
+            stock_quantity: c.stock_quantity,
+            updatedAt: c.updatedAt || c.updated_at || c.last_update || c.last_updated || null,
+        }));
+};
+
 export const getConditionsByCarModel = async (carModel: string): Promise<CarSaleCondition[]> => {
     const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/conditions?CarModel=${encodeURIComponent(carModel)}`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
@@ -2130,11 +2161,77 @@ export const getAllCustomerJournals = async (): Promise<CustomerJournal[]> => {
     return [];
 };
 
+const collectCarImageUrls = (cars: Car[]): string[] => {
+    const urls: string[] = [];
+    for (const car of cars) {
+        if (car.main_image_url) urls.push(car.main_image_url);
+        if (car.front_image_url) urls.push(car.front_image_url);
+        if (car.side_image_url) urls.push(car.side_image_url);
+        if (car.rear_image_url) urls.push(car.rear_image_url);
+        if (car.dashboard_image_url) urls.push(car.dashboard_image_url);
+        if (car.interior_image_1_url) urls.push(car.interior_image_1_url);
+        if (car.interior_image_2_url) urls.push(car.interior_image_2_url);
+    }
+    return urls;
+};
+
 // --- Cars ---
 export const getCars = async (): Promise<Car[]> => {
     const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/cars`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
-    return Array.isArray(data) ? data : [];
+    const list = Array.isArray(data) ? data : [];
+    if (list.length > 0) {
+        // Warm catalog image cache in the background for offline browsing
+        void warmCatalogImagesCache(collectCarImageUrls(list));
+    }
+    return list;
+};
+
+export interface CarCatalogResult {
+    cars: Car[];
+    updatedAtMs: number | null;
+    fromCache: boolean;
+}
+
+export const getCarCatalogWithCacheInfo = async (forceRefresh = false): Promise<CarCatalogResult> => {
+    const url = `${API_BASE_URL}/cars`;
+    const headers: HeadersInit = { 'Content-Type': 'application/json' };
+    try {
+        const response = await fetchGetWithOfflineCache(
+            url,
+            {
+                headers,
+                cache: forceRefresh ? 'no-store' : 'default',
+            }
+        );
+        const fromSwCache = response.headers.get('X-AutoLead-Cache') === 'HIT';
+        const cacheHeaderTime = Number(response.headers.get('X-AutoLead-Cache-Time')) || null;
+        const data = await handleResponse(response);
+        const list = Array.isArray(data) ? data : [];
+        if (list.length > 0) {
+            void warmCatalogImagesCache(collectCarImageUrls(list));
+        }
+        if (fromSwCache) {
+            return { cars: list, updatedAtMs: cacheHeaderTime, fromCache: true };
+        }
+        const entry = await getApiCacheEntry<Car[]>(url);
+        return {
+            cars: list,
+            updatedAtMs: entry?.updatedAtMs ?? Date.now(),
+            fromCache: false,
+        };
+    } catch (err) {
+        const cached = await getApiCacheEntry<Car[]>(url);
+        if (cached && Array.isArray(cached.data)) {
+            notifyOfflineCacheUsed(url, cached.updatedAtMs);
+            return {
+                cars: cached.data,
+                updatedAtMs: cached.updatedAtMs,
+                fromCache: true,
+            };
+        }
+        throw err;
+    }
 };
 
 export const createCar = async (car: Omit<Car, 'id'>): Promise<Car> => {
@@ -2764,6 +2861,71 @@ export const getSettings = async (): Promise<Partial<AppSettings>> => {
     }
     // Fallback for empty array or other unexpected format
     return {};
+};
+
+const PUBLIC_DEALERSHIP_CACHE_KEY = '__public_dealership_info__';
+
+const sanitizePublicDealershipInfo = (raw: any): Partial<DealershipInfo> => {
+    if (!raw || typeof raw !== 'object') return {};
+    return {
+        dealership_name: typeof raw.dealership_name === 'string' ? raw.dealership_name : '',
+        company_name: typeof raw.company_name === 'string' ? raw.company_name : '',
+        logo_url: typeof raw.logo_url === 'string' ? raw.logo_url : '',
+        establishment_year: raw.establishment_year ?? '',
+        activity_area: typeof raw.activity_area === 'string' ? raw.activity_area : '',
+        address: typeof raw.address === 'string' ? raw.address : '',
+        working_hours: typeof raw.working_hours === 'string' ? raw.working_hours : '',
+        google_maps_url: typeof raw.google_maps_url === 'string' ? raw.google_maps_url : '',
+        neshan_maps_url: typeof raw.neshan_maps_url === 'string' ? raw.neshan_maps_url : '',
+        contact_phones: typeof raw.contact_phones === 'string' ? raw.contact_phones : '',
+        mobile_numbers: typeof raw.mobile_numbers === 'string' ? raw.mobile_numbers : '',
+        instagram_url: typeof raw.instagram_url === 'string' ? raw.instagram_url : '',
+        youtube_url: typeof raw.youtube_url === 'string' ? raw.youtube_url : '',
+        telegram_channel_url: typeof raw.telegram_channel_url === 'string' ? raw.telegram_channel_url : '',
+        whatsapp_channel_url: typeof raw.whatsapp_channel_url === 'string' ? raw.whatsapp_channel_url : '',
+        threads_url: typeof raw.threads_url === 'string' ? raw.threads_url : '',
+        competitive_advantages: typeof raw.competitive_advantages === 'string' ? raw.competitive_advantages : '',
+        description: typeof raw.description === 'string' ? raw.description : '',
+    };
+};
+
+/**
+ * Fetches dealership contact/profile info for the public website.
+ * Strictly strips all API keys and secrets before caching or returning.
+ */
+export const getPublicDealershipInfo = async (): Promise<Partial<DealershipInfo>> => {
+    const controller = new AbortController();
+    const offlineHint = typeof navigator !== 'undefined' && !navigator.onLine;
+    const timer = setTimeout(() => controller.abort(), offlineHint ? 3500 : 12000);
+    try {
+        const response = await fetch(`${API_BASE_URL}/settings`, {
+            method: 'GET',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+        });
+        if (!response.ok || response.status === 204) {
+            const cached = await getApiCacheEntry<Partial<DealershipInfo>>(PUBLIC_DEALERSHIP_CACHE_KEY);
+            if (cached?.data) {
+                notifyOfflineCacheUsed(PUBLIC_DEALERSHIP_CACHE_KEY, cached.updatedAtMs);
+                return sanitizePublicDealershipInfo(cached.data);
+            }
+            return {};
+        }
+        const raw = await response.json();
+        const item = Array.isArray(raw) ? raw[0] : raw;
+        const safe = sanitizePublicDealershipInfo(item);
+        await saveApiCacheEntry(PUBLIC_DEALERSHIP_CACHE_KEY, safe);
+        return safe;
+    } catch {
+        const cached = await getApiCacheEntry<Partial<DealershipInfo>>(PUBLIC_DEALERSHIP_CACHE_KEY);
+        if (cached?.data) {
+            notifyOfflineCacheUsed(PUBLIC_DEALERSHIP_CACHE_KEY, cached.updatedAtMs);
+            return sanitizePublicDealershipInfo(cached.data);
+        }
+        return {};
+    } finally {
+        clearTimeout(timer);
+    }
 };
 
 export const updateSettings = async (settings: Partial<AppSettings>): Promise<void> => {

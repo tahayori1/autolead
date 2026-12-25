@@ -255,3 +255,55 @@ export const clearAllOfflineApiCache = async (): Promise<void> => {
         window.dispatchEvent(new CustomEvent('offline-cache-cleared'));
     }
 };
+
+export const IMAGE_CACHE_NAME = 'autolead-images-v2';
+
+const warmedImageUrls = new Set<string>();
+
+/**
+ * Best-effort pre-warming of car catalog images into Cache Storage so catalog photos
+ * remain viewable when offline. Safely ignores failures and caps concurrent work.
+ */
+export const warmCatalogImagesCache = async (urls: Array<string | null | undefined>, maxUrls = 60): Promise<void> => {
+    if (typeof window === 'undefined' || typeof caches === 'undefined') return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const unique: string[] = [];
+    for (const raw of urls) {
+        const trimmed = (raw || '').trim();
+        if (!trimmed) continue;
+        if (!/^https?:\/\//i.test(trimmed)) continue;
+        if (warmedImageUrls.has(trimmed)) continue;
+        unique.push(trimmed);
+        if (unique.length >= maxUrls) break;
+    }
+
+    if (unique.length === 0) return;
+
+    try {
+        const cache = await caches.open(IMAGE_CACHE_NAME);
+        const batchSize = 4;
+        for (let i = 0; i < unique.length; i += batchSize) {
+            const batch = unique.slice(i, i + batchSize);
+            await Promise.allSettled(
+                batch.map(async (url) => {
+                    warmedImageUrls.add(url);
+                    try {
+                        const existing = await cache.match(url);
+                        if (existing) return;
+                        const isSameOrigin = url.startsWith(window.location.origin);
+                        const resp = await fetch(url, isSameOrigin ? { method: 'GET' } : { method: 'GET', mode: 'no-cors' });
+                        if (resp && ((resp.ok && resp.status === 200) || resp.type === 'opaque')) {
+                            await cache.put(url, resp.clone());
+                        }
+                    } catch {
+                        warmedImageUrls.delete(url);
+                    }
+                })
+            );
+        }
+    } catch {
+        // Ignore Cache API errors (e.g. private browsing restrictions)
+    }
+};
+

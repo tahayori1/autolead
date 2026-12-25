@@ -584,6 +584,7 @@ const SettingsPage: React.FC = () => {
                                         <FormField label="حوزه فعالیت" name="activity_area" value={settings.activity_area || ''} onChange={handleSettingsChange} disabled={isSaving} />
                                     </div>
                                     <FormField label="آدرس نمایندگی" name="address" value={settings.address || ''} onChange={handleSettingsChange} type="textarea" disabled={isSaving} />
+                                    <FormField label="ساعات کاری نمایندگی" name="working_hours" value={settings.working_hours || ''} onChange={handleSettingsChange} type="textarea" rows={2} placeholder="مثال: شنبه تا چهارشنبه: ۹ تا ۱۸ | پنجشنبه: ۹ تا ۱۴" disabled={isSaving} />
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                         <FormField label="نقشه گوگل" name="google_maps_url" value={settings.google_maps_url || ''} onChange={handleSettingsChange} type="url" disabled={isSaving} />
                                         <FormField label="نقشه نشان" name="neshan_maps_url" value={settings.neshan_maps_url || ''} onChange={handleSettingsChange} type="url" disabled={isSaving} />

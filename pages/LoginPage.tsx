@@ -5,13 +5,14 @@ import type { PasswordResetRequest } from '../services/api';
 import PwaInstallModal from '../components/PwaInstallModal';
 import IntranetServerConfigModal from '../components/IntranetServerConfigModal';
 import { sha256Hex } from '../utils/runtimeConfig';
-import { Eye, EyeOff, KeyRound, X, CheckCircle2, Copy, Check, AlertCircle } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, X, CheckCircle2, Copy, Check, AlertCircle, ArrowRight } from 'lucide-react';
 
 interface LoginPageProps {
     onLoginSuccess: (token: string, id: number, remember: boolean) => void;
+    onBackToHome?: () => void;
 }
 
-const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
+const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) => {
     const [isLoginView, setIsLoginView] = useState(true);
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
@@ -190,7 +191,17 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     const subTitle = isLoginView ? 'لطفا برای ورود اطلاعات خود را وارد کنید' : 'برای ایجاد حساب کاربری، فرم زیر را تکمیل کنید';
 
     return (
-        <div className="bg-slate-100 dark:bg-slate-900 min-h-screen flex flex-col justify-center items-center p-4 transition-colors duration-300">
+        <div className="relative bg-slate-100 dark:bg-slate-900 min-h-screen flex flex-col justify-center items-center p-4 transition-colors duration-300">
+            {onBackToHome && (
+                <button
+                    type="button"
+                    onClick={onBackToHome}
+                    className="absolute top-4 right-4 flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-sm text-xs font-bold transition"
+                >
+                    <ArrowRight className="w-4 h-4" />
+                    <span>بازگشت به وب‌سایت</span>
+                </button>
+            )}
             <div className="w-full max-w-sm">
                 <div className="text-center mb-8">
                      <h1 className="text-3xl font-bold text-sky-700 dark:text-sky-500">AutoLead</h1>

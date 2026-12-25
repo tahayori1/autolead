@@ -11,6 +11,7 @@ import AnnouncementsHubPage from './pages/AnnouncementsHubPage';
 import UsersPage from './pages/UsersPage';
 import SettingsPage from './pages/SettingsPage';
 import LoginPage from './pages/LoginPage';
+import PublicWebsitePage from './pages/PublicWebsitePage';
 import CarsPage from './pages/CarsPage';
 import CarPricesPage from './pages/CarPricesPage';
 import VehicleExitPage from './pages/VehicleExitPage';
@@ -103,6 +104,7 @@ const MenuItem: React.FC<MenuItemProps> = ({ label, icon, isActive, onClick }) =
 
 const App: React.FC = () => {
     const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+    const [showLoginView, setShowLoginView] = useState<boolean>(false);
     const [isLoading, setIsLoading] = useState<boolean>(true);
     const [activeView, setActiveView] = useState<ActiveView>('home');
     const [userPageInitialFilters, setUserPageInitialFilters] = useState<{ carModel?: string }>({});
@@ -288,6 +290,7 @@ const App: React.FC = () => {
             sessionStorage.setItem('userId', id.toString());
         }
         setIsAuthenticated(true);
+        setShowLoginView(false);
     };
 
     const handleLogout = () => {
@@ -297,6 +300,7 @@ const App: React.FC = () => {
         sessionStorage.removeItem('userId');
         clearCachedProfile();
         setIsAuthenticated(false);
+        setShowLoginView(false);
         setCurrentUser(null);
         setActiveView('home');
     };
@@ -508,7 +512,21 @@ const App: React.FC = () => {
     }
 
     if (!isAuthenticated) {
-        return <LoginPage onLoginSuccess={handleLoginSuccess} />;
+        if (showLoginView) {
+            return (
+                <LoginPage
+                    onLoginSuccess={handleLoginSuccess}
+                    onBackToHome={() => setShowLoginView(false)}
+                />
+            );
+        }
+        return (
+            <PublicWebsitePage
+                onOpenLogin={() => setShowLoginView(true)}
+                isDarkMode={isDarkMode}
+                onToggleTheme={toggleTheme}
+            />
+        );
     }
 
     return (
