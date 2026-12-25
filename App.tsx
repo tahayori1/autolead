@@ -67,6 +67,14 @@ import { ChatAltIcon } from './components/icons/ChatAltIcon';
 import { RocketIcon } from './components/icons/RocketIcon';
 import { ClipboardListIcon } from './components/icons/ClipboardListIcon';
 import { getMyProfile, recordUserActivity, sendLiveHeartbeatPulse } from './services/api';
+import {
+    clearAllOfflineApiCache,
+    clearCachedProfile,
+    getOfflineCacheStats,
+    loadCachedProfile,
+    type OfflineCacheStats,
+} from './utils/offlineCache';
+import OfflineStatusBanner from './components/OfflineStatusBanner';
 import type { MyProfile } from './types';
 import AutoRefreshWidget, { REFRESH_OPTIONS, formatRemainingTime } from './components/AutoRefreshWidget';
 
@@ -103,6 +111,8 @@ const App: React.FC = () => {
     const [isDataRefreshModalOpen, setIsDataRefreshModalOpen] = useState(false);
     const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
     const [currentUser, setCurrentUser] = useState<MyProfile | null>(null);
+    const [offlineCacheStats, setOfflineCacheStats] = useState<OfflineCacheStats>({ count: 0, lastUpdatedMs: null });
+    const [isClearingOfflineCache, setIsClearingOfflineCache] = useState<boolean>(false);
 
     // Hidden Menu Items Visibility State
     const [hiddenMenuItems, setHiddenMenuItems] = useState<string[]>(() => getHiddenMenuItems());
@@ -193,7 +203,34 @@ const App: React.FC = () => {
     }, []);
 
     useEffect(() => {
+        if (!isDataRefreshModalOpen) return;
+        let cancelled = false;
+        getOfflineCacheStats().then(stats => {
+            if (!cancelled) setOfflineCacheStats(stats);
+        });
+        return () => { cancelled = true; };
+    }, [isDataRefreshModalOpen]);
+
+    const handleClearOfflineCache = async () => {
+        setIsClearingOfflineCache(true);
+        try {
+            await clearAllOfflineApiCache();
+            setOfflineCacheStats({ count: 0, lastUpdatedMs: null });
+            window.dispatchEvent(new CustomEvent('app-refresh'));
+        } finally {
+            setIsClearingOfflineCache(false);
+        }
+    };
+
+    useEffect(() => {
         if (isAuthenticated) {
+            // Instant offline-safe profile hydration before network call completes
+            const storedUserId = localStorage.getItem('userId') || sessionStorage.getItem('userId');
+            const cachedProfile = loadCachedProfile(storedUserId);
+            if (cachedProfile) {
+                setCurrentUser(cachedProfile);
+            }
+
             getMyProfile()
                 .then(data => {
                     if(data && 'id' in data) setCurrentUser(data as MyProfile);
@@ -258,6 +295,7 @@ const App: React.FC = () => {
         localStorage.removeItem('userId');
         sessionStorage.removeItem('authToken');
         sessionStorage.removeItem('userId');
+        clearCachedProfile();
         setIsAuthenticated(false);
         setCurrentUser(null);
         setActiveView('home');
@@ -686,6 +724,7 @@ const App: React.FC = () => {
 
             {/* Main Content Area */}
             <main className="flex-1 overflow-y-auto overflow-x-hidden pt-16 lg:pt-0 pb-20 lg:pb-0">
+                <OfflineStatusBanner onRetry={triggerManualRefresh} />
                 {activeView === 'home' && <HomePage onNavigate={handleNavigate} loggedInUser={currentUser} />}
                 {activeView === 'ai-assistant' && <AiAssistantPage loggedInUser={currentUser} />}
                 {activeView === 'announcements' && <AnnouncementsHubPage loggedInUser={currentUser} />}
@@ -800,6 +839,31 @@ const App: React.FC = () => {
                             countdown={countdown}
                             variant="sidebar"
                         />
+
+                        {/* Offline Cache Status & Clear Action */}
+                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-slate-700 dark:text-slate-200">
+                                    کش دسترسی آفلاین
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 font-bold text-[11px]">
+                                    {offlineCacheStats.count.toLocaleString('fa-IR')} بخش ذخیره‌شده
+                                </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                                {offlineCacheStats.lastUpdatedMs
+                                    ? `آخرین ذخیره محلی: ${new Date(offlineCacheStats.lastUpdatedMs).toLocaleString('fa-IR', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}`
+                                    : 'داده‌ها پس از هر بار دریافت از سرور به‌صورت خودکار برای حالت آفلاین ذخیره می‌شوند.'}
+                            </p>
+                            <button
+                                type="button"
+                                disabled={isClearingOfflineCache || offlineCacheStats.count === 0}
+                                onClick={handleClearOfflineCache}
+                                className="w-full py-2 px-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 font-bold text-[11px] transition disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                {isClearingOfflineCache ? 'در حال پاک‌سازی کش...' : 'پاک کردن کش آفلاین و دریافت مجدد'}
+                            </button>
+                        </div>
 
                         <div className="flex justify-end pt-2">
                             <button

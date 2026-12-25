@@ -1,4 +1,12 @@
 import { getApiBaseUrl, sha256Hex, shouldBlockOffline } from '../utils/runtimeConfig';
+import {
+    fetchGetWithOfflineCache,
+    getApiCacheEntry,
+    loadCachedProfile,
+    notifyOfflineCacheUsed,
+    saveApiCacheEntry,
+    saveCachedProfile,
+} from '../utils/offlineCache';
 import type { 
     Car, 
     CarSaleCondition, 
@@ -877,28 +885,27 @@ const parseNumericLevel = (raw: unknown): number | undefined => {
 };
 
 export const getStaffUsers = async (): Promise<StaffUser[]> => {
-    ensureOnline();
-    
-    // Fetch users and permissions. We handle permissions failure gracefully.
-    const usersPromise = (async () => {
-        const response = await fetch(`${API_BASE_URL}/auth/userslist`, { headers: getAuthHeaders() });
-        return handleResponse(response);
-    })();
+    try {
+        // Fetch users and permissions. We handle permissions failure gracefully.
+        const usersPromise = (async () => {
+            const response = await fetch(`${API_BASE_URL}/auth/userslist`, { headers: getAuthHeaders() });
+            return handleResponse(response);
+        })();
 
-    const permissionsPromise = permissionsService.getAll().catch(() => []); // Return empty array on failure
+        const permissionsPromise = permissionsService.getAll().catch(() => []); // Return empty array on failure
 
-    const [apiUsers, allPermissions] = await Promise.all([usersPromise, permissionsPromise]);
-    
-    let usersArray: ApiSystemUser[] = [];
-    if (Array.isArray(apiUsers)) {
-        usersArray = apiUsers;
-    } else if (apiUsers && typeof apiUsers === 'object') {
-        // Handle single object response
-        usersArray = [apiUsers as ApiSystemUser];
-    } else {
-        console.error("Expected an array of users from API, but got:", apiUsers);
-        return [];
-    }
+        const [apiUsers, allPermissions] = await Promise.all([usersPromise, permissionsPromise]);
+        
+        let usersArray: ApiSystemUser[] = [];
+        if (Array.isArray(apiUsers)) {
+            usersArray = apiUsers;
+        } else if (apiUsers && typeof apiUsers === 'object') {
+            // Handle single object response
+            usersArray = [apiUsers as ApiSystemUser];
+        } else {
+            console.error("Expected an array of users from API, but got:", apiUsers);
+            return [];
+        }
 
     const permRows = Array.isArray(allPermissions) ? allPermissions : [];
     const activityMap = getAllUsersActivityMap();
@@ -957,7 +964,20 @@ export const getStaffUsers = async (): Promise<StaffUser[]> => {
     });
 
     cachedStaffUsers = staffList;
+    saveApiCacheEntry('__staff_users__', staffList).catch(() => {});
     return staffList;
+    } catch (error) {
+        const cached = await getApiCacheEntry<StaffUser[]>('__staff_users__');
+        if (cached && Array.isArray(cached.data)) {
+            notifyOfflineCacheUsed('__staff_users__', cached.updatedAtMs);
+            cachedStaffUsers = cached.data;
+            return cached.data;
+        }
+        if (cachedStaffUsers.length > 0) {
+            return cachedStaffUsers;
+        }
+        throw error;
+    }
 };
 
 const addApiUser = async (payload: any): Promise<ApiSystemUser> => {
@@ -1568,13 +1588,13 @@ const denormalizeCondition = (condition: Omit<CarSaleCondition, 'id'> | CarSaleC
 };
 
 export const getConditions = async (): Promise<CarSaleCondition[]> => {
-    const response = await fetch(`${API_BASE_URL}/conditions`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/conditions`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data.map(normalizeCondition) : [];
 };
 
 export const getConditionsByCarModel = async (carModel: string): Promise<CarSaleCondition[]> => {
-    const response = await fetch(`${API_BASE_URL}/conditions?CarModel=${encodeURIComponent(carModel)}`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/conditions?CarModel=${encodeURIComponent(carModel)}`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data.map(normalizeCondition) : [];
 };
@@ -1673,7 +1693,7 @@ export const getUserByNumber = async (number: string): Promise<User | null> => {
 
 export const getLeadHistory = async (number: string): Promise<LeadMessage[]> => {
     try {
-        const response = await fetch(`${API_BASE_URL}/users/history?number=${number}`, { headers: getAuthHeaders() });
+        const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/users/history?number=${number}`, { headers: getAuthHeaders() });
         const data = await handleResponse(response);
         return Array.isArray(data) ? data : [];
     } catch (e) {
@@ -1726,7 +1746,7 @@ export const getUsers = async (params?: GetUsersParams): Promise<User[]> => {
             url += `?${qs}`;
         }
     }
-    const response = await fetch(url, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     if (!Array.isArray(data)) return [];
 
@@ -1742,13 +1762,13 @@ export const getUsers = async (params?: GetUsersParams): Promise<User[]> => {
 };
 
 export const getReferences = async (): Promise<Reference[]> => {
-    const response = await fetch(`${API_BASE_URL}/users/refrences/`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/users/refrences/`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data : [];
 };
 
 export const getUsersByCarModel = async (carModel: string): Promise<User[]> => {
-    const response = await fetch(`${API_BASE_URL}/users/cars?CarModel=${encodeURIComponent(carModel)}`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/users/cars?CarModel=${encodeURIComponent(carModel)}`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data : [];
 };
@@ -1834,25 +1854,18 @@ try {
 } catch (_) {}
 
 export const getAnnouncements = async (): Promise<Announcement[]> => {
-    ensureOnline();
     let response: Response;
     try {
-        response = await fetchWithTimeout(
+        response = await fetchGetWithOfflineCache(
             ANNOUNCEMENTS_URL,
-            {
-                method: 'GET',
-                headers: getAuthHeaders(),
-            },
+            { headers: getAuthHeaders() },
             15000
         );
     } catch (firstErr) {
         await new Promise((resolve) => setTimeout(resolve, 600));
-        response = await fetchWithTimeout(
+        response = await fetchGetWithOfflineCache(
             ANNOUNCEMENTS_URL,
-            {
-                method: 'GET',
-                headers: getAuthHeaders(),
-            },
+            { headers: getAuthHeaders() },
             15000
         );
     }
@@ -2108,7 +2121,7 @@ export const createCustomerJournal = async (journal: Omit<CustomerJournal, 'id' 
     return result;
 };
 export const getAllCustomerJournals = async (): Promise<CustomerJournal[]> => {
-    const response = await fetchWithTimeout(JOURNALS_URL, { headers: getAuthHeaders() }, 30000);
+    const response = await fetchGetWithOfflineCache(JOURNALS_URL, { headers: getAuthHeaders() }, 30000);
     const data = await handleResponse(response);
     if (Array.isArray(data)) return data;
     if (data && Array.isArray(data.data)) return data.data;
@@ -2119,7 +2132,7 @@ export const getAllCustomerJournals = async (): Promise<CustomerJournal[]> => {
 
 // --- Cars ---
 export const getCars = async (): Promise<Car[]> => {
-    const response = await fetch(`${API_BASE_URL}/cars`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/cars`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data : [];
 };
@@ -2158,7 +2171,7 @@ export const deleteCar = async (id: number): Promise<void> => {
 // --- Car Prices ---
 
 export const getCarPrices = async (): Promise<CarPrice[]> => {
-    const response = await fetch(`${API_BASE_URL}/prices`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/prices`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data : [];
 };
@@ -2213,7 +2226,7 @@ const handleScrapedApiResponse = async (response: Response) => {
 
 export const getScrapedCarPrices = async (): Promise<ScrapedCarPrice[]> => {
     const SCRAPED_PRICES_URL = `${API_BASE_URL}/car_price`;
-    const response = await fetch(SCRAPED_PRICES_URL);
+    const response = await fetchGetWithOfflineCache(SCRAPED_PRICES_URL);
     return handleScrapedApiResponse(response);
 };
 
@@ -2535,13 +2548,13 @@ export const addCustomPrice = async (payload: {
 
 export const getScrapedCarPriceSources = async (): Promise<CarPriceSource[]> => {
     const SCRAPED_SOURCES_URL = `${API_BASE_URL}/sources`;
-    const response = await fetch(SCRAPED_SOURCES_URL);
+    const response = await fetchGetWithOfflineCache(SCRAPED_SOURCES_URL);
     return handleScrapedApiResponse(response);
 };
 
 export const getCarPriceStats = async (): Promise<CarPriceStats[]> => {
     const STATS_URL = `${API_BASE_URL}/car_price_stats`;
-    const response = await fetch(STATS_URL);
+    const response = await fetchGetWithOfflineCache(STATS_URL);
     const data = await handleScrapedApiResponse(response);
     if (!Array.isArray(data)) {
         return [];
@@ -2558,14 +2571,14 @@ export const getCarPriceStats = async (): Promise<CarPriceStats[]> => {
 
 // --- Active Leads (for dashboard/hot leads) ---
 export const getActiveLeads = async (): Promise<ActiveLead[]> => {
-    const response = await fetch(`${API_BASE_URL}/users/active`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/users/active`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data : [];
 };
 
 // --- Delivery Process (Old/Simulated) ---
 export const getDeliveryProcesses = async (): Promise<DeliveryProcess[]> => {
-    const response = await fetch(`${API_BASE_URL}/deliveries`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/deliveries`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
     return Array.isArray(data) ? data : [];
 };
@@ -2692,7 +2705,7 @@ export const normalizeSurveyQuestion = (title: string): string => {
 };
 
 export const getPollAverages = async (): Promise<ProcessedPollData> => {
-    const response = await fetch(`${API_BASE_URL}/poll/avg`, { headers: getAuthHeaders() });
+    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/poll/avg`, { headers: getAuthHeaders() });
     const rawData: PollApiResponseItem[] = await handleResponse(response);
     
     const result: ProcessedPollData = {
@@ -2903,7 +2916,7 @@ const sanitizePayload = <T>(item: Partial<T>): any => {
 const createCrudService = <T>(url: string) => ({
     getAll: async (): Promise<T[]> => {
         try {
-            const response = await fetch(url, { headers: getAuthHeaders() });
+            const response = await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() });
             if (!response.ok) {
                 console.warn(`API returned status ${response.status} for ${url}`);
                 return [];
@@ -3286,14 +3299,14 @@ const denormalizeCarOrder = (order: Partial<CarOrder>): any => {
 
 export const carOrdersService = {
     getAll: async (): Promise<CarOrder[]> => {
-        const response = await fetch(CAR_ORDERS_URL, { headers: getAuthHeaders() });
+        const response = await fetchGetWithOfflineCache(CAR_ORDERS_URL, { headers: getAuthHeaders() });
         const data = await handleResponse(response);
         if (Array.isArray(data)) return data.map(normalizeCarOrder);
         if (data && typeof data === 'object') return [normalizeCarOrder(data)];
         return [];
     },
     getById: async (id: number): Promise<CarOrder | null> => {
-        const response = await fetch(`${CAR_ORDERS_URL}/${id}`, { headers: getAuthHeaders() });
+        const response = await fetchGetWithOfflineCache(`${CAR_ORDERS_URL}/${id}`, { headers: getAuthHeaders() });
         const data = await handleResponse(response);
         return data ? normalizeCarOrder(data) : null;
     },
@@ -3396,8 +3409,16 @@ export const getMyProfile = async (): Promise<MyProfile | {}> => {
             }
         }
         
+        if (profileObj && 'id' in profileObj && profileObj.id) {
+            saveCachedProfile(profileObj);
+        }
         return profileObj;
     } catch (error) {
+        const cached = loadCachedProfile(userId);
+        if (cached) {
+            notifyOfflineCacheUsed('__my_profile__', Date.now());
+            return cached;
+        }
         console.warn("Could not fetch user profile, proceeding without it:", error);
         return {};
     }
@@ -3550,12 +3571,11 @@ export const deleteMessageTemplate = async (id: string): Promise<void> => {
 
 // --- CRM Call Logs Server Endpoints ---
 export const getCallLogs = async (operatorNumber?: string): Promise<CrmCallLog[]> => {
-    ensureOnline();
     try {
         const url = operatorNumber 
             ? `${API_BASE_URL}/callLogs?operator=${encodeURIComponent(operatorNumber)}`
             : `${API_BASE_URL}/callLogs`;
-        const response = await fetchWithTimeout(url, { headers: getAuthHeaders() }, 30000);
+        const response = await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 30000);
         const data = await handleResponse(response);
         let rawList: any[] = [];
         if (Array.isArray(data)) {
@@ -3672,7 +3692,7 @@ export const getCrmMeetings = async (customerId?: string | number): Promise<CrmM
     if (customerId !== undefined && customerId !== null && customerId !== '' && customerId !== 0) {
         url += `?customer_id=${encodeURIComponent(String(customerId).trim())}`;
     }
-    const response = await fetchWithTimeout(url, { headers: getAuthHeaders() }, 30000);
+    const response = await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 30000);
     const data = await handleResponse(response);
     if (!Array.isArray(data)) return [];
     return data.map((item: any) => ({
@@ -3861,7 +3881,7 @@ export const COLLAB_WEBHOOK_URL = `${API_BASE_URL}/collabration`;
 
 export const getCollaborations = async (): Promise<CollaborationShowroom[]> => {
     try {
-        const response = await fetch(COLLAB_WEBHOOK_URL, {
+        const response = await fetchGetWithOfflineCache(COLLAB_WEBHOOK_URL, {
             headers: getAuthHeaders()
         });
         const data = await handleResponse(response);
@@ -3918,7 +3938,7 @@ export const COLLAB_CAR_LIST_WEBHOOK_URL = `${API_BASE_URL}/collabration-car-lis
 
 export const getCollabCars = async (): Promise<CollaborationCar[]> => {
     try {
-        const response = await fetch(COLLAB_CAR_LIST_WEBHOOK_URL, {
+        const response = await fetchGetWithOfflineCache(COLLAB_CAR_LIST_WEBHOOK_URL, {
             headers: getAuthHeaders()
         });
         const data = await handleResponse(response);
@@ -3994,8 +4014,6 @@ export const getTodayGregorianDate = (): string => {
  * Strictly connects to webhook API - avoids offline mock data.
  */
 export const getStorageData = async (): Promise<{ items: StorageItem[]; transactions: StockTransaction[] }> => {
-    ensureOnline();
-
     // Clean up any legacy offline caches if present
     try {
         localStorage.removeItem('hk_storage_center_items_v2');
@@ -4011,8 +4029,7 @@ export const getStorageData = async (): Promise<{ items: StorageItem[]; transact
 
     // 1. Fetch items from STORAGE_WEBHOOK_URL
     try {
-        const response = await fetch(STORAGE_WEBHOOK_URL, {
-            method: 'GET',
+        const response = await fetchGetWithOfflineCache(STORAGE_WEBHOOK_URL, {
             headers: {
                 'Accept': 'application/json',
                 ...getAuthHeaders()
@@ -4032,8 +4049,7 @@ export const getStorageData = async (): Promise<{ items: StorageItem[]; transact
 
     // 2. Fetch transactions from STORAGE_TRANSACTIONS_WEBHOOK_URL
     try {
-        const resTx = await fetch(STORAGE_TRANSACTIONS_WEBHOOK_URL, {
-            method: 'GET',
+        const resTx = await fetchGetWithOfflineCache(STORAGE_TRANSACTIONS_WEBHOOK_URL, {
             headers: {
                 'Accept': 'application/json',
                 ...getAuthHeaders()
@@ -4348,9 +4364,7 @@ export * from './timesheetService';
 export const CALL_SCORE_API_URL = `${API_BASE_URL}/call_score`;
 
 export const getCallScores = async (): Promise<CallScoreItem[]> => {
-    ensureOnline();
-    const response = await fetch(CALL_SCORE_API_URL, {
-        method: 'GET',
+    const response = await fetchGetWithOfflineCache(CALL_SCORE_API_URL, {
         headers: getAuthHeaders(),
     });
     const data = await handleResponse(response);

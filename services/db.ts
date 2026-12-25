@@ -60,6 +60,12 @@ export interface CachedVoipPhoneEntry {
     updatedAtMs: number;
 }
 
+export interface CachedOfflineApiEntry {
+    key: string; // normalized URL or logical key (e.g. '__staff_users__')
+    data: unknown;
+    updatedAtMs: number;
+}
+
 const db = new Dexie('AutoLeadDB') as Dexie & {
     conditions: Table<CarSaleCondition, number>;
     users: Table<User, number>;
@@ -72,6 +78,7 @@ const db = new Dexie('AutoLeadDB') as Dexie & {
     activityProjects: Table<ActivityProject, string>;
     activityTasks: Table<ActivityTask, string>;
     activityLogs: Table<ActivityLogEntry, string>;
+    offlineApiCache: Table<CachedOfflineApiEntry, string>;
 };
 
 db.version(1).stores({
@@ -118,6 +125,21 @@ db.version(5).stores({
     activityProjects: 'id, code, department, status',
     activityTasks: 'id, code, projectId, department, assigneeUsername, status, assignedDateJalali',
     activityLogs: 'id, taskId, projectId, department, username, dateJalali, approvalStatus',
+});
+
+db.version(6).stores({
+    conditions: '++id, status, car_model, sale_type',
+    users: '++id, FullName, Number, CarModel, RegisterTime',
+    leadMessages: '++id, number, createdAt',
+    identityUploads: 'id, scopeKey, scopeType, scopeId, nationalCode, category, syncStatus, createdAt',
+    reportSnapshots: 'key, updatedAtMs',
+    crmSnapshots: 'key, updatedAtMs',
+    voipPhoneLogs: 'phone10, updatedAtMs, latestCallMs',
+    orgNodes: 'id, parentId, department, username, staffUserId, level',
+    activityProjects: 'id, code, department, status',
+    activityTasks: 'id, code, projectId, department, assigneeUsername, status, assignedDateJalali',
+    activityLogs: 'id, taskId, projectId, department, username, dateJalali, approvalStatus',
+    offlineApiCache: 'key, updatedAtMs',
 });
 
 export { db };

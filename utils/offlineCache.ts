@@ -1,0 +1,257 @@
+import { db } from '../services/db';
+import type { MyProfile } from '../types';
+
+const PROFILE_CACHE_KEY = 'autolead_cached_profile_v1';
+const SENSITIVE_URL_PATTERNS = [
+    '/auth/',
+    '/login',
+    '/password-reset-requests',
+    '/api/health',
+    '/api/crm/status',
+    '/api/crm/heartbeat',
+    '/api/proxy-ai-chat',
+    '/settings',
+];
+
+let lastServedCacheDispatchMs = 0;
+let isCurrentlyUsingOfflineCache = false;
+
+export const isCacheableApiUrl = (url: string): boolean => {
+    const lower = String(url || '').toLowerCase();
+    if (!lower) return false;
+    return !SENSITIVE_URL_PATTERNS.some((pattern) => lower.includes(pattern));
+};
+
+export const notifyOfflineCacheUsed = (key: string, updatedAtMs: number): void => {
+    isCurrentlyUsingOfflineCache = true;
+    if (typeof window === 'undefined') return;
+    const now = Date.now();
+    // Avoid flooding listeners during parallel initial loads while still updating timestamp
+    if (now - lastServedCacheDispatchMs < 250) return;
+    lastServedCacheDispatchMs = now;
+    window.dispatchEvent(
+        new CustomEvent('offline-cache-used', {
+            detail: { key, updatedAtMs },
+        })
+    );
+};
+
+export const notifyNetworkReachable = (): void => {
+    if (!isCurrentlyUsingOfflineCache) return;
+    isCurrentlyUsingOfflineCache = false;
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('offline-cache-online'));
+};
+
+export const saveApiCacheEntry = async (key: string, data: unknown): Promise<void> => {
+    if (!key) return;
+    try {
+        await db.offlineApiCache.put({
+            key,
+            data,
+            updatedAtMs: Date.now(),
+        });
+    } catch (e) {
+        console.warn('Offline API cache write failed:', key, e);
+    }
+};
+
+export const getApiCacheEntry = async <T = unknown>(
+    key: string
+): Promise<{ data: T; updatedAtMs: number } | null> => {
+    if (!key) return null;
+    try {
+        const entry = await db.offlineApiCache.get(key);
+        if (!entry) return null;
+        return {
+            data: entry.data as T,
+            updatedAtMs: entry.updatedAtMs,
+        };
+    } catch (e) {
+        console.warn('Offline API cache read failed:', key, e);
+        return null;
+    }
+};
+
+const createSyntheticJsonResponse = (data: unknown, updatedAtMs: number): Response => {
+    return new Response(JSON.stringify(data), {
+        status: 200,
+        statusText: 'OK (Offline Cache)',
+        headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-AutoLead-Cache': 'HIT',
+            'X-AutoLead-Cache-Time': String(updatedAtMs),
+        },
+    });
+};
+
+/**
+ * Network-first GET fetch with persistent IndexedDB offline cache fallback.
+ * Works across HTTPS cloud, localhost, AND plain-HTTP intranet IPs where Service Workers are unavailable.
+ */
+export const fetchGetWithOfflineCache = async (
+    url: string,
+    options: RequestInit = {},
+    timeoutMs = 25000
+): Promise<Response> => {
+    const cacheAllowed = isCacheableApiUrl(url);
+    const offlineHint = typeof navigator !== 'undefined' && !navigator.onLine;
+    const effectiveTimeout = offlineHint ? Math.min(timeoutMs, 3500) : timeoutMs;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+
+    try {
+        const response = await fetch(url, {
+            ...options,
+            method: 'GET',
+            signal: options.signal || controller.signal,
+        });
+
+        // On gateway/server unavailability errors (502/503/504), prefer cached copy if we have one
+        if (!response.ok && [502, 503, 504].includes(response.status) && cacheAllowed) {
+            const cached = await getApiCacheEntry(url);
+            if (cached) {
+                notifyOfflineCacheUsed(url, cached.updatedAtMs);
+                return createSyntheticJsonResponse(cached.data, cached.updatedAtMs);
+            }
+        }
+
+        if (response.ok && response.status !== 204) {
+            const fromSwCache = response.headers.get('X-AutoLead-Cache') === 'HIT';
+            if (fromSwCache) {
+                const swTime = Number(response.headers.get('X-AutoLead-Cache-Time')) || Date.now();
+                notifyOfflineCacheUsed(url, swTime);
+            } else {
+                notifyNetworkReachable();
+                if (cacheAllowed) {
+                    // Clone and store JSON response asynchronously without blocking caller
+                    const clone = response.clone();
+                    clone
+                        .text()
+                        .then((text) => {
+                            if (!text || !text.trim()) return;
+                            try {
+                                const parsed = JSON.parse(text);
+                                return saveApiCacheEntry(url, parsed);
+                            } catch {
+                                // Skip caching non-JSON responses
+                            }
+                        })
+                        .catch(() => {});
+                }
+            }
+        }
+
+        return response;
+    } catch (err) {
+        if (cacheAllowed) {
+            const cached = await getApiCacheEntry(url);
+            if (cached) {
+                notifyOfflineCacheUsed(url, cached.updatedAtMs);
+                return createSyntheticJsonResponse(cached.data, cached.updatedAtMs);
+            }
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
+/**
+ * Cache only non-sensitive profile identity fields for offline cold start.
+ */
+export const saveCachedProfile = (profile: MyProfile): void => {
+    if (!profile || !profile.id) return;
+    try {
+        const safeProfile: Partial<MyProfile> = {
+            id: profile.id,
+            username: profile.username,
+            full_name: profile.full_name,
+            permission_level: profile.permission_level,
+            isAdmin: profile.isAdmin,
+            register_time: profile.register_time,
+            last_update: profile.last_update,
+            mobile: profile.mobile,
+            email: profile.email,
+            mbti: profile.mbti,
+            description: profile.description,
+            last_login: profile.last_login,
+            last_activity: profile.last_activity,
+            last_activity_action: profile.last_activity_action,
+            birth_date: profile.birth_date,
+            whatsapp_apikey: null,
+        };
+        localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify({ profile: safeProfile, updatedAtMs: Date.now() }));
+    } catch {
+        // ignore storage quota errors
+    }
+};
+
+export const loadCachedProfile = (expectedUserId?: string | null): MyProfile | null => {
+    try {
+        const raw = localStorage.getItem(PROFILE_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        const profile = parsed?.profile as MyProfile | undefined;
+        if (!profile || !profile.id) return null;
+        if (expectedUserId && String(profile.id) !== String(expectedUserId)) return null;
+        return profile;
+    } catch {
+        return null;
+    }
+};
+
+export const clearCachedProfile = (): void => {
+    try {
+        localStorage.removeItem(PROFILE_CACHE_KEY);
+    } catch {
+        // ignore
+    }
+};
+
+export interface OfflineCacheStats {
+    count: number;
+    lastUpdatedMs: number | null;
+}
+
+export const getOfflineCacheStats = async (): Promise<OfflineCacheStats> => {
+    try {
+        const entries = await db.offlineApiCache.toArray();
+        let lastUpdatedMs: number | null = null;
+        for (const e of entries) {
+            if (lastUpdatedMs === null || e.updatedAtMs > lastUpdatedMs) {
+                lastUpdatedMs = e.updatedAtMs;
+            }
+        }
+        return { count: entries.length, lastUpdatedMs };
+    } catch {
+        return { count: 0, lastUpdatedMs: null };
+    }
+};
+
+export const clearAllOfflineApiCache = async (): Promise<void> => {
+    try {
+        await db.offlineApiCache.clear();
+    } catch (e) {
+        console.warn('Could not clear IndexedDB offlineApiCache:', e);
+    }
+    try {
+        if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_API_CACHE' });
+        }
+        if (typeof caches !== 'undefined') {
+            const names = await caches.keys();
+            await Promise.all(
+                names
+                    .filter((name) => name.includes('-api-'))
+                    .map((name) => caches.delete(name))
+            );
+        }
+    } catch (e) {
+        console.warn('Could not clear SW API cache:', e);
+    }
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('offline-cache-cleared'));
+    }
+};
