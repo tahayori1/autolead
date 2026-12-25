@@ -406,10 +406,11 @@ export const createUserAccount = async (username: string, password: string): Pro
 
 export const syncPasswordChangeToWebhook = async (username: string, passwordHash: string): Promise<void> => {
     ensureOnline();
-    const response = await fetch(`${API_BASE_URL}/auth/new`, {
+    const cleanUsername = (username || '').trim();
+    const response = await fetch(`${API_BASE_URL}/auth/user/chng`, {
         method: 'PUT',
         headers: getAuthHeaders(),
-        body: JSON.stringify({ username, password: passwordHash }),
+        body: JSON.stringify({ username: cleanUsername, password: passwordHash }),
     });
 
     if (response.ok) {
@@ -419,9 +420,9 @@ export const syncPasswordChangeToWebhook = async (username: string, passwordHash
         try {
             errorData = await response.json();
         } catch (e) {
-            errorData = { message: 'خطا در ارتباط با وب‌هوک همگام‌سازی رمز عبور.' };
+            errorData = { message: 'خطا در ارتباط با وب‌هوک تغییر رمز عبور.' };
         }
-        throw new Error(errorData.message || `خطا در همگام‌سازی رمز عبور: ${response.status}`);
+        throw new Error(errorData.message || `خطا در تغییر رمز عبور: ${response.status}`);
     }
 };
 
@@ -450,11 +451,11 @@ export const verifyUserPasswordRaw = async (username: string, passwordHash: stri
 };
 
 /**
- * Sets a new password for any user by Admin.
- * Tries all supported backend password update endpoints and throws a real Persian error if none succeed.
+ * Sets a new password for any user via the official backend change-password endpoint:
+ * PUT /auth/user/chng with body { username, password }
  */
 export const setUserPasswordByAdmin = async (
-    userId: number | undefined,
+    _userId: number | undefined,
     username: string,
     newPasswordHash: string
 ): Promise<{ ok: true; updatedVia: string[] }> => {
@@ -467,69 +468,43 @@ export const setUserPasswordByAdmin = async (
         throw new Error('هش رمز عبور جدید نامعتبر است.');
     }
 
-    const updatedVia: string[] = [];
-    const errors: string[] = [];
-    const headers = getAuthHeaders();
+    const res = await fetch(`${API_BASE_URL}/auth/user/chng`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ username: cleanUsername, password: newPasswordHash }),
+    });
 
-    // 1. Primary n8n password update webhook: PUT /auth/new
+    if (!res.ok) {
+        let serverMsg = '';
+        try {
+            const data = await res.json();
+            if (data && typeof data === 'object') {
+                serverMsg = data.message || data.error || '';
+            }
+        } catch {
+            // ignore non-JSON error body
+        }
+        throw new Error(serverMsg || `ثبت رمز عبور جدید روی سرور انجام نشد (کد ${res.status}).`);
+    }
+
+    // Check if the webhook returned an explicit failure flag inside a 200 JSON response
     try {
-        const res = await fetch(`${API_BASE_URL}/auth/new`, {
-            method: 'PUT',
-            headers,
-            body: JSON.stringify({ username: cleanUsername, password: newPasswordHash }),
-        });
-        if (res.ok) {
-            updatedVia.push('auth/new');
-        } else {
-            errors.push(`auth/new (${res.status})`);
+        const text = await res.text();
+        if (text) {
+            const data = JSON.parse(text);
+            const payload = Array.isArray(data) ? data[0] : data;
+            if (payload && typeof payload === 'object' && payload.success === false) {
+                throw new Error(payload.message || payload.error || 'تغییر رمز عبور توسط سرور رد شد.');
+            }
         }
     } catch (e: any) {
-        errors.push(`auth/new (${e?.message || 'network'})`);
-    }
-
-    // 2. User management endpoint: PUT /auth/user (when userId is available)
-    if (typeof userId === 'number') {
-        try {
-            const res = await fetch(`${API_BASE_URL}/auth/user`, {
-                method: 'PUT',
-                headers,
-                body: JSON.stringify({ id: userId, username: cleanUsername, password: newPasswordHash }),
-            });
-            if (res.ok) {
-                updatedVia.push('auth/user');
-            } else {
-                errors.push(`auth/user (${res.status})`);
-            }
-        } catch (e: any) {
-            errors.push(`auth/user (${e?.message || 'network'})`);
+        if (e instanceof Error && e.message && !e.message.includes('JSON')) {
+            throw e;
         }
+        // Empty or non-JSON 200 response means success
     }
 
-    // 3. Fallback auth endpoint: PUT /auth
-    if (updatedVia.length === 0) {
-        try {
-            const payload: Record<string, any> = { username: cleanUsername, password: newPasswordHash };
-            if (typeof userId === 'number') payload.id = userId;
-            const res = await fetch(`${API_BASE_URL}/auth`, {
-                method: 'PUT',
-                headers,
-                body: JSON.stringify(payload),
-            });
-            if (res.ok) {
-                updatedVia.push('auth');
-            } else {
-                errors.push(`auth (${res.status})`);
-            }
-        } catch (e: any) {
-            errors.push(`auth (${e?.message || 'network'})`);
-        }
-    }
-
-    if (updatedVia.length === 0) {
-        throw new Error(`ثبت رمز عبور جدید روی سرور انجام نشد. جزئیات: ${errors.join(' | ')}`);
-    }
-
-    return { ok: true, updatedVia };
+    return { ok: true, updatedVia: ['auth/user/chng'] };
 };
 
 // --- Forgot Password Reset Requests (Dual Server + Permissions API + Local Fallback) ---
@@ -831,6 +806,76 @@ export const getCachedStaffUsers = (): StaffUser[] => {
 
 const USER_MGMT_URL = `${API_BASE_URL}/auth/user`;
 
+// --- Permissions Response Normalization Helpers ---
+
+const isTruthyFlag = (val: unknown): boolean =>
+    val === true || val === 1 || val === '1' || val === 'true';
+
+/**
+ * Parses the `permissions` field returned by GET /Permissions, which may be:
+ * - an actual Permission[] array (e.g. seeded records like __ROLE__:viewer),
+ * - a JSON-encoded string (e.g. "[{\"module\":\"users\",\"actions\":[\"view\"]}]" or "[]"),
+ * - a double-encoded JSON string, or
+ * - null / undefined / invalid.
+ */
+export const parsePermissionsField = (raw: unknown): Permission[] => {
+    let parsed: unknown = raw;
+    for (let depth = 0; depth < 2 && typeof parsed === 'string'; depth++) {
+        const trimmed = parsed.trim();
+        if (!trimmed || trimmed === 'null' || trimmed === 'undefined') {
+            return [];
+        }
+        try {
+            parsed = JSON.parse(trimmed);
+        } catch {
+            return [];
+        }
+    }
+    if (!Array.isArray(parsed)) {
+        return [];
+    }
+    return parsed
+        .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object' && typeof item.module === 'string'))
+        .map((item) => {
+            let actions: unknown = item.actions;
+            if (typeof actions === 'string') {
+                try {
+                    actions = JSON.parse(actions);
+                } catch {
+                    actions = [];
+                }
+            }
+            return {
+                module: item.module as Permission['module'],
+                actions: Array.isArray(actions) ? actions.filter((a): a is Permission['actions'][number] => typeof a === 'string') : [],
+            };
+        });
+};
+
+const isPasswordResetRecord = (item: any): boolean =>
+    Boolean(
+        item &&
+            typeof item === 'object' &&
+            (isTruthyFlag(item.isPasswordResetRequest) ||
+                (typeof item.username === 'string' && item.username.startsWith('__PWD_RESET__:')))
+    );
+
+const isRoleDefinitionRecord = (item: any): boolean => {
+    if (!item || typeof item !== 'object' || isPasswordResetRecord(item)) return false;
+    return (
+        isTruthyFlag(item.isRoleDefinition) ||
+        isTruthyFlag(item.role_def) ||
+        (typeof item.username === 'string' && item.username.startsWith('__ROLE__:')) ||
+        (typeof item.roleId === 'string' && item.roleId.startsWith('custom-'))
+    );
+};
+
+const parseNumericLevel = (raw: unknown): number | undefined => {
+    if (raw === null || raw === undefined || raw === '') return undefined;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : undefined;
+};
+
 export const getStaffUsers = async (): Promise<StaffUser[]> => {
     ensureOnline();
     
@@ -855,6 +900,7 @@ export const getStaffUsers = async (): Promise<StaffUser[]> => {
         return [];
     }
 
+    const permRows = Array.isArray(allPermissions) ? allPermissions : [];
     const activityMap = getAllUsersActivityMap();
 
     const staffList: StaffUser[] = usersArray.map(user => {
@@ -862,22 +908,23 @@ export const getStaffUsers = async (): Promise<StaffUser[]> => {
         const usernameKey = (user.username || '').trim().toLowerCase();
         const activity = activityMap[usernameKey];
         
-        // Find permission record for this user (excluding role definition & password reset records)
-        const permRecord = (allPermissions as any[]).find((p: any) => 
+        // Find permission record for this user (case-insensitive, excluding role definitions & reset requests)
+        const permRecord = permRows.find((p: any) => 
             p &&
-            p.username === user.username &&
-            !p.isRoleDefinition &&
-            !p.isPasswordResetRequest &&
-            !String(p.username).startsWith('__ROLE__:') &&
-            !String(p.username).startsWith('__PWD_RESET__:')
+            typeof p.username === 'string' &&
+            p.username.trim().toLowerCase() === usernameKey &&
+            !isRoleDefinitionRecord(p) &&
+            !isPasswordResetRecord(p)
         );
 
-        const userLevel = permRecord?.level !== undefined ? Number(permRecord.level) : (isAdmin ? 10 : (user.permission_level === 0 ? 10 : 4));
-        const roleTitle = permRecord?.roleTitle || (isAdmin ? 'مدیریت (دسترسی کامل)' : (userLevel >= 10 ? 'مدیریت (دسترسی کامل)' : 'کارشناس فروش'));
-        const roleId = permRecord?.roleId || (isAdmin ? 'management' : (userLevel >= 10 ? 'management' : 'sales-expert'));
+        const parsedLevel = parseNumericLevel(permRecord?.level);
+        const userLevel = parsedLevel !== undefined ? parsedLevel : (isAdmin ? 10 : (user.permission_level === 0 ? 10 : 4));
+        const isFullAccess = isAdmin || userLevel >= 10;
+        const roleTitle = (permRecord?.roleTitle && String(permRecord.roleTitle).trim()) || (isFullAccess ? 'مدیریت (دسترسی کامل)' : 'کارشناس فروش');
+        const roleId = (permRecord?.roleId && String(permRecord.roleId).trim()) || (isFullAccess ? 'management' : 'sales-expert');
         
-        // If user is admin, they have implicit full permissions. Otherwise, use stored permissions.
-        const permissions = isAdmin ? [] : (permRecord?.permissions || []);
+        // Parse permissions strictly into Permission[] (backend stores arrays as JSON strings in MySQL)
+        const permissions = isFullAccess ? [] : parsePermissionsField(permRecord?.permissions);
         
         const registerTime = user.register_time || user.last_update || new Date().toISOString();
         const lastLogin = activity?.lastLogin || user.last_login || user.last_update || user.register_time;
@@ -1047,26 +1094,29 @@ export const saveStaffUser = async (user: Omit<Partial<StaffUser & MyProfile>, '
     if (usernameForPerms) {
         try {
             const allPermissions = await permissionsService.getAll();
-            const existingRecord = (allPermissions as any[]).find((p: any) => 
+            const permRows = Array.isArray(allPermissions) ? allPermissions : [];
+            const targetKey = usernameForPerms.trim().toLowerCase();
+            const existingRecord = permRows.find((p: any) => 
                 p &&
-                p.username === usernameForPerms &&
-                !p.isRoleDefinition &&
-                !p.isPasswordResetRequest &&
-                !String(p.username).startsWith('__ROLE__:') &&
-                !String(p.username).startsWith('__PWD_RESET__:')
+                typeof p.username === 'string' &&
+                p.username.trim().toLowerCase() === targetKey &&
+                !isRoleDefinitionRecord(p) &&
+                !isPasswordResetRecord(p)
             );
 
             const userRoleTitle = user.roleTitle || (user.role === 'ADMIN' ? 'مدیریت (دسترسی کامل)' : 'کارشناس فروش');
             const userRoleId = user.roleId || (user.role === 'ADMIN' ? 'management' : 'sales-expert');
-            const userLevel = user.userLevel !== undefined ? user.userLevel : (user.role === 'ADMIN' ? 10 : 4);
-            const permList = user.role === 'ADMIN' ? [] : (user.permissions || []);
+            const userLevel = user.userLevel !== undefined ? Number(user.userLevel) : (user.role === 'ADMIN' ? 10 : 4);
+            const permList = (user.role === 'ADMIN' || userLevel >= 10) ? [] : parsePermissionsField(user.permissions);
 
             const permPayload = {
                 username: usernameForPerms,
                 roleId: userRoleId,
                 roleTitle: userRoleTitle,
-                roleCode: user.role === 'ADMIN' ? (userRoleId === 'software-author' ? 'SOFTWARE_AUTHOR' : 'MANAGEMENT') : userRoleId.toUpperCase().replace(/-/g, '_'),
+                roleCode: userLevel >= 10 ? (userRoleId === 'software-author' ? 'SOFTWARE_AUTHOR' : 'MANAGEMENT') : userRoleId.toUpperCase().replace(/-/g, '_'),
                 level: userLevel,
+                isSystem: 0,
+                isRoleDefinition: 0,
                 permissions: permList,
                 updatedAt: new Date().toISOString()
             };
@@ -2722,69 +2772,77 @@ export const updateUserCredentials = async (
 ): Promise<void> => {
     ensureOnline();
 
-    if (!newUsername && !newPasswordHash) {
+    const cleanCurrentUsername = (currentUsername || '').trim();
+    const cleanNewUsername = (newUsername || '').trim();
+    const isUsernameChanging = Boolean(cleanNewUsername && cleanNewUsername !== cleanCurrentUsername);
+
+    if (!isUsernameChanging && !newPasswordHash) {
         return Promise.resolve();
     }
 
-    const activeUsername = (newUsername || currentUsername || '').trim();
-
     // 1. Verify current password directly via POST /auth (without triggering global 401 reload/logout)
-    if (currentUsername && currentPasswordHash) {
-        const isCurrentValid = await verifyUserPasswordRaw(currentUsername.trim(), currentPasswordHash);
+    if (cleanCurrentUsername && currentPasswordHash) {
+        const isCurrentValid = await verifyUserPasswordRaw(cleanCurrentUsername, currentPasswordHash);
         if (!isCurrentValid) {
             throw new Error('رمز عبور فعلی اشتباه است.');
         }
     }
 
-    const payload: Record<string, any> = {
-        currentPassword: currentPasswordHash,
-    };
-    if (typeof userId === 'number') payload.id = userId;
-    if (activeUsername) payload.username = activeUsername;
-    if (newPasswordHash) payload.password = newPasswordHash;
-
     const updatedVia: string[] = [];
     const errors: string[] = [];
 
-    // 2. Try PUT /auth (raw fetch so 401/404 never wipes session)
-    try {
-        const response = await fetch(`${API_BASE_URL}/auth`, {
-            method: 'PUT',
-            headers: getAuthHeaders(),
-            body: JSON.stringify(payload),
-        });
-        if (response.ok) {
-            updatedVia.push('auth');
-        } else {
-            errors.push(`auth (${response.status})`);
+    // 2. If username is changing, update it via PUT /auth/user (or PUT /auth fallback)
+    if (isUsernameChanging) {
+        if (typeof userId === 'number') {
+            try {
+                const res = await fetch(`${API_BASE_URL}/auth/user`, {
+                    method: 'PUT',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({ id: userId, username: cleanNewUsername }),
+                });
+                if (res.ok) {
+                    updatedVia.push('auth/user');
+                } else {
+                    errors.push(`auth/user (${res.status})`);
+                }
+            } catch (e: any) {
+                errors.push(`auth/user (${e?.message || 'network'})`);
+            }
         }
-    } catch (e: any) {
-        errors.push(`auth (${e?.message || 'network'})`);
+        if (!updatedVia.includes('auth/user')) {
+            try {
+                const payload: Record<string, any> = {
+                    currentPassword: currentPasswordHash,
+                    username: cleanNewUsername,
+                };
+                if (typeof userId === 'number') payload.id = userId;
+                const response = await fetch(`${API_BASE_URL}/auth`, {
+                    method: 'PUT',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify(payload),
+                });
+                if (response.ok) {
+                    updatedVia.push('auth');
+                } else {
+                    errors.push(`auth (${response.status})`);
+                }
+            } catch (e: any) {
+                errors.push(`auth (${e?.message || 'network'})`);
+            }
+        }
+        if (updatedVia.length === 0) {
+            throw new Error(`به‌روزرسانی نام کاربری روی سرور ناموفق بود. (${errors.join(' | ')})`);
+        }
     }
 
-    // 3. If password changed, also update via PUT /auth/new and PUT /auth/user
-    if (newPasswordHash && activeUsername) {
-        try {
-            const res = await setUserPasswordByAdmin(userId, activeUsername, newPasswordHash);
-            updatedVia.push(...res.updatedVia);
-        } catch (err: any) {
-            errors.push(err?.message || 'auth/new');
+    // 3. Change password via official endpoint: PUT /auth/user/chng with { username, password }
+    if (newPasswordHash) {
+        const targetUsername = isUsernameChanging ? cleanNewUsername : cleanCurrentUsername;
+        if (!targetUsername) {
+            throw new Error('نام کاربری برای تغییر رمز عبور مشخص نیست.');
         }
-    } else if (newUsername && typeof userId === 'number' && updatedVia.length === 0) {
-        try {
-            const res = await fetch(`${API_BASE_URL}/auth/user`, {
-                method: 'PUT',
-                headers: getAuthHeaders(),
-                body: JSON.stringify({ id: userId, username: newUsername }),
-            });
-            if (res.ok) {
-                updatedVia.push('auth/user');
-            } else {
-                errors.push(`auth/user (${res.status})`);
-            }
-        } catch (e: any) {
-            errors.push(`auth/user (${e?.message || 'network'})`);
-        }
+        const res = await setUserPasswordByAdmin(userId, targetUsername, newPasswordHash);
+        updatedVia.push(...res.updatedVia);
     }
 
     if (updatedVia.length === 0) {
@@ -2914,42 +2972,29 @@ export const getCustomRolesFromApi = async (): Promise<UserRoleDefinition[]> => 
         const allRecords = await permissionsService.getAll();
         if (!Array.isArray(allRecords)) return [];
 
-        const roleDefRecords = allRecords.filter((item: any) => {
-            if (!item || typeof item !== 'object') return false;
-            if (
-                item.isPasswordResetRequest === true ||
-                item.isPasswordResetRequest === 1 ||
-                (typeof item.username === 'string' && item.username.startsWith('__PWD_RESET__:'))
-            ) {
-                return false;
-            }
-            return (
-                item.isRoleDefinition === true ||
-                item.isRoleDefinition === 1 ||
-                item.isRoleDefinition === 'true' ||
-                (typeof item.username === 'string' && item.username.startsWith('__ROLE__:')) ||
-                (typeof item.roleId === 'string' && item.roleId.startsWith('custom-')) ||
-                item.role_def === 1
-            );
-        });
+        const roleDefRecords = allRecords.filter((item: any) => isRoleDefinitionRecord(item));
 
         return roleDefRecords.map((item: any, idx: number) => {
-            const cleanId = item.roleId || (typeof item.username === 'string' && item.username.startsWith('__ROLE__:') ? item.username.replace('__ROLE__:', '') : `custom-role-${item.id || idx}`);
+            const cleanId =
+                (item.roleId && String(item.roleId).trim()) ||
+                (typeof item.username === 'string' && item.username.startsWith('__ROLE__:')
+                    ? item.username.replace('__ROLE__:', '')
+                    : `custom-role-${item.id || idx}`);
             return {
                 id: cleanId,
                 apiId: item.id,
                 name: item.name || item.roleTitle || item.title || 'نقش سفارشی',
                 code: item.code || item.roleCode || 'CUSTOM_ROLE',
                 description: item.description || '',
-                level: item.level !== undefined ? Number(item.level) : 4,
+                level: parseNumericLevel(item.level) ?? 4,
                 color: item.color || 'indigo',
                 department: item.department || undefined,
                 parentRoleId: item.parentRoleId ?? null,
-                isSystem: false,
+                isSystem: isTruthyFlag(item.isSystem),
                 isRoleDefinition: true,
-                permissions: Array.isArray(item.permissions) ? item.permissions : [],
-                createdAt: item.createdAt || item.created_at,
-                updatedAt: item.updatedAt || item.updated_at
+                permissions: parsePermissionsField(item.permissions),
+                createdAt: item.createdAt || item.created_at || undefined,
+                updatedAt: item.updatedAt || item.updated_at || undefined
             };
         });
     } catch (error) {
@@ -2979,11 +3024,11 @@ export const saveCustomRoleToApi = async (role: UserRoleDefinition): Promise<any
         description: role.description || '',
         level: Number(role.level) || 4,
         color: role.color || 'indigo',
-        department: role.department || undefined,
+        department: role.department || null,
         parentRoleId: role.parentRoleId ?? null,
-        isSystem: false,
-        isRoleDefinition: true,
-        permissions: role.permissions || [],
+        isSystem: 0,
+        isRoleDefinition: 1,
+        permissions: parsePermissionsField(role.permissions),
         updatedAt: new Date().toISOString()
     };
 

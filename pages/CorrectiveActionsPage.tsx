@@ -56,6 +56,7 @@ import {
     BellRing
 } from 'lucide-react';
 import { CorrectiveActionsAnalyticsView } from '../components/corrective-actions/CorrectiveActionsAnalyticsView';
+import { isFullAccessRoleId } from '../utils/roleDefinitions';
 
 declare const moment: any;
 
@@ -313,6 +314,14 @@ const CorrectiveActionsPage: React.FC = () => {
     const [bulkResponsiblePerson, setBulkResponsiblePerson] = useState<string>('__NO_CHANGE__');
     const [bulkVerifierPerson, setBulkVerifierPerson] = useState<string>('__NO_CHANGE__');
     const [bulkLoading, setBulkLoading] = useState(false);
+
+    // Super-admin bulk mark-as-completed state
+    const [isBulkCompleteModalOpen, setIsBulkCompleteModalOpen] = useState(false);
+    const [bulkCompleteTarget, setBulkCompleteTarget] = useState<'SELECTED' | 'ALL_PENDING_FILTERED' | 'ALL_PENDING_ORG'>('SELECTED');
+    const [bulkCompletionDate, setBulkCompletionDate] = useState<string>(() => getCurrentJalaliDate());
+    const [bulkCompleteNotes, setBulkCompleteNotes] = useState<string>('');
+    const [bulkIncludeAlreadyCompleted, setBulkIncludeAlreadyCompleted] = useState<boolean>(false);
+    const [bulkCompleteProgress, setBulkCompleteProgress] = useState<{ done: number; total: number } | null>(null);
 
     const fetchData = async () => {
         setLoading(true);
@@ -626,16 +635,33 @@ const CorrectiveActionsPage: React.FC = () => {
         }
     };
 
-    // Admin & Role detection
-    const isUserAdmin = useMemo(() => {
+    // Match current logged-in profile with staff directory record to get accurate roleId & userLevel
+    const currentStaffRecord = useMemo(() => {
+        if (!currentUserProfile) return undefined;
+        const profileUsername = (currentUserProfile.username || '').trim().toLowerCase();
+        return staffUsers.find(
+            u =>
+                (profileUsername && u.username.trim().toLowerCase() === profileUsername) ||
+                (currentUserProfile.id !== undefined && String(u.id) === String(currentUserProfile.id))
+        );
+    }, [currentUserProfile, staffUsers]);
+
+    // Super Admin ("ادمین کل") detection: permission_level 0 is admin in this backend (1 is regular staff)
+    const isSuperAdmin = useMemo(() => {
         if (!currentUserProfile) return false;
+        const profileUsername = (currentUserProfile.username || '').trim().toLowerCase();
         return (
             currentUserProfile.isAdmin === 1 ||
-            currentUserProfile.permission_level === 1 ||
+            currentUserProfile.permission_level === 0 ||
             currentUserProfile.role === 'ADMIN' ||
-            currentUserProfile.username === 'admin'
+            profileUsername === 'admin' ||
+            isFullAccessRoleId(currentUserProfile.roleId) ||
+            isFullAccessRoleId(currentStaffRecord?.roleId) ||
+            (currentStaffRecord?.userLevel ?? 0) >= 10
         );
-    }, [currentUserProfile]);
+    }, [currentUserProfile, currentStaffRecord]);
+
+    const isUserAdmin = isSuperAdmin;
 
     // Effective scope: non-admins are ALWAYS restricted to 'MY_ACTIONS'
     const effectiveScope = isUserAdmin ? scopeFilter : 'MY_ACTIONS';
@@ -1144,6 +1170,144 @@ const CorrectiveActionsPage: React.FC = () => {
         }
     };
 
+    const getOffsetJalaliDate = (daysOffset: number): string => {
+        try {
+            if (typeof moment !== 'undefined') {
+                return moment().add(daysOffset, 'days').locale('fa').format('jYYYY/jMM/jDD');
+            }
+        } catch {
+            // fallback
+        }
+        return getCurrentJalaliDate();
+    };
+
+    const openBulkCompleteModal = (preferredTarget?: 'SELECTED' | 'ALL_PENDING_FILTERED' | 'ALL_PENDING_ORG') => {
+        if (!isSuperAdmin) {
+            setToast({ message: 'این قابلیت فقط برای ادمین کل در دسترس است', type: 'error' });
+            return;
+        }
+        const defaultTarget: 'SELECTED' | 'ALL_PENDING_FILTERED' | 'ALL_PENDING_ORG' =
+            preferredTarget ||
+            (selectedActionIds.length > 0
+                ? 'SELECTED'
+                : filteredActions.some(a => !a.isCompleted)
+                    ? 'ALL_PENDING_FILTERED'
+                    : 'ALL_PENDING_ORG');
+        setBulkCompleteTarget(defaultTarget);
+        setBulkCompletionDate(getCurrentJalaliDate());
+        setBulkCompleteNotes('');
+        setBulkIncludeAlreadyCompleted(false);
+        setBulkCompleteProgress(null);
+        setIsBulkCompleteModalOpen(true);
+    };
+
+    const bulkCompleteTargetActions = useMemo(() => {
+        let baseList: CorrectiveAction[] = [];
+        if (bulkCompleteTarget === 'SELECTED') {
+            baseList = actions.filter(a => selectedActionIds.includes(a.id));
+        } else if (bulkCompleteTarget === 'ALL_PENDING_FILTERED') {
+            baseList = filteredActions;
+        } else {
+            baseList = actions;
+        }
+        return bulkIncludeAlreadyCompleted ? baseList : baseList.filter(a => !a.isCompleted);
+    }, [bulkCompleteTarget, actions, filteredActions, selectedActionIds, bulkIncludeAlreadyCompleted]);
+
+    const handleBulkCompleteSave = async () => {
+        if (!isSuperAdmin) {
+            setToast({ message: 'این قابلیت فقط برای ادمین کل در دسترس است', type: 'error' });
+            return;
+        }
+        if (!bulkCompletionDate || !bulkCompletionDate.trim()) {
+            setToast({ message: 'لطفاً تاریخ تکمیل اقدامات اصلاحی را انتخاب نمایید', type: 'error' });
+            return;
+        }
+        const gregorianExecDate = toGregorian(bulkCompletionDate);
+        if (!gregorianExecDate || !/^\d{4}-\d{2}-\d{2}$/.test(gregorianExecDate)) {
+            setToast({ message: 'فرمت تاریخ تکمیل انتخاب‌شده معتبر نیست', type: 'error' });
+            return;
+        }
+        if (bulkCompleteTargetActions.length === 0) {
+            setToast({ message: 'هیچ اقدام اصلاحی برای تکمیل در محدوده انتخاب‌شده وجود ندارد', type: 'error' });
+            return;
+        }
+
+        const targets = [...bulkCompleteTargetActions];
+        setBulkLoading(true);
+        setBulkCompleteProgress({ done: 0, total: targets.length });
+        let successCount = 0;
+        let failCount = 0;
+
+        try {
+            const currentTime = getCurrentTimeStr();
+            const validExecutedAt = formatToMySqlDateTime(gregorianExecDate, currentTime);
+            const noteToAdd = bulkCompleteNotes.trim();
+
+            for (const action of targets) {
+                try {
+                    const parsedCreated = parseCreatedAt(action.createdAt);
+                    const regDateSource = action.registrationDate || parsedCreated.jalaliDate;
+                    const gregorianRegDate = regDateSource ? (toGregorian(regDateSource) || null) : null;
+                    const regTime = action.registrationTime || parsedCreated.time;
+                    const validCreatedAt = formatToMySqlDateTime(gregorianRegDate || undefined, regTime);
+
+                    const gregorianDueDate = (action.dueDate && action.dueDate.trim())
+                        ? (toGregorian(action.dueDate) || null)
+                        : null;
+
+                    const nextNotes = noteToAdd
+                        ? (action.executionNotes && action.executionNotes.trim()
+                            ? `${action.executionNotes.trim()}\n${noteToAdd}`
+                            : noteToAdd)
+                        : action.executionNotes;
+
+                    const updatedAction: CorrectiveAction = {
+                        ...action,
+                        createdAt: validCreatedAt || null,
+                        registrationDate: gregorianRegDate || null,
+                        registrationTime: regTime || null,
+                        dueDate: gregorianDueDate || null,
+                        executionDate: gregorianExecDate,
+                        executedAt: validExecutedAt,
+                        isCompleted: true,
+                        status: 'COMPLETED',
+                        executionNotes: nextNotes,
+                    };
+
+                    await correctiveActionsService.update(updatedAction);
+                    successCount++;
+                } catch (err) {
+                    console.error(`Failed to bulk-complete corrective action #${action.id}:`, err);
+                    failCount++;
+                } finally {
+                    setBulkCompleteProgress({ done: successCount + failCount, total: targets.length });
+                }
+            }
+
+            if (failCount === 0) {
+                setToast({
+                    message: `${successCount.toLocaleString('fa-IR')} اقدام اصلاحی با تاریخ تکمیل ${bulkCompletionDate} به عنوان انجام شده ثبت شد`,
+                    type: 'success'
+                });
+                setIsBulkCompleteModalOpen(false);
+                setSelectedActionIds([]);
+            } else if (successCount > 0) {
+                setToast({
+                    message: `${successCount.toLocaleString('fa-IR')} اقدام تکمیل شد، اما ${failCount.toLocaleString('fa-IR')} اقدام با خطا مواجه شد`,
+                    type: 'error'
+                });
+                setIsBulkCompleteModalOpen(false);
+                setSelectedActionIds([]);
+            } else {
+                setToast({ message: 'خطا در علامت‌گذاری دسته‌جمعی اقدامات اصلاحی', type: 'error' });
+            }
+            fetchData();
+        } finally {
+            setBulkLoading(false);
+            setBulkCompleteProgress(null);
+        }
+    };
+
     return (
         <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
             {/* Header section */}
@@ -1609,7 +1773,20 @@ const CorrectiveActionsPage: React.FC = () => {
                     </div>
 
                     {/* Bulk Selection Actions */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        {isSuperAdmin && (
+                            <button
+                                type="button"
+                                onClick={() => openBulkCompleteModal(selectedActionIds.length > 0 ? 'SELECTED' : undefined)}
+                                disabled={actions.length === 0}
+                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                                title="ویژه ادمین کل: تکمیل دسته‌جمعی اقدامات اصلاحی با تاریخ انتخابی"
+                            >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>تکمیل دسته‌جمعی</span>
+                            </button>
+                        )}
+
                         <button
                             type="button"
                             onClick={toggleSelectAllFiltered}
@@ -1932,7 +2109,17 @@ const CorrectiveActionsPage: React.FC = () => {
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                        {isSuperAdmin && (
+                            <button
+                                type="button"
+                                onClick={() => openBulkCompleteModal('SELECTED')}
+                                className="flex-1 sm:flex-initial px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs rounded-xl shadow-sm flex items-center justify-center gap-2 transition"
+                            >
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>علامت‌گذاری انجام‌شده ({selectedActionIds.length.toLocaleString('fa-IR')})</span>
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={openBulkEditModal}
@@ -3094,6 +3281,277 @@ const CorrectiveActionsPage: React.FC = () => {
                                     <>
                                         <CheckCheck className="w-4 h-4" />
                                         <span>اعمال تغییرات روی {selectedActionIds.length.toLocaleString('fa-IR')} اقدام</span>
+                                    </>
+                                )}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* SUPER-ADMIN BULK MARK AS COMPLETED MODAL */}
+            {isSuperAdmin && isBulkCompleteModalOpen && (
+                <div
+                    className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-50 p-4 overflow-y-auto"
+                    onClick={() => !bulkLoading && setIsBulkCompleteModalOpen(false)}
+                >
+                    <div
+                        className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-xl border border-emerald-200 dark:border-emerald-900/60 shadow-2xl overflow-hidden my-6"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        {/* Header */}
+                        <div className="flex justify-between items-center px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-emerald-50/80 dark:bg-emerald-950/40">
+                            <div className="flex items-center gap-2.5">
+                                <div className="p-2 bg-emerald-600 text-white rounded-xl shadow-xs">
+                                    <CheckCircle2 className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <div className="flex items-center gap-2">
+                                        <h3 className="font-black text-sm text-slate-800 dark:text-white">
+                                            علامت‌گذاری دسته‌جمعی به عنوان انجام‌شده
+                                        </h3>
+                                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200 flex items-center gap-1">
+                                            <ShieldCheck className="w-3 h-3" /> ادمین کل
+                                        </span>
+                                    </div>
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        تغییر وضعیت گروهی اقدامات اصلاحی به «تکمیل و اجرا شده» با تاریخ تکمیل مشخص
+                                    </span>
+                                </div>
+                            </div>
+                            {!bulkLoading && (
+                                <button
+                                    type="button"
+                                    onClick={() => setIsBulkCompleteModalOpen(false)}
+                                    className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-lg"
+                                >
+                                    <CloseIcon className="w-5 h-5" />
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Body */}
+                        <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto text-xs">
+                            {/* Scope / Target Selection */}
+                            <div className="space-y-2">
+                                <label className="block font-black text-slate-700 dark:text-slate-200">
+                                    ۱. محدوده اقدامات اصلاحی را انتخاب کنید:
+                                </label>
+                                <div className="grid grid-cols-1 gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={bulkLoading || selectedActionIds.length === 0}
+                                        onClick={() => setBulkCompleteTarget('SELECTED')}
+                                        className={`p-3 rounded-xl border text-right transition flex items-center justify-between gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
+                                            bulkCompleteTarget === 'SELECTED'
+                                                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 ring-1 ring-emerald-500/40'
+                                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                                        }`}
+                                    >
+                                        <div>
+                                            <span className="font-bold text-slate-800 dark:text-white block">
+                                                فقط اقدامات انتخاب‌شده با تیک
+                                            </span>
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                اعمال روی ردیف‌هایی که در لیست علامت زده‌اید
+                                            </span>
+                                        </div>
+                                        <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono font-bold text-[11px] shrink-0">
+                                            {selectedActionIds.length.toLocaleString('fa-IR')} مورد
+                                        </span>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        disabled={bulkLoading}
+                                        onClick={() => setBulkCompleteTarget('ALL_PENDING_FILTERED')}
+                                        className={`p-3 rounded-xl border text-right transition flex items-center justify-between gap-2 ${
+                                            bulkCompleteTarget === 'ALL_PENDING_FILTERED'
+                                                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 ring-1 ring-emerald-500/40'
+                                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                                        }`}
+                                    >
+                                        <div>
+                                            <span className="font-bold text-slate-800 dark:text-white block">
+                                                همه اقدامات فیلترشده فعلی
+                                            </span>
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                اعمال روی لیست نمایش‌داده‌شده با فیلترهای فعال
+                                            </span>
+                                        </div>
+                                        <span className="px-2.5 py-1 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-200 font-mono font-bold text-[11px] shrink-0">
+                                            {(bulkIncludeAlreadyCompleted
+                                                ? filteredActions.length
+                                                : filteredActions.filter(a => !a.isCompleted).length
+                                            ).toLocaleString('fa-IR')} مورد
+                                        </span>
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        disabled={bulkLoading}
+                                        onClick={() => setBulkCompleteTarget('ALL_PENDING_ORG')}
+                                        className={`p-3 rounded-xl border text-right transition flex items-center justify-between gap-2 ${
+                                            bulkCompleteTarget === 'ALL_PENDING_ORG'
+                                                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 ring-1 ring-emerald-500/40'
+                                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                                        }`}
+                                    >
+                                        <div>
+                                            <span className="font-bold text-slate-800 dark:text-white block">
+                                                همه اقدامات اصلاحی کل سازمان
+                                            </span>
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                تغییر همه اقدامات اصلاحی سامانه به حالت انجام‌شده
+                                            </span>
+                                        </div>
+                                        <span className="px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200 font-mono font-bold text-[11px] shrink-0">
+                                            {(bulkIncludeAlreadyCompleted
+                                                ? actions.length
+                                                : actions.filter(a => !a.isCompleted).length
+                                            ).toLocaleString('fa-IR')} مورد
+                                        </span>
+                                    </button>
+                                </div>
+
+                                <label className="flex items-center gap-2 pt-1 cursor-pointer select-none text-[11px] text-slate-600 dark:text-slate-300">
+                                    <input
+                                        type="checkbox"
+                                        disabled={bulkLoading}
+                                        checked={bulkIncludeAlreadyCompleted}
+                                        onChange={e => setBulkIncludeAlreadyCompleted(e.target.checked)}
+                                        className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                                    />
+                                    <span>شامل اقدامات قبلاً تکمیل‌شده (بروزرسانی تاریخ انجام آن‌ها به تاریخ جدید)</span>
+                                </label>
+                            </div>
+
+                            {/* Completion Date Picker */}
+                            <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <label className="font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                        <Calendar className="w-4 h-4 text-emerald-600" />
+                                        <span>۲. تاریخ تکمیل و اجرا را مشخص کنید:</span>
+                                        <span className="text-rose-500">*</span>
+                                    </label>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            disabled={bulkLoading}
+                                            onClick={() => setBulkCompletionDate(getOffsetJalaliDate(0))}
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold transition border border-emerald-200 dark:border-emerald-800"
+                                        >
+                                            امروز
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={bulkLoading}
+                                            onClick={() => setBulkCompletionDate(getOffsetJalaliDate(-1))}
+                                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-bold transition border border-slate-200 dark:border-slate-700"
+                                        >
+                                            دیروز
+                                        </button>
+                                    </div>
+                                </div>
+                                <PersianDatePicker
+                                    value={bulkCompletionDate}
+                                    onChange={val => setBulkCompletionDate(val)}
+                                    placeholder="انتخاب تاریخ تکمیل (شمسی)"
+                                />
+                            </div>
+
+                            {/* Optional Note */}
+                            <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                                <label className="block font-bold text-slate-700 dark:text-slate-300">
+                                    ۳. یادداشت گزارش اجرا (اختیاری):
+                                </label>
+                                <textarea
+                                    rows={2}
+                                    disabled={bulkLoading}
+                                    value={bulkCompleteNotes}
+                                    onChange={e => setBulkCompleteNotes(e.target.value)}
+                                    placeholder="مثال: بسته شده به صورت دسته‌جمعی توسط مدیر ارشد..."
+                                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                />
+                                <p className="text-[10px] text-slate-400">
+                                    در صورت خالی گذاشتن، گزارش اجرای قبلی هر اقدام بدون تغییر باقی می‌ماند.
+                                </p>
+                            </div>
+
+                            {/* Affected Items Preview */}
+                            <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                                <span className="font-bold text-slate-700 dark:text-slate-300 block">
+                                    پیش‌نمایش اقدامات مشمول ({bulkCompleteTargetActions.length.toLocaleString('fa-IR')} مورد):
+                                </span>
+                                {bulkCompleteTargetActions.length === 0 ? (
+                                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300 text-[11px]">
+                                        در محدوده انتخاب‌شده اقدام اصلاحی انجام‌نشده‌ای وجود ندارد.
+                                    </div>
+                                ) : (
+                                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700">
+                                        {bulkCompleteTargetActions.map(act => (
+                                            <span key={act.id} className="px-2 py-1 rounded-md bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 text-[11px] font-medium flex items-center gap-1 shadow-2xs">
+                                                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">#{act.id}</span>
+                                                <span className="truncate max-w-[160px]">{act.title}</span>
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Live Progress Bar */}
+                            {bulkCompleteProgress && (
+                                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
+                                    <div className="flex justify-between items-center text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+                                        <span>در حال ثبت وضعیت انجام‌شده...</span>
+                                        <span className="font-mono">
+                                            {bulkCompleteProgress.done.toLocaleString('fa-IR')} / {bulkCompleteProgress.total.toLocaleString('fa-IR')}
+                                        </span>
+                                    </div>
+                                    <div className="w-full h-2 bg-emerald-200/70 dark:bg-emerald-900 rounded-full overflow-hidden">
+                                        <div
+                                            className="h-full bg-emerald-600 transition-all duration-200"
+                                            style={{
+                                                width: `${bulkCompleteProgress.total > 0 ? Math.round((bulkCompleteProgress.done / bulkCompleteProgress.total) * 100) : 0}%`
+                                            }}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Footer */}
+                        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-850">
+                            <button
+                                type="button"
+                                disabled={bulkLoading}
+                                onClick={() => setIsBulkCompleteModalOpen(false)}
+                                className="px-4 py-2 text-xs font-bold text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition disabled:opacity-50"
+                            >
+                                انصراف
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled={bulkLoading || bulkCompleteTargetActions.length === 0 || !bulkCompletionDate.trim()}
+                                onClick={handleBulkCompleteSave}
+                                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                {bulkLoading ? (
+                                    <>
+                                        <Spinner />
+                                        <span>
+                                            {bulkCompleteProgress
+                                                ? `در حال ثبت (${bulkCompleteProgress.done}/${bulkCompleteProgress.total})...`
+                                                : 'در حال ثبت...'}
+                                        </span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <CheckCheck className="w-4 h-4" />
+                                        <span>
+                                            تایید و تکمیل {bulkCompleteTargetActions.length.toLocaleString('fa-IR')} اقدام ({bulkCompletionDate || 'بدون تاریخ'})
+                                        </span>
                                     </>
                                 )}
                             </button>

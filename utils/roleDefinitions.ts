@@ -372,10 +372,10 @@ export const resolveUserRole = (
 ): { roleId: string; roleTitle: string; userLevel: number; color: string; code: string; isSystem: boolean; department?: string; parentRoleId?: string | null } => {
     const allRoles = availableRoles && availableRoles.length > 0 ? availableRoles : DEFAULT_SYSTEM_ROLES;
 
-    // 1. Explicit roleId from Permissions API record (supporting legacy IDs seamlessly)
+    // 1. Explicit roleId from Permissions API record (prefer exact DB role match, then legacy mapping)
     if (permRecord && permRecord.roleId) {
         const mappedId = LEGACY_ROLE_ID_MAP[permRecord.roleId] || permRecord.roleId;
-        const found = allRoles.find(r => r.id === mappedId) || allRoles.find(r => r.id === permRecord.roleId);
+        const found = allRoles.find(r => r.id === permRecord.roleId) || allRoles.find(r => r.id === mappedId);
         if (found) {
             return {
                 roleId: found.id,
