@@ -9,15 +9,20 @@ import {
     FileText,
     PlayCircle,
     Rotate3d,
+    Share2,
     ShieldCheck,
     Video,
 } from 'lucide-react';
 
 interface KermanMotorResourcesSectionProps {
     car: Pick<Car, 'name' | 'brand'> | null | undefined;
+    onSendVideos?: (videoUrl?: string) => void;
 }
 
-const KermanMotorResourcesSection: React.FC<KermanMotorResourcesSectionProps> = ({ car }) => {
+const KermanMotorResourcesSection: React.FC<KermanMotorResourcesSectionProps> = ({
+    car,
+    onSendVideos,
+}) => {
     const product = findKermanMotorProduct(car);
     const [showAllVideos, setShowAllVideos] = useState(false);
 
@@ -133,45 +138,72 @@ const KermanMotorResourcesSection: React.FC<KermanMotorResourcesSectionProps> = 
             {/* Training Videos */}
             {product.videoLinks.length > 0 && (
                 <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-700/70">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                         <h4 className="flex items-center gap-1.5 text-xs font-black text-slate-800 dark:text-slate-100">
                             <Video className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                             فیلم‌های آموزشی ({product.videoLinks.length.toLocaleString('fa-IR')} ویدیو)
                         </h4>
-                        {product.videoLinks.length > 4 && (
-                            <button
-                                type="button"
-                                onClick={() => setShowAllVideos((v) => !v)}
-                                className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline"
-                            >
-                                {showAllVideos ? (
-                                    <>
-                                        نمایش کمتر <ChevronUp className="w-3.5 h-3.5" />
-                                    </>
-                                ) : (
-                                    <>
-                                        نمایش همه ({product.videoLinks.length.toLocaleString('fa-IR')}) <ChevronDown className="w-3.5 h-3.5" />
-                                    </>
-                                )}
-                            </button>
-                        )}
+                        <div className="flex items-center gap-2">
+                            {onSendVideos && (
+                                <button
+                                    type="button"
+                                    onClick={() => onSendVideos()}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold shadow-sm transition cursor-pointer"
+                                >
+                                    <Share2 className="w-3.5 h-3.5" />
+                                    ارسال فیلم‌ها برای مشتری
+                                </button>
+                            )}
+                            {product.videoLinks.length > 4 && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAllVideos((v) => !v)}
+                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline"
+                                >
+                                    {showAllVideos ? (
+                                        <>
+                                            نمایش کمتر <ChevronUp className="w-3.5 h-3.5" />
+                                        </>
+                                    ) : (
+                                        <>
+                                            نمایش همه ({product.videoLinks.length.toLocaleString('fa-IR')}) <ChevronDown className="w-3.5 h-3.5" />
+                                        </>
+                                    )}
+                                </button>
+                            )}
+                        </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {visibleVideos.map((vid, idx) => (
-                            <a
+                            <div
                                 key={`vid-${idx}`}
-                                href={normalizeAparatUrl(vid.url)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-rose-400 dark:hover:border-rose-500 transition group"
+                                className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-rose-400 dark:hover:border-rose-500 transition group"
                             >
-                                <PlayCircle className="w-4 h-4 text-rose-500 shrink-0 group-hover:scale-110 transition-transform" />
-                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 line-clamp-1 flex-1">
-                                    {vid.title}
-                                </span>
-                                <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-rose-500 shrink-0" />
-                            </a>
+                                <a
+                                    href={normalizeAparatUrl(vid.url)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex items-center gap-2 min-w-0 flex-1"
+                                >
+                                    <PlayCircle className="w-4 h-4 text-rose-500 shrink-0 group-hover:scale-110 transition-transform" />
+                                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 line-clamp-1 flex-1">
+                                        {vid.title}
+                                    </span>
+                                    <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-rose-500 shrink-0" />
+                                </a>
+                                {onSendVideos && (
+                                    <button
+                                        type="button"
+                                        onClick={() => onSendVideos(vid.url)}
+                                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 transition shrink-0"
+                                        title={`ارسال ویدیو «${vid.title}» برای مشتری`}
+                                        aria-label={`ارسال ویدیو ${vid.title}`}
+                                    >
+                                        <Share2 className="w-3.5 h-3.5" />
+                                    </button>
+                                )}
+                            </div>
                         ))}
                     </div>
                 </div>

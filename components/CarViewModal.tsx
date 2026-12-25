@@ -32,7 +32,11 @@ const statusColorMap: Record<ConditionStatus, string> = {
 };
 
 const CarViewModal: React.FC<CarViewModalProps> = ({ isOpen, onClose, car, conditions, conditionsLoading, conditionsError, onNavigateToLeads }) => {
-    const [isSendCatalogOpen, setIsSendCatalogOpen] = useState(false);
+    const [sendModalState, setSendModalState] = useState<{
+        open: boolean;
+        mode: 'catalog' | 'videos';
+        videoUrl?: string;
+    }>({ open: false, mode: 'catalog' });
 
     if (!isOpen || !car) return null;
 
@@ -95,7 +99,12 @@ const CarViewModal: React.FC<CarViewModalProps> = ({ isOpen, onClose, car, condi
                                 <DetailItem label="امکانات رفاهی" value={car.comfort_features} />
                             </div>
 
-                            <KermanMotorResourcesSection car={car} />
+                            <KermanMotorResourcesSection
+                                car={car}
+                                onSendVideos={(videoUrl) =>
+                                    setSendModalState({ open: true, mode: 'videos', videoUrl })
+                                }
+                            />
 
                             <div className="pt-4 border-t">
                                 <h4 className="text-md font-semibold text-slate-700 mb-3">تصاویر</h4>
@@ -137,7 +146,7 @@ const CarViewModal: React.FC<CarViewModalProps> = ({ isOpen, onClose, car, condi
                         </button>
                         <button
                             type="button"
-                            onClick={() => setIsSendCatalogOpen(true)}
+                            onClick={() => setSendModalState({ open: true, mode: 'catalog' })}
                             className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2 text-sm font-semibold"
                         >
                             <Share2 className="w-4 h-4" />
@@ -149,10 +158,12 @@ const CarViewModal: React.FC<CarViewModalProps> = ({ isOpen, onClose, car, condi
             </div>
 
             <SendCatalogModal
-                isOpen={isSendCatalogOpen}
+                isOpen={sendModalState.open}
                 car={car}
                 isAuthenticated={true}
-                onClose={() => setIsSendCatalogOpen(false)}
+                initialMode={sendModalState.mode}
+                preselectedVideoUrl={sendModalState.videoUrl}
+                onClose={() => setSendModalState({ open: false, mode: 'catalog' })}
             />
         </div>
     );

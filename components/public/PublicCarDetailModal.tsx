@@ -61,12 +61,16 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
 
     const [activeIndex, setActiveIndex] = useState(0);
     const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
-    const [isSendCatalogOpen, setIsSendCatalogOpen] = useState(false);
+    const [sendModalState, setSendModalState] = useState<{
+        open: boolean;
+        mode: 'catalog' | 'videos';
+        videoUrl?: string;
+    }>({ open: false, mode: 'catalog' });
 
     useEffect(() => {
         setActiveIndex(0);
         setFailedUrls({});
-        setIsSendCatalogOpen(false);
+        setSendModalState({ open: false, mode: 'catalog' });
     }, [car?.id]);
 
     useEffect(() => {
@@ -233,7 +237,7 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                         <div className="flex flex-wrap items-center gap-2">
                             <button
                                 type="button"
-                                onClick={() => setIsSendCatalogOpen(true)}
+                                onClick={() => setSendModalState({ open: true, mode: 'catalog' })}
                                 className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm transition"
                             >
                                 <Share2 className="w-4 h-4" />
@@ -255,7 +259,12 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                     </div>
 
                     {/* Official Kerman Motor Resources (KMC & JAC) */}
-                    <KermanMotorResourcesSection car={car} />
+                    <KermanMotorResourcesSection
+                        car={car}
+                        onSendVideos={(videoUrl) =>
+                            setSendModalState({ open: true, mode: 'videos', videoUrl })
+                        }
+                    />
 
                     {/* Specs & Features */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -305,11 +314,13 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
             </div>
 
             <SendCatalogModal
-                isOpen={isSendCatalogOpen}
+                isOpen={sendModalState.open}
                 car={car}
                 isAuthenticated={isAuthenticated}
                 dealershipName={dealershipName}
-                onClose={() => setIsSendCatalogOpen(false)}
+                initialMode={sendModalState.mode}
+                preselectedVideoUrl={sendModalState.videoUrl}
+                onClose={() => setSendModalState({ open: false, mode: 'catalog' })}
             />
         </div>
     );
