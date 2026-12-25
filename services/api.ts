@@ -2160,6 +2160,65 @@ export const createCustomerJournal = async (journal: Omit<CustomerJournal, 'id' 
     
     return result;
 };
+
+/**
+ * Public-safe survey submission used by unique customer survey links (?survey=<token>).
+ * Never reloads the page on 401 and never sends an empty/invalid auth header if guest.
+ */
+export const submitPublicSurveyJournal = async (payload: {
+    content: string;
+    tokenId: string;
+    userId?: number;
+    customerNumber?: string;
+    author?: string;
+}): Promise<CustomerJournal> => {
+    ensureOnline();
+
+    const body: Record<string, any> = {
+        content: payload.content,
+        author: payload.author || 'نظرسنجی آنلاین مشتری',
+        type: 'SURVEY',
+        createdAt: new Date().toLocaleString('fa-IR'),
+        created_at: new Date().toISOString(),
+        surveyTokenId: payload.tokenId,
+    };
+
+    if (payload.userId && Number.isFinite(payload.userId) && payload.userId > 0) {
+        const numId = Math.round(payload.userId);
+        body.userId = numId;
+        body.customerId = numId;
+        body.customer_id = numId;
+    }
+
+    if (payload.customerNumber?.trim()) {
+        const cleanNum = payload.customerNumber.trim();
+        body.number = cleanNum;
+        body.customerNumber = cleanNum;
+    }
+
+    const token = localStorage.getItem('authToken') || sessionStorage.getItem('authToken');
+    const headers: HeadersInit = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+
+    const response = await fetchWithTimeout(
+        JOURNALS_URL,
+        {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+        },
+        20000
+    );
+
+    if (response.status === 401 || response.status === 403) {
+        throw new Error('سرور اجازه ثبت پاسخ بدون ورود را نداد. لطفاً با نمایندگی تماس بگیرید.');
+    }
+
+    return handleResponse(response, { suppressAuthRedirect: true });
+};
+
 export const getAllCustomerJournals = async (): Promise<CustomerJournal[]> => {
     const response = await fetchGetWithOfflineCache(JOURNALS_URL, { headers: getAuthHeaders() }, 30000);
     const data = await handleResponse(response);

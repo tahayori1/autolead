@@ -5,6 +5,8 @@ import type { ProcessedPollData, PollCustomerResult } from '../types';
 import Spinner from '../components/Spinner';
 import { PollIcon } from '../components/icons/PollIcon';
 import { ChatIcon } from '../components/icons/ChatIcon';
+import { Send } from 'lucide-react';
+import SendSurveyModal from '../components/SendSurveyModal';
 
 interface PollResult {
     question: string;
@@ -341,6 +343,7 @@ const PollPage: React.FC = () => {
     const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
     const [showDissatisfiedOnly, setShowDissatisfiedOnly] = useState(false);
     const [hideIgnored, setHideIgnored] = useState(true);
+    const [isSendSurveyOpen, setIsSendSurveyOpen] = useState(false);
 
     const fetchResults = React.useCallback(async () => {
         setLoading(true);
@@ -455,6 +458,14 @@ const PollPage: React.FC = () => {
                             <h2 className="text-2xl font-black text-slate-800 dark:text-white">گزارش نظرسنجی خروجی</h2>
                             <p className="text-sm text-slate-500 dark:text-slate-400 font-medium">تحلیل تجربه مشتری بر اساس بازه‌های تحویل خودرو</p>
                         </div>
+                        <button
+                            type="button"
+                            onClick={() => setIsSendSurveyOpen(true)}
+                            className="mr-auto sm:mr-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition shrink-0"
+                        >
+                            <Send className="w-4 h-4" />
+                            ارسال لینک نظرسنجی
+                        </button>
                     </div>
 
                     {/* Advanced Filters */}
@@ -623,6 +634,11 @@ const PollPage: React.FC = () => {
                     )}
                 </>
             )}
+
+            <SendSurveyModal
+                isOpen={isSendSurveyOpen}
+                onClose={() => setIsSendSurveyOpen(false)}
+            />
         </div>
     );
 };

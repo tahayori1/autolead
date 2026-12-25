@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users, ArrowUpDown, ArrowDown, ArrowUp, Flame, ClipboardCheck, MessageSquareWarning } from 'lucide-react';
+import { Clock, Headphones, FileText, Edit3, PhoneCall, Trophy, Hourglass, ChevronDown, ChevronUp, Loader2, Users, ArrowUpDown, ArrowDown, ArrowUp, Flame, ClipboardCheck, MessageSquareWarning, Send } from 'lucide-react';
 import { LeadStatus } from '../types';
 import type { User, MyProfile, StaffUser } from '../types';
 import { EditIcon } from './icons/EditIcon';
@@ -40,6 +40,7 @@ interface UserTableProps {
     onAliasesChanged?: () => void;
     surveyByUserId?: Record<number, CustomerSurveyProfile>;
     onOpenCustomerSurvey?: (user: User) => void;
+    onSendSurveyLink?: (user: User) => void;
     ticketStatsByUserId?: Record<number, { openCount: number; overdueCount: number; totalCount: number }>;
     onOpenCustomerTickets?: (user: User) => void;
 }
@@ -49,7 +50,7 @@ const UserTable: React.FC<UserTableProps> = ({
     selectedUserIds, onSelectionChange, onSelectAllChange,
     onRegisterOrder, loggedInUser, crmStatus,
     callAnalyticsByPhone10, hotNumbersByPhone10, loadingCallAnalyticsPhone10, onLoadCallAnalytics,
-    staffUsers = [], onAliasesChanged, surveyByUserId, onOpenCustomerSurvey,
+    staffUsers = [], onAliasesChanged, surveyByUserId, onOpenCustomerSurvey, onSendSurveyLink,
     ticketStatsByUserId, onOpenCustomerTickets
 }) => {
     const [expandedCallRowIds, setExpandedCallRowIds] = useState<Set<number>>(new Set());
@@ -527,6 +528,18 @@ const UserTable: React.FC<UserTableProps> = ({
                                                             return null;
                                                         })()}
 
+                                                        {onSendSurveyLink && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => onSendSurveyLink(user)}
+                                                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/50 dark:hover:bg-teal-900/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 transition cursor-pointer shrink-0"
+                                                                title="ساخت و ارسال لینک یکتای نظرسنجی برای مشتری"
+                                                            >
+                                                                <Send className="w-3 h-3 shrink-0" />
+                                                                <span>لینک نظرسنجی</span>
+                                                            </button>
+                                                        )}
+
                                                         {/* ⚠️ درخواست‌ها و شکایات مشتری */}
                                                         {(() => {
                                                             const tStat = ticketStatsByUserId ? ticketStatsByUserId[Number(user.id)] : undefined;
@@ -786,6 +799,19 @@ const UserTable: React.FC<UserTableProps> = ({
                                         }
                                         return null;
                                     })()}
+                                    {onSendSurveyLink && (
+                                        <button
+                                            type="button"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                onSendSurveyLink(user);
+                                            }}
+                                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800"
+                                        >
+                                            <Send className="w-3 h-3" />
+                                            <span>ارسال لینک نظرسنجی</span>
+                                        </button>
+                                    )}
                                     {(() => {
                                         const tStat = ticketStatsByUserId ? ticketStatsByUserId[Number(user.id)] : undefined;
                                         if (tStat && tStat.openCount > 0) {

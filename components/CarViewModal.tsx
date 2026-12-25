@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Share2 } from 'lucide-react';
 import type { Car, CarSaleCondition } from '../types';
 import { CloseIcon } from './icons/CloseIcon';
 import Spinner from './Spinner';
 import { ConditionStatus } from '../types';
 import { UsersIcon } from './icons/UsersIcon';
 import KermanMotorResourcesSection from './KermanMotorResourcesSection';
+import SendCatalogModal from './SendCatalogModal';
 
 interface CarViewModalProps {
     isOpen: boolean;
@@ -30,6 +32,8 @@ const statusColorMap: Record<ConditionStatus, string> = {
 };
 
 const CarViewModal: React.FC<CarViewModalProps> = ({ isOpen, onClose, car, conditions, conditionsLoading, conditionsError, onNavigateToLeads }) => {
+    const [isSendCatalogOpen, setIsSendCatalogOpen] = useState(false);
+
     if (!isOpen || !car) return null;
 
     const renderImage = (url: string | null, alt: string) => {
@@ -121,18 +125,35 @@ const CarViewModal: React.FC<CarViewModalProps> = ({ isOpen, onClose, car, condi
                     </div>
                 </main>
                 
-                <footer className="p-4 border-t flex justify-between items-center gap-3 bg-slate-50 flex-shrink-0">
-                    <button 
-                        type="button" 
-                        onClick={() => onNavigateToLeads(car.name)}
-                        className="px-4 py-2 bg-sky-600 text-white rounded-lg hover:bg-sky-700 flex items-center gap-2"
-                    >
-                        <UsersIcon />
-                        مشاهده سرنخ های علاقه مند
-                    </button>
+                <footer className="p-4 border-t flex flex-wrap justify-between items-center gap-3 bg-slate-50 flex-shrink-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button 
+                            type="button" 
+                            onClick={() => onNavigateToLeads(car.name)}
+                            className="px-4 py-2 bg-sky-600 text-white rounded-lg hover:bg-sky-700 flex items-center gap-2 text-sm font-semibold"
+                        >
+                            <UsersIcon />
+                            مشاهده سرنخ های علاقه مند
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIsSendCatalogOpen(true)}
+                            className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-2 text-sm font-semibold"
+                        >
+                            <Share2 className="w-4 h-4" />
+                            ارسال کاتالوگ برای مشتری
+                        </button>
+                    </div>
                     <button type="button" onClick={onClose} className="px-5 py-2 bg-slate-200 text-slate-800 rounded-lg hover:bg-slate-300">بستن</button>
                 </footer>
             </div>
+
+            <SendCatalogModal
+                isOpen={isSendCatalogOpen}
+                car={car}
+                isAuthenticated={true}
+                onClose={() => setIsSendCatalogOpen(false)}
+            />
         </div>
     );
 };

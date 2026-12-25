@@ -12,6 +12,7 @@ import UsersPage from './pages/UsersPage';
 import SettingsPage from './pages/SettingsPage';
 import LoginPage from './pages/LoginPage';
 import PublicWebsitePage from './pages/PublicWebsitePage';
+import PublicSurveyPage from './pages/PublicSurveyPage';
 import CarsPage from './pages/CarsPage';
 import CarPricesPage from './pages/CarPricesPage';
 import VehicleExitPage from './pages/VehicleExitPage';
@@ -106,6 +107,17 @@ const App: React.FC = () => {
     const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
     const [showLoginView, setShowLoginView] = useState<boolean>(false);
     const [showPublicWebsite, setShowPublicWebsite] = useState<boolean>(false);
+    const [surveyToken, setSurveyToken] = useState<string | null>(() => {
+        try {
+            const params = new URLSearchParams(window.location.search);
+            const fromQuery = params.get('s') || params.get('survey');
+            if (fromQuery) return fromQuery;
+            const pathMatch = window.location.pathname.match(/^\/s\/([a-zA-Z0-9._-]+)\/?$/);
+            return pathMatch ? pathMatch[1] : null;
+        } catch {
+            return null;
+        }
+    });
     const [isLoading, setIsLoading] = useState<boolean>(true);
     const [activeView, setActiveView] = useState<ActiveView>('home');
     const [userPageInitialFilters, setUserPageInitialFilters] = useState<{ carModel?: string }>({});
@@ -505,6 +517,30 @@ const App: React.FC = () => {
             return !hiddenMenuItems.includes(item.view);
         });
     }, [flatMenuItems, hiddenMenuItems]);
+
+    const handleExitSurvey = () => {
+        setSurveyToken(null);
+        try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('s');
+            url.searchParams.delete('survey');
+            const cleanPath = /^\/s\/[a-zA-Z0-9._-]+\/?$/.test(url.pathname) ? '/' : url.pathname;
+            window.history.replaceState({}, '', cleanPath + url.search + url.hash);
+        } catch {
+            // Ignore history errors
+        }
+    };
+
+    if (surveyToken) {
+        return (
+            <PublicSurveyPage
+                token={surveyToken}
+                isDarkMode={isDarkMode}
+                onToggleTheme={toggleTheme}
+                onGoHome={handleExitSurvey}
+            />
+        );
+    }
 
     if (isLoading) {
         return (

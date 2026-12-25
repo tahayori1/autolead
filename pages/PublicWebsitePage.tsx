@@ -184,6 +184,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [catalogSearch, setCatalogSearch] = useState('');
     const [selectedBrand, setSelectedBrand] = useState('all');
     const [selectedCarModal, setSelectedCarModal] = useState<Car | null>(null);
+    const catalogDeepLinkHandledRef = useRef(false);
 
     const loadAllData = useCallback(async (isInitial = false) => {
         if (isInitial) {
@@ -420,6 +421,33 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     useEffect(() => {
         if (displayCars.length === 0) return;
         void warmCatalogImagesCache(displayCars.map((c) => c.main_image_url).filter(Boolean));
+    }, [displayCars]);
+
+    // Auto-open shared catalog deep-link (?catalog=<slug|id|name>)
+    useEffect(() => {
+        if (catalogDeepLinkHandledRef.current || displayCars.length === 0) return;
+        try {
+            const param = new URLSearchParams(window.location.search).get('catalog');
+            if (!param || !param.trim()) return;
+            const raw = param.trim();
+            const lower = raw.toLowerCase();
+            const norm = normalizeFa(raw);
+            const matched =
+                displayCars.find((c) => findKermanMotorProduct(c)?.slug.toLowerCase() === lower) ||
+                displayCars.find((c) => String(c.id) === raw) ||
+                displayCars.find((c) => normalizeFa(c.name) === norm) ||
+                displayCars.find((c) => {
+                    const n = normalizeFa(c.name);
+                    return n && norm && (n.includes(norm) || norm.includes(n));
+                });
+            if (matched) {
+                catalogDeepLinkHandledRef.current = true;
+                setActiveTab('catalog');
+                setSelectedCarModal(matched);
+            }
+        } catch {
+            // Ignore malformed URLs
+        }
     }, [displayCars]);
 
     const findMatchingCar = useCallback(
@@ -1641,7 +1669,20 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             <PublicCarDetailModal
                 car={selectedCarModal}
                 matchedPriceLabel={selectedCarModal ? getMatchedPriceInfo(selectedCarModal.name).label : null}
-                onClose={() => setSelectedCarModal(null)}
+                isAuthenticated={isAuthenticated}
+                dealershipName={dealership?.dealership_name}
+                onClose={() => {
+                    setSelectedCarModal(null);
+                    try {
+                        const url = new URL(window.location.href);
+                        if (url.searchParams.has('catalog')) {
+                            url.searchParams.delete('catalog');
+                            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+                        }
+                    } catch {
+                        // Ignore history errors
+                    }
+                }}
                 onViewInventory={handleViewInventoryForCar}
             />
         </div>

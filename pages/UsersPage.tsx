@@ -30,6 +30,7 @@ import { CopyIcon } from '../components/icons/CopyIcon';
 import { FileSpreadsheet, Database, RefreshCw, Trash2, Zap, Loader2 } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import FailReasonModal from '../components/FailReasonModal';
+import SendSurveyModal from '../components/SendSurveyModal';
 import {
     CustomerCallAnalyticsSummary,
     DateRangeMs,
@@ -176,6 +177,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
 
     const [selectedUserIds, setSelectedUserIds] = useState<Set<number>>(new Set());
     const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
+    const [surveyLinkUser, setSurveyLinkUser] = useState<User | null>(null);
     
     // CRM live status and polling states
     const [crmStatus, setCrmStatus] = useState<any>({ activeViews: [], locks: [] });
@@ -2314,6 +2316,7 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             onAliasesChanged={() => setAliasRevision((v) => v + 1)}
                             surveyByUserId={surveyIndex.byUserId}
                             onOpenCustomerSurvey={(u) => handleViewDetails(u, 'SURVEYS')}
+                            onSendSurveyLink={(u) => setSurveyLinkUser(u)}
                             ticketStatsByUserId={ticketStatsByUserId}
                             onOpenCustomerTickets={(u) => handleViewDetails(u, 'REQUESTS_COMPLAINTS')}
                         />
@@ -2459,6 +2462,13 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
             />
             
             {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+
+            <SendSurveyModal
+                isOpen={Boolean(surveyLinkUser)}
+                initialCustomer={surveyLinkUser}
+                onClose={() => setSurveyLinkUser(null)}
+                onSent={(msg) => showToast(msg, 'success')}
+            />
 
             {selectedUserIds.size > 0 && (
                 <div className="fixed bottom-0 left-0 right-0 bg-sky-700 text-white p-3 sm:p-4 shadow-lg z-30 flex flex-col sm:flex-row justify-between items-center gap-3 animate-slide-up">

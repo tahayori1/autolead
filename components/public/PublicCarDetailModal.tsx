@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import type { Car } from '../../types';
 import KermanMotorResourcesSection from '../KermanMotorResourcesSection';
+import SendCatalogModal from '../SendCatalogModal';
 import {
     X,
     Car as CarIcon,
@@ -10,11 +11,14 @@ import {
     Sparkles,
     CheckCircle2,
     Database,
+    Share2,
 } from 'lucide-react';
 
 interface PublicCarDetailModalProps {
     car: Car | null;
     matchedPriceLabel?: string | null;
+    isAuthenticated?: boolean;
+    dealershipName?: string;
     onClose: () => void;
     onViewInventory?: (carName: string) => void;
 }
@@ -30,6 +34,8 @@ const formatMultilineItems = (raw?: string): string[] => {
 const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
     car,
     matchedPriceLabel,
+    isAuthenticated = false,
+    dealershipName,
     onClose,
     onViewInventory,
 }) => {
@@ -55,10 +61,12 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
 
     const [activeIndex, setActiveIndex] = useState(0);
     const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+    const [isSendCatalogOpen, setIsSendCatalogOpen] = useState(false);
 
     useEffect(() => {
         setActiveIndex(0);
         setFailedUrls({});
+        setIsSendCatalogOpen(false);
     }, [car?.id]);
 
     useEffect(() => {
@@ -213,16 +221,24 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                     </div>
 
                     {/* Price & Quick Action Bar */}
-                    {(matchedPriceLabel || onViewInventory) && (
-                        <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70">
-                            <div>
-                                <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
-                                    بازه / آخرین قیمت بازار
-                                </div>
-                                <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white mt-0.5">
-                                    {matchedPriceLabel || 'استعلام تلفنی'}
-                                </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70">
+                        <div>
+                            <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                                بازه / آخرین قیمت بازار
                             </div>
+                            <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white mt-0.5">
+                                {matchedPriceLabel || 'استعلام تلفنی'}
+                            </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setIsSendCatalogOpen(true)}
+                                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm transition"
+                            >
+                                <Share2 className="w-4 h-4" />
+                                ارسال کاتالوگ برای مشتری
+                            </button>
                             {onViewInventory && (
                                 <button
                                     type="button"
@@ -236,7 +252,7 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                                 </button>
                             )}
                         </div>
-                    )}
+                    </div>
 
                     {/* Official Kerman Motor Resources (KMC & JAC) */}
                     <KermanMotorResourcesSection car={car} />
@@ -287,6 +303,14 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                     </div>
                 </div>
             </div>
+
+            <SendCatalogModal
+                isOpen={isSendCatalogOpen}
+                car={car}
+                isAuthenticated={isAuthenticated}
+                dealershipName={dealershipName}
+                onClose={() => setIsSendCatalogOpen(false)}
+            />
         </div>
     );
 };
