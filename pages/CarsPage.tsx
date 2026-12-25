@@ -12,6 +12,7 @@ import { PlusIcon } from '../components/icons/PlusIcon';
 import { CloseIcon } from '../components/icons/CloseIcon';
 import { Download } from 'lucide-react';
 import KermanMotorSyncModal from '../components/KermanMotorSyncModal';
+import MultiBrandSyncModal from '../components/MultiBrandSyncModal';
 import { sortByBrandPriority } from '../utils/kermanMotorResources';
 
 interface CarsPageProps {
@@ -38,6 +39,7 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState<boolean>(false);
     const [carToDelete, setCarToDelete] = useState<number | null>(null);
     const [isKmSyncOpen, setIsKmSyncOpen] = useState<boolean>(false);
+    const [isMultiBrandSyncOpen, setIsMultiBrandSyncOpen] = useState<boolean>(false);
 
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
     
@@ -173,7 +175,15 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
                                 className="bg-indigo-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
                             >
                                 <Download className="w-4 h-4" />
-                                همگام‌سازی با کرمان موتور (KMC/JAC)
+                                همگام‌سازی کرمان موتور
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsMultiBrandSyncOpen(true)}
+                                className="bg-purple-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-purple-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
+                            >
+                                <Download className="w-4 h-4" />
+                                همگام‌سازی سایپا، ایران‌خودرو، بهمن و باما
                             </button>
                             <button
                                 onClick={handleAddNew}
@@ -256,6 +266,21 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
                         fetchAllCars();
                         showToast(
                             `انتقال انجام شد: ${summary.created} جدید، ${summary.updated} بروزرسانی${summary.failed > 0 ? `، ${summary.failed} خطا` : ''}`,
+                            summary.failed > 0 && summary.created + summary.updated === 0 ? 'error' : 'success'
+                        );
+                    }}
+                />
+            )}
+
+            {isMultiBrandSyncOpen && (
+                <MultiBrandSyncModal
+                    isOpen={isMultiBrandSyncOpen}
+                    existingCars={cars}
+                    onClose={() => setIsMultiBrandSyncOpen(false)}
+                    onSyncComplete={(summary) => {
+                        fetchAllCars();
+                        showToast(
+                            `همگام‌سازی انجام شد: ${summary.created} جدید، ${summary.updated} بروزرسانی${summary.failed > 0 ? `، ${summary.failed} خطا` : ''}`,
                             summary.failed > 0 && summary.created + summary.updated === 0 ? 'error' : 'success'
                         );
                     }}
