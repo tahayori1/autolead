@@ -150,7 +150,83 @@ export const deleteAnnualSalesPlan = (id: string): AnnualSalesPlan[] => {
 };
 
 // Sales Targets
-export const getSalesTargets = (): SalesTarget[] => readJson<SalesTarget[]>(KEYS.TARGETS, []);
+export const DEFAULT_SALES_TARGETS: SalesTarget[] = [
+    {
+        id: 'target_tir_1405',
+        title: 'تارگت فروش تیر ماه ۱۴۰۵ (تنوع مدل و قیمت روز)',
+        periodType: 'MONTHLY',
+        periodLabel: 'تیر ۱۴۰۵',
+        targetUnits: 8,
+        targetRevenue: 0,
+        notes: 'فروش خودروهای شرکت مدل ۱۴۰۴ تا ۱۵ تیر به قیمت روز: ۴ دستگاه ایگل مشکی، ۲ دستگاه جی۴ مشکی، ۱ دستگاه تی۹ سفید، ۱ دستگاه sr6 سفید، ۱ دستگاه sr3 سفید. (اولویت اول با ایگل و قیمت بالاتر؛ کمیسیون ۳ دستگاه ذکر شده آنی واریز می‌شود)',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+    },
+    {
+        id: 'target_mordad_1405',
+        title: 'تارگت فروش مرداد ماه ۱۴۰۵',
+        periodType: 'MONTHLY',
+        periodLabel: 'مرداد ۱۴۰۵',
+        targetUnits: 8, // 2 leasing + 3 warehouse + 3 eagle حواله
+        targetRevenue: 0,
+        notes: '۱. دو ثبت نام لیزینگ. ۲. فروش سه دستگاه خودروهای موجود انبار (مدل ۱۴۰۴ و ۱۴۰۵). ۳. فروش سه دستگاه حواله ایگل. (کمیسیون دو جی۴ مشکی ۱۴۰۴ و یک ایگل مشکی ۱۴۰۴ آنی واریز می‌شود)',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+    },
+    {
+        id: 'target_shahrivar_1405',
+        title: 'تارگت فروش شهریور ۱۴۰۵ (بازنگری بازار)',
+        periodType: 'MONTHLY',
+        periodLabel: 'شهریور ۱۴۰۵',
+        targetUnits: 12, // 5 warehouse + 4 open + 3 leasing + 3 factory
+        targetRevenue: 0,
+        notes: 'با توجه به کاهش ارزش ریال و استقبال بازار: ۱- فروش ۵ خودرو انبار، ۲- حداقل ۴ فروش آزاد، ۳- حداقل ۳ ثبت نام لیزینگ، ۴- حداقل ۳ ثبت نام کارخانه. (اولویت با ایگل و قیمت بالاتر)',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+    },
+    {
+        id: 'target_mehr_1405',
+        title: 'تارگت فروش مهر ماه ۱۴۰۵',
+        periodType: 'MONTHLY',
+        periodLabel: 'مهر ۱۴۰۵',
+        targetUnits: 16, // 10 open + 2 warehouse + 3 leasing + 1 factory
+        targetRevenue: 0,
+        notes: '۱۰ دستگاه آزاد، ۲ دستگاه انبار، ۳ ثبت نام لیزینگ، ۱ ثبت نام کارخانه. (فروش برقی جایزه دارد: ۱۵ درصد پورسانت روی کمیسیون)',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+    },
+    {
+        id: 'target_aban_1405',
+        title: 'تارگت فروش آبان ماه ۱۴۰۵',
+        periodType: 'MONTHLY',
+        periodLabel: 'آبان ۱۴۰۵',
+        targetUnits: 25,
+        targetRevenue: 0,
+        notes: 'تارگت آبان: ۲۵ خودرو در مجموع برای کل تیم فروش.',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+    },
+    {
+        id: 'target_azar_1405',
+        title: 'تارگت فروش آذر ماه ۱۴۰۵',
+        periodType: 'MONTHLY',
+        periodLabel: 'آذر ۱۴۰۵',
+        targetUnits: 3, // 3 حواله کل تیم
+        targetRevenue: 0,
+        notes: 'تارگت آذر: ۳ حواله تا آخر ماه برای کل تیم فروش.',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+    },
+];
+
+export const getSalesTargets = (): SalesTarget[] => {
+    const list = readJson<SalesTarget[]>(KEYS.TARGETS, []);
+    if (list.length === 0) {
+        writeJson(KEYS.TARGETS, DEFAULT_SALES_TARGETS);
+        return DEFAULT_SALES_TARGETS;
+    }
+    return list;
+};
 export const saveSalesTarget = (target: SalesTarget): SalesTarget[] => {
     const list = getSalesTargets();
     const idx = list.findIndex((t) => t.id === target.id);
