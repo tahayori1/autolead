@@ -10,6 +10,9 @@ import Toast from '../components/Toast';
 import Spinner from '../components/Spinner';
 import { PlusIcon } from '../components/icons/PlusIcon';
 import { CloseIcon } from '../components/icons/CloseIcon';
+import { Download } from 'lucide-react';
+import KermanMotorSyncModal from '../components/KermanMotorSyncModal';
+import { sortByBrandPriority } from '../utils/kermanMotorResources';
 
 interface CarsPageProps {
     onNavigateToLeads: (carModel: string) => void;
@@ -34,6 +37,7 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
 
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState<boolean>(false);
     const [carToDelete, setCarToDelete] = useState<number | null>(null);
+    const [isKmSyncOpen, setIsKmSyncOpen] = useState<boolean>(false);
 
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
     
@@ -71,12 +75,16 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
     }, [fetchAllCars]);
     
     const filteredCars = useMemo(() => {
-        if (!filterQuery) return cars;
-        const lowercasedQuery = (filterQuery || '').toLowerCase();
-        return (cars || []).filter(car => 
-            (car?.name || '').toLowerCase().includes(lowercasedQuery) ||
-            (car?.brand || '').toLowerCase().includes(lowercasedQuery)
-        );
+        const list = !filterQuery
+            ? (cars || [])
+            : (cars || []).filter(car => {
+                  const lowercasedQuery = (filterQuery || '').toLowerCase();
+                  return (
+                      (car?.name || '').toLowerCase().includes(lowercasedQuery) ||
+                      (car?.brand || '').toLowerCase().includes(lowercasedQuery)
+                  );
+              });
+        return sortByBrandPriority(list, (c) => c.name, (c) => c.brand);
     }, [cars, filterQuery]);
     
     const clearFilter = () => {
@@ -158,13 +166,23 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
                  <div className="bg-white dark:bg-slate-800 p-6 rounded-lg shadow-md mb-8">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                         <h2 className="text-xl font-bold text-slate-700 dark:text-white">مدیریت خودروها</h2>
-                        <button
-                            onClick={handleAddNew}
-                            className="bg-sky-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-sky-700 transition-colors duration-300 shadow-sm flex items-center gap-2"
-                        >
-                            <PlusIcon />
-                            افزودن خودرو جدید
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setIsKmSyncOpen(true)}
+                                className="bg-indigo-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
+                            >
+                                <Download className="w-4 h-4" />
+                                همگام‌سازی با کرمان موتور (KMC/JAC)
+                            </button>
+                            <button
+                                onClick={handleAddNew}
+                                className="bg-sky-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-sky-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
+                            >
+                                <PlusIcon />
+                                افزودن خودرو جدید
+                            </button>
+                        </div>
                     </div>
                     <div className="mt-4 relative">
                         <input
@@ -229,6 +247,21 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
                 />
             )}
             
+            {isKmSyncOpen && (
+                <KermanMotorSyncModal
+                    isOpen={isKmSyncOpen}
+                    existingCars={cars}
+                    onClose={() => setIsKmSyncOpen(false)}
+                    onSyncComplete={(summary) => {
+                        fetchAllCars();
+                        showToast(
+                            `انتقال انجام شد: ${summary.created} جدید، ${summary.updated} بروزرسانی${summary.failed > 0 ? `، ${summary.failed} خطا` : ''}`,
+                            summary.failed > 0 && summary.created + summary.updated === 0 ? 'error' : 'success'
+                        );
+                    }}
+                />
+            )}
+
             {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
         </>
     );

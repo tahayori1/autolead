@@ -4,6 +4,7 @@ import { CloseIcon } from './icons/CloseIcon';
 import Spinner from './Spinner';
 import { ConditionStatus } from '../types';
 import { UsersIcon } from './icons/UsersIcon';
+import KermanMotorResourcesSection from './KermanMotorResourcesSection';
 
 interface CarViewModalProps {
     isOpen: boolean;
@@ -89,6 +90,8 @@ const CarViewModal: React.FC<CarViewModalProps> = ({ isOpen, onClose, car, condi
                                 <DetailItem label="مشخصات فنی" value={car.technical_specs} />
                                 <DetailItem label="امکانات رفاهی" value={car.comfort_features} />
                             </div>
+
+                            <KermanMotorResourcesSection car={car} />
 
                             <div className="pt-4 border-t">
                                 <h4 className="text-md font-semibold text-slate-700 mb-3">تصاویر</h4>

@@ -12,7 +12,14 @@ import {
     loadPublicWebsiteSnapshot,
     notifyOfflineCacheUsed,
     savePublicWebsiteSnapshot,
+    warmCatalogImagesCache,
 } from '../utils/offlineCache';
+import {
+    findKermanMotorProduct,
+    getBrandPriority,
+    mergeWithOfficialKermanMotorCars,
+    sortByBrandPriority,
+} from '../utils/kermanMotorResources';
 import {
     ConditionStatus,
     type Car,
@@ -54,6 +61,9 @@ import {
     Calendar,
     Palette,
     FileCheck,
+    Rotate3d,
+    FileText,
+    Video,
 } from 'lucide-react';
 
 type PublicTab = 'home' | 'inventory' | 'prices' | 'catalog' | 'contact';
@@ -397,19 +407,34 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         [carPrices, priceStats, scrapedPrices]
     );
 
+    const displayCars = useMemo(
+        () =>
+            sortByBrandPriority(
+                mergeWithOfficialKermanMotorCars(cars),
+                (c) => c.name,
+                (c) => c.brand
+            ),
+        [cars]
+    );
+
+    useEffect(() => {
+        if (displayCars.length === 0) return;
+        void warmCatalogImagesCache(displayCars.map((c) => c.main_image_url).filter(Boolean));
+    }, [displayCars]);
+
     const findMatchingCar = useCallback(
         (modelName: string): Car | undefined => {
             const target = normalizeFa(modelName);
             if (!target) return undefined;
             return (
-                cars.find((c) => normalizeFa(c.name) === target) ||
-                cars.find((c) => {
+                displayCars.find((c) => normalizeFa(c.name) === target) ||
+                displayCars.find((c) => {
                     const n = normalizeFa(c.name);
                     return n && (n.includes(target) || target.includes(n));
                 })
             );
         },
-        [cars]
+        [displayCars]
     );
 
     const sortedInventory = useMemo(() => {
@@ -417,6 +442,9 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             const aAvail = a.status === ConditionStatus.AVAILABLE ? 1 : 0;
             const bAvail = b.status === ConditionStatus.AVAILABLE ? 1 : 0;
             if (aAvail !== bAvail) return bAvail - aAvail;
+            const pA = getBrandPriority(a.car_model);
+            const pB = getBrandPriority(b.car_model);
+            if (pA !== pB) return pA - pB;
             return (Number(b.stock_quantity) || 0) - (Number(a.stock_quantity) || 0);
         });
     }, [conditions]);
@@ -455,15 +483,20 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
 
     const brands = useMemo(() => {
         const set = new Set<string>();
-        cars.forEach((c) => {
+        displayCars.forEach((c) => {
             if (c.brand && c.brand.trim()) set.add(c.brand.trim());
         });
-        return Array.from(set).sort((a, b) => a.localeCompare(b, 'fa'));
-    }, [cars]);
+        return Array.from(set).sort((a, b) => {
+            const pA = getBrandPriority(undefined, a);
+            const pB = getBrandPriority(undefined, b);
+            if (pA !== pB) return pA - pB;
+            return a.localeCompare(b, 'fa');
+        });
+    }, [displayCars]);
 
     const filteredCars = useMemo(() => {
         const q = normalizeFa(catalogSearch);
-        return cars.filter((car) => {
+        return displayCars.filter((car) => {
             if (selectedBrand !== 'all' && (car.brand || '').trim() !== selectedBrand) {
                 return false;
             }
@@ -472,24 +505,28 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             }
             return true;
         });
-    }, [cars, catalogSearch, selectedBrand]);
+    }, [displayCars, catalogSearch, selectedBrand]);
 
     const filteredStats = useMemo(() => {
         const q = normalizeFa(priceSearch);
-        if (!q) return priceStats;
-        return priceStats.filter((s) => normalizeFa(s.model_name).includes(q));
+        const list = q ? priceStats.filter((s) => normalizeFa(s.model_name).includes(q)) : priceStats;
+        return sortByBrandPriority(list, (s) => s.model_name);
     }, [priceStats, priceSearch]);
 
     const filteredOfficialPrices = useMemo(() => {
         const q = normalizeFa(priceSearch);
-        if (!q) return carPrices;
-        return carPrices.filter((p) => normalizeFa(`${p.car_model} ${p.price_date}`).includes(q));
+        const list = q
+            ? carPrices.filter((p) => normalizeFa(`${p.car_model} ${p.price_date}`).includes(q))
+            : carPrices;
+        return sortByBrandPriority(list, (p) => p.car_model);
     }, [carPrices, priceSearch]);
 
     const filteredScrapedPrices = useMemo(() => {
         const q = normalizeFa(priceSearch);
-        if (!q) return scrapedPrices;
-        return scrapedPrices.filter((p) => normalizeFa(`${p.model_name} ${p.source_name}`).includes(q));
+        const list = q
+            ? scrapedPrices.filter((p) => normalizeFa(`${p.model_name} ${p.source_name}`).includes(q))
+            : scrapedPrices;
+        return sortByBrandPriority(list, (p) => p.model_name);
     }, [scrapedPrices, priceSearch]);
 
     const navigateTab = (tab: PublicTab) => {
@@ -638,6 +675,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         const imgUrl = car.main_image_url || car.front_image_url || '';
         const showImg = imgUrl && !failedImages[imgUrl];
         const priceInfo = getMatchedPriceInfo(car.name);
+        const kmResource = findKermanMotorProduct(car);
 
         return (
             <button
@@ -662,6 +700,25 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                         <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/90 dark:bg-slate-900/85 text-slate-800 dark:text-slate-100 shadow-xs">
                             {car.brand}
                         </span>
+                    )}
+                    {kmResource && (kmResource.view360Url || kmResource.catalogLinks.length > 0 || kmResource.videoLinks.length > 0) && (
+                        <div className="absolute bottom-2 left-2 flex items-center gap-1">
+                            {kmResource.view360Url && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9px] font-black bg-indigo-600/90 text-white backdrop-blur-xs">
+                                    <Rotate3d className="w-2.5 h-2.5" /> ۳۶۰°
+                                </span>
+                            )}
+                            {kmResource.catalogLinks.length > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-sky-600/90 text-white backdrop-blur-xs">
+                                    <FileText className="w-2.5 h-2.5" />
+                                </span>
+                            )}
+                            {kmResource.videoLinks.length > 0 && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-rose-600/90 text-white backdrop-blur-xs">
+                                    <Video className="w-2.5 h-2.5" /> {kmResource.videoLinks.length}
+                                </span>
+                            )}
+                        </div>
                     )}
                 </div>
                 <div className="p-4 flex-1 flex flex-col w-full">
@@ -868,7 +925,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                 className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/25 text-white text-xs sm:text-sm font-bold transition flex items-center gap-2"
                                             >
                                                 <CarIcon className="w-4 h-4" />
-                                                کاتالوگ خودروها ({cars.length.toLocaleString('fa-IR')})
+                                                کاتالوگ خودروها ({displayCars.length.toLocaleString('fa-IR')})
                                             </button>
                                             {primaryPhone && (
                                                 <a
@@ -937,9 +994,9 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                         </button>
                                     </div>
 
-                                    {cars.length > 0 ? (
+                                    {displayCars.length > 0 ? (
                                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                                            {cars.slice(0, 8).map(renderCatalogCard)}
+                                            {displayCars.slice(0, 8).map(renderCatalogCard)}
                                         </div>
                                     ) : (
                                         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">

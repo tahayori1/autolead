@@ -12,6 +12,7 @@ import AddCustomPriceModal from '../components/AddCustomPriceModal';
 import SalesManagerPriceAssistant from '../components/SalesManagerPriceAssistant';
 import DivarPriceAnalysisSection from '../components/DivarPriceAnalysisSection';
 import { CarArbitrageSection } from '../components/CarArbitrageSection';
+import { getBrandPriority } from '../utils/kermanMotorResources';
 import { 
     Plus, Clock, ChevronDown, ChevronUp, AlertTriangle, RefreshCw, 
     TrendingUp, Search, Filter, ArrowUpDown, X, Car, Sparkles, Layers, Calendar, Target, ShieldCheck, BarChart3, TableProperties, ShieldAlert, CheckCircle2, Scale, ArrowRightLeft
@@ -695,6 +696,11 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
         // 5. Sorting
         result.sort((a, b) => {
             if (statsSortField === 'priority') {
+                const bpA = getBrandPriority(a.baseModelName);
+                const bpB = getBrandPriority(b.baseModelName);
+                if (bpA !== bpB) {
+                    return statsSortDirection === 'asc' ? bpA - bpB : bpB - bpA;
+                }
                 const pA = getModelPriorityIndex(a.baseModelName);
                 const pB = getModelPriorityIndex(b.baseModelName);
                 if (pA !== pB) {

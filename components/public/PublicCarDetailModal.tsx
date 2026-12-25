@@ -1,5 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import type { Car } from '../../types';
+import KermanMotorResourcesSection from '../KermanMotorResourcesSection';
 import {
     X,
     Car as CarIcon,
@@ -236,6 +237,9 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                             )}
                         </div>
                     )}
+
+                    {/* Official Kerman Motor Resources (KMC & JAC) */}
+                    <KermanMotorResourcesSection car={car} />
 
                     {/* Specs & Features */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
