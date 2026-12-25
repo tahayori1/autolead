@@ -1,4 +1,5 @@
 import { KERMAN_MOTOR_PRODUCTS, type KermanMotorProduct } from '../data/kermanMotorCatalog';
+import { MULTIBRAND_CATALOG_PRODUCTS, findMultiBrandProduct } from '../data/multiBrandCarCatalog';
 import type { Car } from '../types';
 
 const normalizeText = (value?: string | null): string =>
@@ -129,7 +130,7 @@ export const findKermanMotorProduct = (
  * for any field that is currently empty.
  */
 export const enrichCarWithKermanMotor = (car: Car, forceOverwrite = false): Car => {
-    const official = findKermanMotorProduct(car);
+    const official = findKermanMotorProduct(car) || findMultiBrandProduct(car);
     if (!official) return car;
 
     const pick = (current: string | null | undefined, fallback: string): string => {
@@ -162,13 +163,12 @@ export const mergeWithOfficialKermanMotorCars = (apiCars: Car[]): Car[] => {
     const matchedSlugs = new Set<string>();
 
     for (const car of enrichedApiCars) {
-        const m = findKermanMotorProduct(car);
+        const m = findKermanMotorProduct(car) || findMultiBrandProduct(car);
         if (m) matchedSlugs.add(m.slug);
     }
 
-    const missingOfficial: Car[] = KERMAN_MOTOR_PRODUCTS.filter((p) => !matchedSlugs.has(p.slug)).map(
+    const missingKerman: Car[] = KERMAN_MOTOR_PRODUCTS.filter((p) => !matchedSlugs.has(p.slug)).map(
         (p, idx) => ({
-            // Negative synthetic IDs avoid colliding with real backend IDs
             id: -(1000 + idx),
             name: p.name,
             brand: p.brand,
@@ -184,7 +184,24 @@ export const mergeWithOfficialKermanMotorCars = (apiCars: Car[]): Car[] => {
         })
     );
 
-    return [...enrichedApiCars, ...missingOfficial];
+    const missingMulti: Car[] = MULTIBRAND_CATALOG_PRODUCTS.filter((p) => !matchedSlugs.has(p.slug)).map(
+        (p, idx) => ({
+            id: -(3000 + idx),
+            name: p.name,
+            brand: p.brand,
+            technical_specs: p.technical_specs,
+            comfort_features: p.comfort_features,
+            main_image_url: p.main_image_url,
+            front_image_url: p.front_image_url,
+            side_image_url: p.side_image_url,
+            rear_image_url: p.rear_image_url,
+            dashboard_image_url: p.dashboard_image_url,
+            interior_image_1_url: p.interior_image_1_url,
+            interior_image_2_url: p.interior_image_2_url,
+        })
+    );
+
+    return [...enrichedApiCars, ...missingKerman, ...missingMulti];
 };
 
 export const buildCarPayloadFromOfficial = (p: KermanMotorProduct): Omit<Car, 'id'> => ({
@@ -237,7 +254,13 @@ export const getBrandPriority = (name?: string | null, brand?: string | null): n
     if (official?.brand === 'KMC') return 0;
     if (official?.brand === 'JAC') return 1;
 
-    return 2;
+    const multi = findMultiBrandProduct({ name: name || '', brand: brand || '' });
+    if (multi?.brand === 'SAIPA') return 2;
+    if (multi?.brand === 'IKCO') return 3;
+    if (multi?.brand === 'BAHMAN') return 4;
+    if (multi?.brand === 'BAMA') return 5;
+
+    return 6;
 };
 
 export const sortByBrandPriority = <T,>(
