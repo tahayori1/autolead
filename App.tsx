@@ -105,6 +105,7 @@ const MenuItem: React.FC<MenuItemProps> = ({ label, icon, isActive, onClick }) =
 const App: React.FC = () => {
     const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
     const [showLoginView, setShowLoginView] = useState<boolean>(false);
+    const [showPublicWebsite, setShowPublicWebsite] = useState<boolean>(false);
     const [isLoading, setIsLoading] = useState<boolean>(true);
     const [activeView, setActiveView] = useState<ActiveView>('home');
     const [userPageInitialFilters, setUserPageInitialFilters] = useState<{ carModel?: string }>({});
@@ -291,6 +292,7 @@ const App: React.FC = () => {
         }
         setIsAuthenticated(true);
         setShowLoginView(false);
+        setShowPublicWebsite(false);
     };
 
     const handleLogout = () => {
@@ -301,6 +303,7 @@ const App: React.FC = () => {
         clearCachedProfile();
         setIsAuthenticated(false);
         setShowLoginView(false);
+        setShowPublicWebsite(false);
         setCurrentUser(null);
         setActiveView('home');
     };
@@ -529,6 +532,18 @@ const App: React.FC = () => {
         );
     }
 
+    if (showPublicWebsite) {
+        return (
+            <PublicWebsitePage
+                onOpenLogin={() => setShowPublicWebsite(false)}
+                isAuthenticated={true}
+                onBackToDashboard={() => setShowPublicWebsite(false)}
+                isDarkMode={isDarkMode}
+                onToggleTheme={toggleTheme}
+            />
+        );
+    }
+
     return (
         <div className="flex h-screen bg-[#F2F4F7] dark:bg-[#0f172a] font-vazir text-right overflow-hidden">
             {/* Sidebar */}
@@ -617,6 +632,14 @@ const App: React.FC = () => {
                 </nav>
 
                 <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-700">
+                    <button
+                        type="button"
+                        onClick={() => setShowPublicWebsite(true)}
+                        className="w-full flex items-center space-x-3 space-x-reverse px-4 py-3 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-900/20 rounded-xl transition-all mb-2 font-bold"
+                    >
+                        <Globe className="w-5 h-5" />
+                        <span>مشاهده وب‌سایت</span>
+                    </button>
                     <button 
                         onClick={toggleTheme}
                         className="w-full flex items-center space-x-3 space-x-reverse px-4 py-3 text-slate-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 rounded-xl transition-all mb-2"
@@ -700,6 +723,19 @@ const App: React.FC = () => {
                                     </button>
                                 ))
                             }
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setIsMoreMenuOpen(false);
+                                    setShowPublicWebsite(true);
+                                }}
+                                className="flex flex-col items-center p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                            >
+                                <div className="p-3 rounded-2xl mb-2 bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400">
+                                    <Globe className="w-5 h-5" />
+                                </div>
+                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 text-center">وب‌سایت</span>
+                            </button>
                             <button onClick={toggleTheme} className="flex flex-col items-center p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
                                 <div className="p-3 rounded-2xl mb-2 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
                                     {isDarkMode ? <SunIcon className="w-5 h-5" /> : <MoonIcon className="w-5 h-5" />}

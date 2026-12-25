@@ -61,11 +61,17 @@ export type { StorageItem, StockTransaction };
 
 const API_BASE_URL = getApiBaseUrl();
 
-const handleResponse = async (response: Response) => {
+const handleResponse = async (
+    response: Response,
+    options?: { suppressAuthRedirect?: boolean }
+) => {
     if (response.status === 401) {
-        sessionStorage.removeItem('authToken');
-        localStorage.removeItem('authToken');
-        window.location.reload();
+        const hadToken = Boolean(sessionStorage.getItem('authToken') || localStorage.getItem('authToken'));
+        if (!options?.suppressAuthRedirect && hadToken) {
+            sessionStorage.removeItem('authToken');
+            localStorage.removeItem('authToken');
+            window.location.reload();
+        }
         throw new Error('نشست شما منقضی شده است. لطفا دوباره وارد شوید.');
     }
 
@@ -1598,10 +1604,13 @@ export const getConditions = async (): Promise<CarSaleCondition[]> => {
  * Public-safe inventory feed: strictly excludes private items and strips internal owner/audit fields.
  */
 export const getPublicConditions = async (): Promise<CarSaleCondition[]> => {
-    const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/conditions`, {
-        headers: { 'Content-Type': 'application/json' },
-    });
-    const data = await handleResponse(response);
+    const response = await fetchGetWithOfflineCache(
+        `${API_BASE_URL}/conditions`,
+        { headers: { 'Content-Type': 'application/json' } },
+        15000,
+        true
+    );
+    const data = await handleResponse(response, { suppressAuthRedirect: true });
     if (!Array.isArray(data)) return [];
     return data
         .map(normalizeCondition)
@@ -2202,11 +2211,13 @@ export const getCarCatalogWithCacheInfo = async (forceRefresh = false): Promise<
             {
                 headers,
                 cache: forceRefresh ? 'no-store' : 'default',
-            }
+            },
+            15000,
+            true
         );
         const fromSwCache = response.headers.get('X-AutoLead-Cache') === 'HIT';
         const cacheHeaderTime = Number(response.headers.get('X-AutoLead-Cache-Time')) || null;
-        const data = await handleResponse(response);
+        const data = await handleResponse(response, { suppressAuthRedirect: true });
         const list = Array.isArray(data) ? data : [];
         if (list.length > 0) {
             void warmCatalogImagesCache(collectCarImageUrls(list));
@@ -2273,6 +2284,17 @@ export const getCarPrices = async (): Promise<CarPrice[]> => {
     return Array.isArray(data) ? data : [];
 };
 
+export const getPublicCarPrices = async (): Promise<CarPrice[]> => {
+    const response = await fetchGetWithOfflineCache(
+        `${API_BASE_URL}/prices`,
+        { headers: { 'Content-Type': 'application/json' } },
+        15000,
+        true
+    );
+    const data = await handleResponse(response, { suppressAuthRedirect: true });
+    return Array.isArray(data) ? data : [];
+};
+
 export const createCarPrice = async (price: Omit<CarPrice, 'id'>): Promise<CarPrice> => {
     ensureOnline();
     const response = await fetch(`${API_BASE_URL}/prices`, {
@@ -2323,7 +2345,7 @@ const handleScrapedApiResponse = async (response: Response) => {
 
 export const getScrapedCarPrices = async (): Promise<ScrapedCarPrice[]> => {
     const SCRAPED_PRICES_URL = `${API_BASE_URL}/car_price`;
-    const response = await fetchGetWithOfflineCache(SCRAPED_PRICES_URL);
+    const response = await fetchGetWithOfflineCache(SCRAPED_PRICES_URL, {}, 15000, true);
     return handleScrapedApiResponse(response);
 };
 
@@ -2651,7 +2673,7 @@ export const getScrapedCarPriceSources = async (): Promise<CarPriceSource[]> => 
 
 export const getCarPriceStats = async (): Promise<CarPriceStats[]> => {
     const STATS_URL = `${API_BASE_URL}/car_price_stats`;
-    const response = await fetchGetWithOfflineCache(STATS_URL);
+    const response = await fetchGetWithOfflineCache(STATS_URL, {}, 15000, true);
     const data = await handleScrapedApiResponse(response);
     if (!Array.isArray(data)) {
         return [];
@@ -2915,6 +2937,9 @@ export const getPublicDealershipInfo = async (): Promise<Partial<DealershipInfo>
         const item = Array.isArray(raw) ? raw[0] : raw;
         const safe = sanitizePublicDealershipInfo(item);
         await saveApiCacheEntry(PUBLIC_DEALERSHIP_CACHE_KEY, safe);
+        if (safe.logo_url) {
+            void warmCatalogImagesCache([safe.logo_url]);
+        }
         return safe;
     } catch {
         const cached = await getApiCacheEntry<Partial<DealershipInfo>>(PUBLIC_DEALERSHIP_CACHE_KEY);

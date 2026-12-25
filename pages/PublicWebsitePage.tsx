@@ -1,12 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     getCarCatalogWithCacheInfo,
-    getCarPrices,
+    getPublicCarPrices,
     getCarPriceStats,
     getPublicConditions,
     getPublicDealershipInfo,
     getScrapedCarPrices,
 } from '../services/api';
+import {
+    clearPublicWebsiteCache,
+    loadPublicWebsiteSnapshot,
+    notifyOfflineCacheUsed,
+    savePublicWebsiteSnapshot,
+} from '../utils/offlineCache';
 import {
     ConditionStatus,
     type Car,
@@ -56,6 +62,8 @@ interface PublicWebsitePageProps {
     onOpenLogin: () => void;
     isDarkMode: boolean;
     onToggleTheme: () => void;
+    isAuthenticated?: boolean;
+    onBackToDashboard?: () => void;
 }
 
 const normalizeFa = (value?: string | null): string =>
@@ -132,6 +140,8 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     onOpenLogin,
     isDarkMode,
     onToggleTheme,
+    isAuthenticated = false,
+    onBackToDashboard,
 }) => {
     const [activeTab, setActiveTab] = useState<PublicTab>('home');
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -144,10 +154,14 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [scrapedPrices, setScrapedPrices] = useState<ScrapedCarPrice[]>([]);
 
     const [loading, setLoading] = useState(true);
+    const [isRevalidating, setIsRevalidating] = useState(false);
     const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+    const [clearingCache, setClearingCache] = useState(false);
     const [catalogCacheTime, setCatalogCacheTime] = useState<number | null>(null);
+    const [snapshotUpdatedAtMs, setSnapshotUpdatedAtMs] = useState<number | null>(null);
     const [catalogFromCache, setCatalogFromCache] = useState(false);
     const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+    const hasHydratedRef = useRef(false);
 
     // Filters
     const [inventorySearch, setInventorySearch] = useState('');
@@ -161,8 +175,34 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [selectedBrand, setSelectedBrand] = useState('all');
     const [selectedCarModal, setSelectedCarModal] = useState<Car | null>(null);
 
-    const loadAllData = useCallback(async () => {
-        setLoading(true);
+    const loadAllData = useCallback(async (isInitial = false) => {
+        if (isInitial) {
+            setLoading(true);
+            try {
+                const cached = await loadPublicWebsiteSnapshot();
+                if (cached) {
+                    setDealership(cached.dealership);
+                    setConditions(cached.conditions);
+                    setCars(cached.cars);
+                    setCarPrices(cached.carPrices);
+                    setPriceStats(cached.priceStats);
+                    setScrapedPrices(cached.scrapedPrices);
+                    setCatalogCacheTime(cached.updatedAtMs);
+                    setSnapshotUpdatedAtMs(cached.updatedAtMs);
+                    setCatalogFromCache(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+                    hasHydratedRef.current = true;
+                    // Paint cached content immediately without blocking behind a spinner
+                    setLoading(false);
+                    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                        notifyOfflineCacheUsed('__public_website_snapshot_v1__', cached.updatedAtMs);
+                    }
+                }
+            } catch {
+                // Ignore IndexedDB read errors and proceed to network
+            }
+        }
+
+        setIsRevalidating(true);
         const [
             dealershipRes,
             conditionsRes,
@@ -174,27 +214,80 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             getPublicDealershipInfo(),
             getPublicConditions(),
             getCarCatalogWithCacheInfo(false),
-            getCarPrices(),
+            getPublicCarPrices(),
             getCarPriceStats(),
             getScrapedCarPrices(),
         ]);
 
-        if (dealershipRes.status === 'fulfilled') setDealership(dealershipRes.value || {});
-        if (conditionsRes.status === 'fulfilled') setConditions(conditionsRes.value || []);
+        let nextDealership: Partial<DealershipInfo> | null = null;
+        let nextConditions: CarSaleCondition[] | null = null;
+        let nextCars: Car[] | null = null;
+        let nextCarPrices: CarPrice[] | null = null;
+        let nextPriceStats: CarPriceStats[] | null = null;
+        let nextScrapedPrices: ScrapedCarPrice[] | null = null;
+        let anySuccess = false;
+
+        if (dealershipRes.status === 'fulfilled' && Object.keys(dealershipRes.value || {}).length > 0) {
+            nextDealership = dealershipRes.value;
+            setDealership(dealershipRes.value);
+            anySuccess = true;
+        }
+        if (conditionsRes.status === 'fulfilled') {
+            nextConditions = conditionsRes.value || [];
+            setConditions(nextConditions);
+            anySuccess = true;
+        }
         if (catalogRes.status === 'fulfilled') {
-            setCars(catalogRes.value.cars || []);
+            nextCars = catalogRes.value.cars || [];
+            setCars(nextCars);
             setCatalogCacheTime(catalogRes.value.updatedAtMs);
             setCatalogFromCache(catalogRes.value.fromCache);
+            anySuccess = true;
         }
-        if (pricesRes.status === 'fulfilled') setCarPrices(pricesRes.value || []);
-        if (statsRes.status === 'fulfilled') setPriceStats(statsRes.value || []);
-        if (scrapedRes.status === 'fulfilled') setScrapedPrices(scrapedRes.value || []);
+        if (pricesRes.status === 'fulfilled') {
+            nextCarPrices = pricesRes.value || [];
+            setCarPrices(nextCarPrices);
+            anySuccess = true;
+        }
+        if (statsRes.status === 'fulfilled') {
+            nextPriceStats = statsRes.value || [];
+            setPriceStats(nextPriceStats);
+            anySuccess = true;
+        }
+        if (scrapedRes.status === 'fulfilled') {
+            nextScrapedPrices = scrapedRes.value || [];
+            setScrapedPrices(nextScrapedPrices);
+            anySuccess = true;
+        }
 
+        if (anySuccess) {
+            const existing = await loadPublicWebsiteSnapshot();
+            const savedAt = await savePublicWebsiteSnapshot({
+                dealership: nextDealership ?? existing?.dealership ?? {},
+                conditions: nextConditions ?? existing?.conditions ?? [],
+                cars: nextCars ?? existing?.cars ?? [],
+                carPrices: nextCarPrices ?? existing?.carPrices ?? [],
+                priceStats: nextPriceStats ?? existing?.priceStats ?? [],
+                scrapedPrices: nextScrapedPrices ?? existing?.scrapedPrices ?? [],
+            });
+            setSnapshotUpdatedAtMs(savedAt);
+            hasHydratedRef.current = true;
+        }
+
+        setIsRevalidating(false);
         setLoading(false);
     }, []);
 
     useEffect(() => {
-        void loadAllData();
+        void loadAllData(true);
+    }, [loadAllData]);
+
+    useEffect(() => {
+        const handleRefresh = () => {
+            void loadAllData(false);
+        };
+        window.addEventListener('app-refresh', handleRefresh);
+        return () => window.removeEventListener('app-refresh', handleRefresh);
     }, [loadAllData]);
 
     const handleRefreshCatalog = async () => {
@@ -204,10 +297,36 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             setCars(res.cars || []);
             setCatalogCacheTime(res.updatedAtMs);
             setCatalogFromCache(res.fromCache);
+            const existing = await loadPublicWebsiteSnapshot();
+            if (existing) {
+                const savedAt = await savePublicWebsiteSnapshot({
+                    dealership: existing.dealership,
+                    conditions: existing.conditions,
+                    cars: res.cars || [],
+                    carPrices: existing.carPrices,
+                    priceStats: existing.priceStats,
+                    scrapedPrices: existing.scrapedPrices,
+                });
+                setSnapshotUpdatedAtMs(savedAt);
+            }
         } catch {
             // Keep existing cached catalog visible
         } finally {
             setRefreshingCatalog(false);
+        }
+    };
+
+    const handleClearPublicCache = async () => {
+        setClearingCache(true);
+        try {
+            await clearPublicWebsiteCache();
+            setSnapshotUpdatedAtMs(null);
+            setCatalogFromCache(false);
+            if (typeof navigator === 'undefined' || navigator.onLine) {
+                await loadAllData(false);
+            }
+        } finally {
+            setClearingCache(false);
         }
     };
 
@@ -633,14 +752,25 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                             {isDarkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
                         </button>
 
-                        <button
-                            type="button"
-                            onClick={onOpenLogin}
-                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500 text-white text-xs font-bold shadow-sm transition"
-                        >
-                            <LogIn className="w-4 h-4" />
-                            <span>ورود</span>
-                        </button>
+                        {isAuthenticated && onBackToDashboard ? (
+                            <button
+                                type="button"
+                                onClick={onBackToDashboard}
+                                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-sm transition"
+                            >
+                                <Home className="w-4 h-4" />
+                                <span>بازگشت به پنل</span>
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={onOpenLogin}
+                                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500 text-white text-xs font-bold shadow-sm transition"
+                            >
+                                <LogIn className="w-4 h-4" />
+                                <span>ورود</span>
+                            </button>
+                        )}
 
                         <button
                             type="button"
@@ -680,7 +810,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
 
             {/* Offline/Cache Status Banner */}
             <div className="max-w-7xl w-full mx-auto">
-                <OfflineStatusBanner onRetry={loadAllData} />
+                <OfflineStatusBanner onRetry={() => void loadAllData(false)} />
             </div>
 
             {/* Main Content */}
@@ -1407,10 +1537,10 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                             ))}
                             <button
                                 type="button"
-                                onClick={onOpenLogin}
+                                onClick={isAuthenticated && onBackToDashboard ? onBackToDashboard : onOpenLogin}
                                 className="hover:text-sky-600 dark:hover:text-sky-400 font-bold transition"
                             >
-                                ورود به سامانه
+                                {isAuthenticated && onBackToDashboard ? 'بازگشت به پنل مدیریت' : 'ورود به سامانه'}
                             </button>
                         </div>
                     </div>
@@ -1424,6 +1554,28 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                 {primaryPhone}
                             </a>
                         )}
+                        <div className="pt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="inline-flex items-center gap-1">
+                                <Database className="w-3.5 h-3.5 text-emerald-500" />
+                                {snapshotUpdatedAtMs
+                                    ? `ذخیره آفلاین: ${formatTimeFa(snapshotUpdatedAtMs)}`
+                                    : 'آماده ذخیره آفلاین'}
+                            </span>
+                            {isRevalidating && (
+                                <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+                                    <RefreshCw className="w-3 h-3 animate-spin" />
+                                    همگام‌سازی...
+                                </span>
+                            )}
+                            <button
+                                type="button"
+                                onClick={handleClearPublicCache}
+                                disabled={clearingCache}
+                                className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
+                            >
+                                {clearingCache ? 'در حال پاکسازی...' : 'پاکسازی کش آفلاین'}
+                            </button>
+                        </div>
                     </div>
                 </div>
             </footer>

@@ -10,6 +10,7 @@ const APP_SHELL_URLS = [
   '/index.html',
   '/manifest.json',
   '/vite.svg',
+  '/runtime-config.js',
   '/jalali-moment.browser.js',
 ];
 
@@ -109,19 +110,41 @@ self.addEventListener('message', (event) => {
   }
 });
 
-const networkFirstWithCacheFallback = async (request, cacheName, fallbackUrl) => {
+const tagCachedResponse = (cachedResponse) => {
+  try {
+    const headers = new Headers(cachedResponse.headers);
+    headers.set('X-AutoLead-Cache', 'HIT');
+    headers.set('X-AutoLead-Cache-Source', 'SW');
+    return new Response(cachedResponse.body, {
+      status: cachedResponse.status,
+      statusText: cachedResponse.statusText,
+      headers,
+    });
+  } catch {
+    return cachedResponse;
+  }
+};
+
+const networkFirstWithCacheFallback = async (request, cacheName, fallbackUrl, tagHit = false) => {
   try {
     const networkResp = await fetch(request);
     if (networkResp && networkResp.ok && networkResp.status === 200 && networkResp.type !== 'opaque') {
       const cache = await caches.open(cacheName);
       cache.put(request, networkResp.clone()).catch(() => {});
+      return networkResp;
+    }
+    // On gateway/unavailable errors, fall back to cached copy if available
+    if (tagHit && networkResp && [502, 503, 504].includes(networkResp.status)) {
+      const cache = await caches.open(cacheName);
+      const cached = await cache.match(request);
+      if (cached) return tagCachedResponse(cached);
     }
     return networkResp;
   } catch (err) {
     const cache = await caches.open(cacheName);
     const cached = (await cache.match(request)) || (fallbackUrl ? await cache.match(fallbackUrl) : undefined);
     if (cached) {
-      return cached;
+      return tagHit ? tagCachedResponse(cached) : cached;
     }
     throw err;
   }
@@ -188,7 +211,7 @@ self.addEventListener('fetch', (event) => {
   if (isApiRequest(url)) {
     if (isBypassedApiUrl(request.url)) return;
     event.respondWith(
-      networkFirstWithCacheFallback(request, API_CACHE, null)
+      networkFirstWithCacheFallback(request, API_CACHE, null, true)
     );
     return;
   }

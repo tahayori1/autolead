@@ -1,5 +1,13 @@
 import { db } from '../services/db';
-import type { MyProfile } from '../types';
+import type {
+    Car,
+    CarPrice,
+    CarPriceStats,
+    CarSaleCondition,
+    DealershipInfo,
+    MyProfile,
+    ScrapedCarPrice,
+} from '../types';
 
 const PROFILE_CACHE_KEY = 'autolead_cached_profile_v1';
 const SENSITIVE_URL_PATTERNS = [
@@ -92,11 +100,12 @@ const createSyntheticJsonResponse = (data: unknown, updatedAtMs: number): Respon
 export const fetchGetWithOfflineCache = async (
     url: string,
     options: RequestInit = {},
-    timeoutMs = 25000
+    timeoutMs = 25000,
+    allowAuthFallback = false
 ): Promise<Response> => {
     const cacheAllowed = isCacheableApiUrl(url);
     const offlineHint = typeof navigator !== 'undefined' && !navigator.onLine;
-    const effectiveTimeout = offlineHint ? Math.min(timeoutMs, 3500) : timeoutMs;
+    const effectiveTimeout = offlineHint ? Math.min(timeoutMs, 2500) : timeoutMs;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
@@ -108,8 +117,12 @@ export const fetchGetWithOfflineCache = async (
             signal: options.signal || controller.signal,
         });
 
-        // On gateway/server unavailability errors (502/503/504), prefer cached copy if we have one
-        if (!response.ok && [502, 503, 504].includes(response.status) && cacheAllowed) {
+        // On gateway/server unavailability errors (or 401/403 when explicitly allowed for public GETs), prefer cached copy
+        const shouldFallbackStatus =
+            [502, 503, 504].includes(response.status) ||
+            (allowAuthFallback && (response.status === 401 || response.status === 403));
+
+        if (!response.ok && shouldFallbackStatus && cacheAllowed) {
             const cached = await getApiCacheEntry(url);
             if (cached) {
                 notifyOfflineCacheUsed(url, cached.updatedAtMs);
@@ -306,4 +319,65 @@ export const warmCatalogImagesCache = async (urls: Array<string | null | undefin
         // Ignore Cache API errors (e.g. private browsing restrictions)
     }
 };
+
+export const PUBLIC_WEBSITE_SNAPSHOT_KEY = '__public_website_snapshot_v1__';
+
+export interface PublicWebsiteSnapshot {
+    dealership: Partial<DealershipInfo>;
+    conditions: CarSaleCondition[];
+    cars: Car[];
+    carPrices: CarPrice[];
+    priceStats: CarPriceStats[];
+    scrapedPrices: ScrapedCarPrice[];
+    updatedAtMs: number;
+}
+
+/**
+ * Saves a strictly sanitized public website snapshot (never contains auth tokens,
+ * API keys, CRM leads, staff users, or private/owner fields) for instant offline access.
+ */
+export const savePublicWebsiteSnapshot = async (
+    snapshot: Omit<PublicWebsiteSnapshot, 'updatedAtMs'>
+): Promise<number> => {
+    const updatedAtMs = Date.now();
+    await saveApiCacheEntry(PUBLIC_WEBSITE_SNAPSHOT_KEY, {
+        ...snapshot,
+        updatedAtMs,
+    });
+    return updatedAtMs;
+};
+
+export const loadPublicWebsiteSnapshot = async (): Promise<PublicWebsiteSnapshot | null> => {
+    const entry = await getApiCacheEntry<PublicWebsiteSnapshot>(PUBLIC_WEBSITE_SNAPSHOT_KEY);
+    if (!entry?.data || typeof entry.data !== 'object') return null;
+    return {
+        dealership: entry.data.dealership || {},
+        conditions: Array.isArray(entry.data.conditions) ? entry.data.conditions : [],
+        cars: Array.isArray(entry.data.cars) ? entry.data.cars : [],
+        carPrices: Array.isArray(entry.data.carPrices) ? entry.data.carPrices : [],
+        priceStats: Array.isArray(entry.data.priceStats) ? entry.data.priceStats : [],
+        scrapedPrices: Array.isArray(entry.data.scrapedPrices) ? entry.data.scrapedPrices : [],
+        updatedAtMs: entry.data.updatedAtMs || entry.updatedAtMs,
+    };
+};
+
+export const clearPublicWebsiteCache = async (): Promise<void> => {
+    try {
+        await db.offlineApiCache.delete(PUBLIC_WEBSITE_SNAPSHOT_KEY);
+    } catch {
+        // ignore
+    }
+    try {
+        if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_IMAGE_CACHE' });
+        }
+        if (typeof caches !== 'undefined') {
+            await caches.delete(IMAGE_CACHE_NAME);
+        }
+        warmedImageUrls.clear();
+    } catch {
+        // ignore
+    }
+};
+
 
