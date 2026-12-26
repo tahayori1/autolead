@@ -13,6 +13,16 @@ import SalesManagerPriceAssistant from '../components/SalesManagerPriceAssistant
 import DivarPriceAnalysisSection from '../components/DivarPriceAnalysisSection';
 import { CarArbitrageSection } from '../components/CarArbitrageSection';
 import { getBrandPriority } from '../utils/kermanMotorResources';
+import LivePriceSourcesBar from '../components/LivePriceSourcesBar';
+import {
+    PRICE_SOURCES_REGISTRY,
+    getEffectiveLiveSourcePrices,
+    getPriceSourcesSyncStatus,
+    mergeApiAndLiveSourcePrices,
+    syncLivePriceSources,
+    type PriceSourceKey,
+    type SourceSyncStatus,
+} from '../utils/livePriceSources';
 import { 
     Plus, Clock, ChevronDown, ChevronUp, AlertTriangle, RefreshCw, 
     TrendingUp, Search, Filter, ArrowUpDown, X, Car, Sparkles, Layers, Calendar, Target, ShieldCheck, BarChart3, TableProperties, ShieldAlert, CheckCircle2, Scale, ArrowRightLeft
@@ -179,6 +189,9 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
     const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'ascending' | 'descending' }>({ key: 'model_name', direction: 'ascending' });
     const [lastUpdated, setLastUpdated] = useState<string>('');
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+    const [sourceSyncStatuses, setSourceSyncStatuses] = useState<SourceSyncStatus[]>(() => getPriceSourcesSyncStatus());
+    const [syncingSourceTarget, setSyncingSourceTarget] = useState<'all' | PriceSourceKey | null>(null);
+    const [sourceSyncFeedback, setSourceSyncFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
     
     // Main Navigation Tab (Default is 'divar_prices' per user request)
     const [activeMainTab, setActiveMainTab] = useState<'market_cards' | 'divar_prices' | 'sales_assistant' | 'arbitrage'>('divar_prices');
@@ -284,38 +297,37 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
         setLoading(true);
         setError(null);
         try {
-            const [pricesData, sourcesData, statsData] = await Promise.all([
+            const [pricesRes, sourcesRes, statsRes] = await Promise.allSettled([
                 getScrapedCarPrices(),
                 getScrapedCarPriceSources(),
                 getCarPriceStats()
             ]);
-            
-            const filteredPrices = pricesData.filter(price => {
+
+            const pricesData = pricesRes.status === 'fulfilled' ? pricesRes.value : [];
+            const sourcesData = sourcesRes.status === 'fulfilled' ? sourcesRes.value : [];
+            const statsData = statsRes.status === 'fulfilled' ? statsRes.value : [];
+
+            const filteredApiPrices = pricesData.filter(price => {
                 if (price.source_name === 'custom') {
                     return !isOlderThan24Hours(price.captured_at);
                 }
                 return !isOlderThan3Days(price.captured_at);
             });
 
-            const latestPrices = new Map<string, ScrapedCarPrice>();
-            filteredPrices.forEach(price => {
-                const key = `${price.model_name}-${price.source_name}`;
-                const existing = latestPrices.get(key);
-                const priceDate = new Date(price.captured_at.replace(' ', 'T') + 'Z');
-                if (!existing || priceDate > new Date(existing.captured_at.replace(' ', 'T') + 'Z')) {
-                    latestPrices.set(key, price);
-                }
-            });
-
-            const uniquePrices = Array.from(latestPrices.values());
+            // Always include the latest live/snapshot prices from the 8 Iranian price sites
+            const liveSourcePrices = getEffectiveLiveSourcePrices();
+            const uniquePrices = mergeApiAndLiveSourcePrices(filteredApiPrices, liveSourcePrices);
             setPrices(uniquePrices);
-            
-            const customExists = uniquePrices.some(p => p.source_name === 'custom');
-            const sourceNamesList = sourcesData.map((s: CarPriceSource) => s.source_name);
-            if (customExists && !sourceNamesList.includes('custom')) {
-                sourceNamesList.push('custom');
+            setSourceSyncStatuses(getPriceSourcesSyncStatus());
+
+            const sourceSet = new Set<string>(
+                sourcesData.map((s: CarPriceSource) => s.source_name)
+            );
+            PRICE_SOURCES_REGISTRY.forEach((meta) => sourceSet.add(meta.sourceName));
+            if (uniquePrices.some(p => p.source_name === 'custom')) {
+                sourceSet.add('custom');
             }
-            setSources(sourceNamesList.sort());
+            setSources(Array.from(sourceSet).sort());
             
             const filteredStats = statsData.filter(stat => {
                 const hasActiveCustom = uniquePrices.some(p => p.model_name === stat.model_name && p.source_name === 'custom');
@@ -325,7 +337,7 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
             setPriceStats(filteredStats.sort((a, b) => b.maximum - a.maximum));
 
             if (uniquePrices.length > 0) {
-                 const mostRecentDateString = uniquePrices.reduce((latest, current) => {
+                const mostRecentDateString = uniquePrices.reduce((latest, current) => {
                     const latestDate = new Date(latest.captured_at.replace(' ', 'T') + 'Z');
                     const currentDate = new Date(current.captured_at.replace(' ', 'T') + 'Z');
                     return currentDate > latestDate ? current : latest;
@@ -333,7 +345,6 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
                 
                 setLastUpdated(mostRecentDateString);
             }
-
         } catch (err) {
             const errorMessage = err instanceof Error ? err.message : 'خطا در دریافت اطلاعات';
             setError(errorMessage);
@@ -341,6 +352,37 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
             setLoading(false);
         }
     }, []);
+
+    const handleSyncLiveSources = useCallback(async (target: 'all' | PriceSourceKey) => {
+        if (syncingSourceTarget) return;
+        setSyncingSourceTarget(target);
+        setSourceSyncFeedback(null);
+        try {
+            const result = await syncLivePriceSources(target);
+            await fetchAllData();
+            const errKeys = Object.keys(result.errors);
+            const summaryParts = Object.entries(result.counts)
+                .filter(([, count]) => count > 0)
+                .map(([name, count]) => `${name}: ${count.toLocaleString('fa-IR')}`);
+            const msg =
+                result.total > 0
+                    ? `همگام‌سازی زنده انجام شد (${summaryParts.join(' • ')})${
+                          errKeys.length ? ` — خطا در: ${errKeys.join('، ')}` : ''
+                      }`
+                    : `قیمتی دریافت نشد${errKeys.length ? ` (${errKeys.join('، ')})` : ''}`;
+            setSourceSyncFeedback({
+                message: msg,
+                type: result.total > 0 ? 'success' : 'error',
+            });
+            showToast(msg, result.total > 0 ? 'success' : 'error');
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'خطا در همگام‌سازی زنده مراجع قیمت';
+            setSourceSyncFeedback({ message: msg, type: 'error' });
+            showToast(msg, 'error');
+        } finally {
+            setSyncingSourceTarget(null);
+        }
+    }, [syncingSourceTarget, fetchAllData]);
 
     useEffect(() => {
         fetchAllData();
@@ -1578,6 +1620,14 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
                     />
                 ) : (
                     <>
+                        <LivePriceSourcesBar
+                            statuses={sourceSyncStatuses}
+                            syncingTarget={syncingSourceTarget}
+                            selectedSourceFilter={selectedSourceFilter}
+                            onSelectSourceFilter={setSelectedSourceFilter}
+                            onSync={handleSyncLiveSources}
+                            syncFeedback={sourceSyncFeedback}
+                        />
                         {renderPriceStats()}
                         {renderComparisonTable()}
                     </>

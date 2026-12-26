@@ -505,6 +505,442 @@ async function startServer() {
     }
   });
 
+  // Live Multi-Source Iranian Car Price Aggregator
+  // Supports: all | khodro45 | hamrah | iranjib | karnameh | carir | z4car | pedal | bama
+  app.get("/api/prices/sync-sources", async (req, res) => {
+    const requested = String(req.query.source || "all").toLowerCase().trim();
+    const UA =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+    const faToEn = (s: string) =>
+      String(s || "")
+        .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
+        .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+        .replace(/٫/g, ".")
+        .replace(/٬/g, ",");
+
+    const stripTags = (s: string) =>
+      String(s || "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&lrm;|&rlm;|&zwnj;/g, "")
+        .replace(/&amp;/g, "&")
+        .replace(/&#x27;/g, "'")
+        .replace(/\u200c/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const parseToman = (raw: string) => {
+      const cleaned = faToEn(raw).replace(/[^\d.]/g, "");
+      if (!cleaned) return 0;
+      const num = Number(cleaned.replace(/\.(?=\d{3})/g, ""));
+      return Number.isFinite(num) ? Math.round(num) : 0;
+    };
+
+    const isValidCarToman = (t: number) => t >= 200_000_000 && t <= 200_000_000_000;
+    const capturedAt = new Date().toISOString().replace("T", " ").slice(0, 19);
+
+    const fetchWithTimeout = async (url: string, timeoutMs = 14000) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const r = await fetch(url, {
+          headers: { "User-Agent": UA, "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.8" },
+          signal: ctrl.signal,
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    type RawRow = { source_name: string; model_name: string; toman: number; status: string };
+
+    const scrapers: Record<string, { label: string; run: () => Promise<RawRow[]> }> = {
+      khodro45: {
+        label: "خودرو۴۵",
+        run: async () => {
+          const r = await fetchWithTimeout("https://khodro45.com/api/v1/pricing/dailycars/?limit=500");
+          const data: any = await r.json();
+          const out: RawRow[] = [];
+          for (const brandObj of data?.results || []) {
+            const brandTitle = String(brandObj?.brand?.title || "").trim();
+            for (const m of brandObj?.models || []) {
+              const modelTitle = String(m?.model?.title || "").trim();
+              for (const item of m?.items || []) {
+                const ty = item?.trimyear || {};
+                const market = Number(item?.prices?.market?.price || 0);
+                const factory = Number(
+                  item?.prices?.factory?.price || item?.prices?.representation?.price || 0
+                );
+                const chosen = isValidCarToman(market)
+                  ? market
+                  : isValidCarToman(factory)
+                  ? factory
+                  : 0;
+                if (!chosen) continue;
+                const name = [
+                  brandTitle,
+                  modelTitle,
+                  String(ty?.trim?.title || "").trim(),
+                  String(ty?.option?.title || "").trim(),
+                  ty?.year?.title ? `مدل ${String(ty.year.title).trim()}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")
+                  .replace(/\s+/g, " ")
+                  .trim();
+                out.push({
+                  source_name: "خودرو۴۵",
+                  model_name: name,
+                  toman: chosen,
+                  status: isValidCarToman(market) ? "بازار" : "کارخانه",
+                });
+              }
+            }
+          }
+          return out;
+        },
+      },
+      hamrah: {
+        label: "همراه مکانیک",
+        run: async () => {
+          const r = await fetchWithTimeout("https://www.hamrah-mechanic.com/carprice/");
+          const html = await r.text();
+          const m = html.match(/<script id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/s);
+          if (!m) return [];
+          const data: any = JSON.parse(m[1]);
+          const out: RawRow[] = [];
+          for (const brand of data?.props?.pageProps?.brandPricesList || []) {
+            for (const item of brand?.carPriceOnBrandDetails || []) {
+              const market = Number(item?.marketPrice || item?.price || 0);
+              const factory = Number(item?.factoryPrice || item?.companyPrice || 0);
+              const chosen = isValidCarToman(market)
+                ? market
+                : isValidCarToman(factory)
+                ? factory
+                : 0;
+              if (!chosen) continue;
+              const name = [
+                String(item?.brandName || "").trim(),
+                String(item?.modelName || "").trim(),
+                String(item?.type || item?.trimName || "").trim(),
+                item?.year ? `مدل ${String(item.year).trim()}` : "",
+              ]
+                .filter(Boolean)
+                .join(" ")
+                .replace(/\s+/g, " ")
+                .trim();
+              out.push({
+                source_name: "همراه مکانیک",
+                model_name: name,
+                toman: chosen,
+                status: isValidCarToman(market) ? "بازار" : "کارخانه",
+              });
+            }
+          }
+          return out;
+        },
+      },
+      iranjib: {
+        label: "ایران جیب",
+        run: async () => {
+          const r = await fetchWithTimeout(
+            "https://www.iranjib.ir/showgroup/45/%D9%82%DB%8C%D9%85%D8%AA-%D8%AE%D9%88%D8%AF%D8%B1%D9%88/"
+          );
+          const html = await r.text();
+          const out: RawRow[] = [];
+          for (const tr of html.match(/<tr[^>]*>.*?<\/tr>/gs) || []) {
+            const tds = Array.from(tr.matchAll(/<td[^>]*>(.*?)<\/td>/gs)).map((x) =>
+              stripTags(x[1])
+            );
+            if (tds.length < 2) continue;
+            const rawName = tds[0];
+            if (!rawName || rawName.includes("نام خودرو") || rawName.length < 3) continue;
+            const market = parseToman(tds[1]);
+            const factory = tds[2] ? parseToman(tds[2]) : 0;
+            const chosen = isValidCarToman(market)
+              ? market
+              : isValidCarToman(factory)
+              ? factory
+              : 0;
+            if (!chosen) continue;
+            out.push({
+              source_name: "ایران جیب",
+              model_name: rawName,
+              toman: chosen,
+              status: isValidCarToman(market) ? "بازار" : "کارخانه",
+            });
+          }
+          return out;
+        },
+      },
+      karnameh: {
+        label: "کارنامه",
+        run: async () => {
+          const brandMap: Array<[string, string]> = [
+            ["kmc", "کی ام سی"],
+            ["jac", "جک"],
+            ["shahin", "شاهین"],
+            ["tara", "تارا"],
+            ["dena", "دنا"],
+            ["quick", "کوییک"],
+            ["saina", "ساینا"],
+            ["atlas", "اطلس"],
+            ["sahand", "سهند"],
+            ["peugeot", "پژو"],
+            ["runna", "رانا"],
+            ["reera", "ری را"],
+            ["changan", "چانگان"],
+            ["dignity", "دیگنیتی"],
+            ["fidelity", "فیدلیتی"],
+            ["respect", "ریسپکت"],
+            ["fownix", "فونیکس"],
+            ["mvm", "ام وی ام"],
+            ["lamari", "لاماری"],
+            ["xtrim", "اکستریم"],
+            ["haima", "هایما"],
+            ["toyota", "تویوتا"],
+            ["hyundai", "هیوندای"],
+            ["kia", "کیا"],
+            ["byd", "بی وای دی"],
+          ];
+          const out: RawRow[] = [];
+          for (let i = 0; i < brandMap.length; i += 6) {
+            const batch = brandMap.slice(i, i + 6);
+            const settled = await Promise.allSettled(
+              batch.map(async ([slug, brandFa]) => {
+                const r = await fetchWithTimeout(`https://karnameh.com/car-price/${slug}`, 12000);
+                const html = await r.text();
+                const rows: RawRow[] = [];
+                const re = new RegExp(
+                  `href="/car-price/${slug}/[^"]+"[^>]*>([^<]{1,80})</a>.*?karkit-typo-body-xsmall[^>]*>.*?<span class="shrink-0">([^<]{2,10})</span>.*?karkit-typo-label-medium[^>]*>([\\d,]{7,18})</span>`,
+                  "gs"
+                );
+                let match: RegExpExecArray | null;
+                while ((match = re.exec(html))) {
+                  const model = stripTags(match[1]);
+                  const yr = faToEn(stripTags(match[2])).trim();
+                  const toman = parseToman(match[3]);
+                  if (!model || !isValidCarToman(toman)) continue;
+                  const fullName = [
+                    model.startsWith(brandFa) ? model : `${brandFa} ${model}`,
+                    /^\d{4}$/.test(yr) ? `مدل ${yr}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")
+                    .replace(/\s+/g, " ")
+                    .trim();
+                  rows.push({
+                    source_name: "کارنامه",
+                    model_name: fullName,
+                    toman,
+                    status: "بازار",
+                  });
+                }
+                return rows;
+              })
+            );
+            for (const s of settled) {
+              if (s.status === "fulfilled") out.push(...s.value);
+            }
+          }
+          return out;
+        },
+      },
+      carir: {
+        label: "car.ir",
+        run: async () => {
+          const r = await fetchWithTimeout("https://car.ir/prices");
+          const html = await r.text();
+          const out: RawRow[] = [];
+          for (const tr of html.match(/<tr[^>]*>.*?<\/tr>/gs) || []) {
+            const tds = Array.from(tr.matchAll(/<td[^>]*>(.*?)<\/td>/gs)).map((x) =>
+              stripTags(x[1])
+            );
+            if (tds.length < 3) continue;
+            const rawName = tds[0];
+            if (!rawName || rawName.includes("نام خودرو") || rawName.length < 3) continue;
+            const factory = parseToman((tds[1].match(/[\d۰-۹,٬]+/) || [""])[0]);
+            const market = parseToman((tds[2].match(/[\d۰-۹,٬]+/) || [""])[0]);
+            const chosen = isValidCarToman(market)
+              ? market
+              : isValidCarToman(factory)
+              ? factory
+              : 0;
+            if (!chosen) continue;
+            out.push({
+              source_name: "car.ir",
+              model_name: rawName,
+              toman: chosen,
+              status: isValidCarToman(market) ? "بازار" : "کارخانه",
+            });
+          }
+          return out;
+        },
+      },
+      z4car: {
+        label: "z4car",
+        run: async () => {
+          const r = await fetchWithTimeout("https://z4car.com/price");
+          const html = await r.text();
+          const out: RawRow[] = [];
+          for (const art of html.match(/<article[^>]*>.*?<\/article>/gs) || []) {
+            const titleM = art.match(/<h3[^>]*>(.*?)<\/h3>/s);
+            const priceM = art.match(/details-5[^>]*>.*?<div[^>]*>(.*?)<\/div>/s);
+            if (!titleM || !priceM) continue;
+            const name = stripTags(titleM[1]).replace(/^قیمت\s+/, "").trim();
+            const toman = parseToman(stripTags(priceM[1]));
+            if (!name || !isValidCarToman(toman)) continue;
+            out.push({ source_name: "z4car", model_name: name, toman, status: "بازار" });
+          }
+          return out;
+        },
+      },
+      pedal: {
+        label: "پدال",
+        run: async () => {
+          const urls = [
+            "https://www.pedal.ir/price/742507-iran-car-daily-prices/",
+            "https://www.pedal.ir/price/742508-imported-car-daily-prices-iran/",
+          ];
+          const out: RawRow[] = [];
+          const settled = await Promise.allSettled(
+            urls.map(async (u) => {
+              const r = await fetchWithTimeout(u);
+              const html = await r.text();
+              const rows: RawRow[] = [];
+              for (const tr of html.match(/<tr[^>]*>.*?<\/tr>/gs) || []) {
+                const cells = Array.from(tr.matchAll(/<t[hd][^>]*>(.*?)<\/t[hd]>/gs)).map((x) =>
+                  stripTags(x[1])
+                );
+                if (cells.length < 3) continue;
+                const rawName = cells[0];
+                if (!rawName || rawName === "خودرو" || rawName.length < 3 || /^\d+$/.test(faToEn(rawName))) {
+                  continue;
+                }
+                const parseMillion = (s: string) => {
+                  const cleaned = faToEn(s).replace(/[^\d.]/g, "");
+                  const num = Number(cleaned);
+                  if (!Number.isFinite(num) || num <= 0) return 0;
+                  return num < 500_000 ? Math.round(num * 1_000_000) : Math.round(num);
+                };
+                const factory = parseMillion(cells[1]);
+                const market = parseMillion(cells[2]);
+                const chosen = isValidCarToman(market)
+                  ? market
+                  : isValidCarToman(factory)
+                  ? factory
+                  : 0;
+                if (!chosen) continue;
+                rows.push({
+                  source_name: "پدال",
+                  model_name: rawName,
+                  toman: chosen,
+                  status: isValidCarToman(market) ? "بازار" : "کارخانه",
+                });
+              }
+              return rows;
+            })
+          );
+          for (const s of settled) {
+            if (s.status === "fulfilled") out.push(...s.value);
+          }
+          return out;
+        },
+      },
+      bama: {
+        label: "باما",
+        run: async () => {
+          const r = await fetchWithTimeout("https://bama.ir/price");
+          const html = await r.text();
+          const out: RawRow[] = [];
+          for (const blk of html.split('href="/price/detail_').slice(1)) {
+            const spans = Array.from(
+              blk.matchAll(/<span class="direction-rtl tracking-normal">(.*?)<\/span>/gs)
+            )
+              .map((x) => stripTags(x[1]).replace(/,\s*$/, "").trim())
+              .filter(Boolean);
+            const priceM = blk.match(/text-title-medium[^>]*>([\d,]{7,18})<\/span>/);
+            const yrM = blk.match(/text-body-medium tracking-normal"><span>(\d{4})<\/span>/);
+            if (spans.length === 0 || !priceM) continue;
+            const toman = parseToman(priceM[1]);
+            if (!isValidCarToman(toman)) continue;
+            const name = [...spans, yrM ? `مدل ${yrM[1]}` : ""]
+              .filter(Boolean)
+              .join(" ")
+              .replace(/\s+/g, " ")
+              .trim();
+            const isFactory = blk.includes("قیمت کارخانه") || blk.includes("قیمت نمایندگی");
+            out.push({
+              source_name: "باما",
+              model_name: name,
+              toman,
+              status: isFactory ? "کارخانه" : "بازار",
+            });
+          }
+          return out;
+        },
+      },
+    };
+
+    const keys =
+      requested === "all"
+        ? Object.keys(scrapers)
+        : scrapers[requested]
+        ? [requested]
+        : [];
+
+    if (keys.length === 0) {
+      return res.status(400).json({ error: "نام مرجع قیمت نامعتبر است." });
+    }
+
+    const settled = await Promise.allSettled(keys.map((k) => scrapers[k].run()));
+    const prices: Array<{
+      id: number;
+      source_name: string;
+      model_name: string;
+      price_text: string;
+      price_rial: number;
+      status: string;
+      captured_at: string;
+    }> = [];
+    const counts: Record<string, number> = {};
+    const errors: Record<string, string> = {};
+    let idCounter = -Date.now();
+
+    settled.forEach((result, i) => {
+      const k = keys[i];
+      const label = scrapers[k].label;
+      if (result.status === "fulfilled") {
+        const seen = new Set<string>();
+        let added = 0;
+        for (const item of result.value) {
+          const normKey = item.model_name.replace(/\s+/g, "").toLowerCase();
+          if (seen.has(normKey)) continue;
+          seen.add(normKey);
+          prices.push({
+            id: idCounter--,
+            source_name: item.source_name,
+            model_name: item.model_name,
+            price_text: `${item.toman.toLocaleString("fa-IR")} تومان`,
+            price_rial: item.toman * 10,
+            status: item.status,
+            captured_at: capturedAt,
+          });
+          added++;
+        }
+        counts[label] = added;
+      } else {
+        counts[label] = 0;
+        errors[label] = result.reason?.message || "خطا در دریافت";
+      }
+    });
+
+    res.json({ syncedAt: capturedAt, counts, errors, prices });
+  });
+
   // CRM Active Views & Locks Storage
   interface CrmActiveView {
     leadId: number;
