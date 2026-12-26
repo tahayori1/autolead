@@ -143,6 +143,31 @@ const BRAND_GROUPS: Array<{ brand: string; test: (norm: string) => boolean }> = 
     { brand: 'هونگچی', test: (n) => /هونگچی|hongqi/.test(n) },
 ];
 
+export const PRIORITY_BRAND_ORDER = [
+    'کی‌ام‌سی',
+    'جک',
+    'ایران‌خودرو',
+    'سایپا',
+    'هیوندای',
+] as const;
+
+export const getBrandPriorityRank = (brand: string): number => {
+    const norm = normalizePersianText(brand);
+    if (norm === 'کی ام سی' || norm === 'kmc' || brand === 'کی‌ام‌سی') return 0;
+    if (norm === 'جک' || norm === 'jac' || brand === 'جک') return 1;
+    if (norm === 'ایران خودرو' || norm === 'ikco' || brand === 'ایران‌خودرو') return 2;
+    if (norm === 'سایپا' || norm === 'saipa' || brand === 'سایپا') return 3;
+    if (norm === 'هیوندای' || norm === 'hyundai' || brand === 'هیوندای') return 4;
+    return 999;
+};
+
+export const compareBrands = (a: string, b: string): number => {
+    const ra = getBrandPriorityRank(a);
+    const rb = getBrandPriorityRank(b);
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b, 'fa-IR');
+};
+
 export const detectCarBrand = (rawName: string): string => {
     const norm = normalizePersianText(rawName);
     for (const entry of BRAND_GROUPS) {
@@ -610,12 +635,16 @@ export const mergeSimilarCarPrices = (prices: ScrapedCarPrice[]): MergedCarGroup
         });
     }
 
-    result.sort(
-        (a, b) =>
+    result.sort((a, b) => {
+        const ra = getBrandPriorityRank(a.brand);
+        const rb = getBrandPriorityRank(b.brand);
+        if (ra !== rb) return ra - rb;
+        return (
             b.sourceCount - a.sourceCount ||
             b.rawVariantCount - a.rawVariantCount ||
             a.displayName.localeCompare(b.displayName, 'fa-IR')
-    );
+        );
+    });
 
     return result;
 };

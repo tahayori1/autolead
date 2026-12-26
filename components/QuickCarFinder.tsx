@@ -6,6 +6,7 @@ import {
     formatTomanCompact,
     formatTomanFull,
     faToEnDigits,
+    getBrandPriorityRank,
     type MergedCarGroup,
 } from '../utils/carPriceMerger';
 import { calculatePriceRecommendation } from '../utils/priceRecommendationEngine';
@@ -80,11 +81,12 @@ const POPULAR_MODELS = [
     'کی ام سی J7',
     'کی ام سی X5',
     'کی ام سی T9',
+    'جک S5',
+    'جک J4',
     'دنا پلاس اتومات',
-    'پژو 207 پانوراما',
     'تارا اتومات',
     'شاهین',
-    'فیدلیتی پرستیژ',
+    'هیوندای توسان',
 ];
 
 const YEAR_OPTIONS = Array.from({ length: 17 }, (_, i) => String(1405 - i)); // 1405..1389
@@ -117,7 +119,12 @@ const QuickCarFinder: React.FC<QuickCarFinderProps> = ({
         const counts = new Map<string, number>();
         mergedGroups.forEach((g) => counts.set(g.brand, (counts.get(g.brand) || 0) + 1));
         return Array.from(counts.entries())
-            .sort((a, b) => b[1] - a[1])
+            .sort((a, b) => {
+                const ra = getBrandPriorityRank(a[0]);
+                const rb = getBrandPriorityRank(b[0]);
+                if (ra !== rb) return ra - rb;
+                return b[1] - a[1] || a[0].localeCompare(b[0], 'fa-IR');
+            })
             .map(([brand, count]) => ({ brand, count }));
     }, [mergedGroups]);
 
@@ -669,7 +676,7 @@ const QuickCarFinder: React.FC<QuickCarFinderProps> = ({
                                 className="text-xs font-medium text-slate-600 dark:text-slate-300 bg-transparent outline-none cursor-pointer"
                                 aria-label="مرتب‌سازی مدل‌ها"
                             >
-                                <option value="sources" className="dark:bg-slate-900">بیشترین مرجع</option>
+                                <option value="sources" className="dark:bg-slate-900">اولویت برند</option>
                                 <option value="cheapest" className="dark:bg-slate-900">ارزان‌ترین</option>
                                 <option value="expensive" className="dark:bg-slate-900">گران‌ترین</option>
                                 <option value="name" className="dark:bg-slate-900">حروف الفبا</option>

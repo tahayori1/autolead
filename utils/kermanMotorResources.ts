@@ -232,7 +232,10 @@ export const buildCarPayloadFromOfficial = (p: KermanMotorProduct): Omit<Car, 'i
  * Display priority order:
  * 0 = KMC
  * 1 = JAC
- * 2 = All other brands/cars
+ * 2 = ایران‌خودرو (IKCO)
+ * 3 = سایپا (SAIPA)
+ * 4 = هیوندای (Hyundai)
+ * 5 = سایر برندها
  */
 export const getBrandPriority = (name?: string | null, brand?: string | null): number => {
     const n = normalizeText(name);
@@ -264,13 +267,46 @@ export const getBrandPriority = (name?: string | null, brand?: string | null): n
     if (official?.brand === 'KMC') return 0;
     if (official?.brand === 'JAC') return 1;
 
-    const multi = findMultiBrandProduct({ name: name || '', brand: brand || '' });
-    if (multi?.brand === 'SAIPA') return 2;
-    if (multi?.brand === 'IKCO') return 3;
-    if (multi?.brand === 'BAHMAN') return 4;
-    if (multi?.brand === 'BAMA') return 5;
+    if (
+        b.includes('ایران خودرو') ||
+        b.includes('ikco') ||
+        combined.includes('ایران خودرو') ||
+        /\bikco\b/.test(combined) ||
+        b.includes('پژو') ||
+        combined.includes('پژو ') ||
+        /\bpeugeot\b/.test(combined) ||
+        /(^|\s)(دنا|تارا|سورن|سمند|رانا|اریسان|آریسان|ریرا|هایما)(\s|$)/.test(combined)
+    ) {
+        return 2;
+    }
 
-    return 6;
+    if (
+        b.includes('سایپا') ||
+        b.includes('saipa') ||
+        combined.includes('سایپا') ||
+        /\bsaipa\b/.test(combined) ||
+        /(^|\s)(شاهین|کوییک|ساینا|اطلس|سهند|تیبا|پراید)(\s|$)/.test(combined)
+    ) {
+        return 3;
+    }
+
+    if (
+        b.includes('هیوندای') ||
+        b.includes('هیوندا') ||
+        b.includes('hyundai') ||
+        combined.includes('هیوندای') ||
+        combined.includes('هیوندا') ||
+        /\bhyundai\b/.test(combined) ||
+        /(^|\s)(توسان|سانتافه|النترا|سوناتا|کونا|اکسنت|آزرا|ازرا|جنسیس|کرتا|i20|i30|tucson|santafe|elantra|sonata|kona|accent|azera|creta)(\s|$)/i.test(combined)
+    ) {
+        return 4;
+    }
+
+    const multi = findMultiBrandProduct({ name: name || '', brand: brand || '' });
+    if (multi?.brand === 'IKCO') return 2;
+    if (multi?.brand === 'SAIPA') return 3;
+
+    return 5;
 };
 
 export const sortByBrandPriority = <T,>(
