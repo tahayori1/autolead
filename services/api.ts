@@ -1,4 +1,5 @@
 import { getApiBaseUrl, sha256Hex, shouldBlockOffline } from '../utils/runtimeConfig';
+import { parseJsonResponse } from '../utils/safeJson';
 import {
     fetchGetWithOfflineCache,
     getApiCacheEntry,
@@ -374,7 +375,7 @@ export const login = async (username: string, password: string): Promise<{ token
     });
 
     if (response.ok) {
-        const data = await response.json();
+        const data = await parseJsonResponse(response, 'ورود به سیستم');
         let result: { token: string; id: number } | null = null;
         if (Array.isArray(data) && data.length > 0) {
             result = data[0];
@@ -2528,7 +2529,7 @@ export const getDivarPrices = async (
             throw new Error(`دریافت قیمت‌های دیوار ناموفق بود (کد: ${status})`);
         }
 
-        const data = await response.json();
+        const data = await parseJsonResponse(response, 'دریافت قیمت‌های دیوار', { allowEmpty: true });
         return normalizeItems(data, model);
     } finally {
         clearTimeout(timeoutId);
@@ -2668,7 +2669,7 @@ export const getDivarArbitragePrices = async (
             throw new Error(`دریافت آگهی‌های آربیتراژ دیوار ناموفق بود (کد: ${status}${errDetail})`);
         }
 
-        const data = await response.json();
+        const data = await parseJsonResponse(response, 'دریافت آگهی‌های آربیتراژ دیوار', { allowEmpty: true });
         return normalizeItems(data, title);
     } finally {
         clearTimeout(timeoutId);
@@ -2693,13 +2694,14 @@ export const getDivarAdvDetails = async (adUrl: string, signal?: AbortSignal): P
         });
         clearTimeout(timeoutId);
         if (response.ok) {
-            const data = await response.json();
+            const data = await parseJsonResponse(response, 'استعلام جزئیات آگهی', { allowEmpty: true });
             if (Array.isArray(data)) return data;
             if (data && typeof data === 'object') {
                 if (Array.isArray(data.data)) return data.data;
                 if (Array.isArray(data.items)) return data.items;
                 return [data];
             }
+            return [];
         }
         throw new Error(`خطا در استعلام جزئیات آگهی (کد ${response.status})`);
     } catch (err: any) {

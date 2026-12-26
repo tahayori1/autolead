@@ -1016,6 +1016,20 @@ async function startServer() {
     }
   };
 
+  const safeReadUpstreamJson = async (resp: globalThis.Response, label: string): Promise<any> => {
+    const raw = (await resp.text()).replace(/^\uFEFF/, "").trim();
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    const looksHtml = ct.includes("text/html") || /^\s*(<!doctype|<html|<head|<body)/i.test(raw);
+    if (!raw || looksHtml) {
+      throw new Error(`پاسخ نامعتبر (غیر JSON) از ${label} دریافت شد.`);
+    }
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new Error(`ساختار JSON دریافتی از ${label} نامعتبر است.`);
+    }
+  };
+
   app.get("/api/divar/cities", async (req, res) => {
     try {
       const now = Date.now();
@@ -1031,7 +1045,7 @@ async function startServer() {
         });
         clearTimeout(timer);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const data: any = await r.json();
+        const data: any = await safeReadUpstreamJson(r, "شهرهای دیوار");
         const rankMap = new Map(MAJOR_CITY_ORDER.map((n, i) => [n, i]));
         const list = (Array.isArray(data?.cities) ? data.cities : [])
           .filter((c: any) => c && c.id && c.name)
@@ -1212,7 +1226,7 @@ async function startServer() {
           break;
         }
 
-        const data: any = await upstream.json();
+        const data: any = await safeReadUpstreamJson(upstream, "جستجوی دیوار");
         const widgets = Array.isArray(data?.list_widgets) ? data.list_widgets : [];
 
         for (const w of widgets) {
@@ -1369,7 +1383,7 @@ async function startServer() {
         });
       }
 
-      const data: any = await upstream.json();
+      const data: any = await safeReadUpstreamJson(upstream, "جزئیات آگهی دیوار");
       const sections: any[] = Array.isArray(data?.sections) ? data.sections : [];
 
       let title = String(data?.seo?.title || "").trim();
@@ -1887,6 +1901,24 @@ ${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : 
     } else {
       res.status(404).json({ error: "درخواست یافت نشد." });
     }
+  });
+
+  // Never let unmatched /api/* routes fall through to Vite/SPA index.html
+  app.use("/api", (req, res) => {
+    res.status(404).json({
+      error: `مسیر API یافت نشد: ${req.originalUrl}`,
+    });
+  });
+
+  // Ensure errors on /api/* (e.g. malformed JSON body) always return JSON, never HTML
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith("/api/") || req.path === "/api") {
+      const status = Number(err?.status || err?.statusCode || 500);
+      return res.status(status).json({
+        error: err?.message || "خطای داخلی سرور در پردازش درخواست",
+      });
+    }
+    next(err);
   });
 
   // Vite middleware (development only — dynamically imported so production needs zero devDependencies!)

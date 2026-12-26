@@ -1,0 +1,77 @@
+{
+  "callLogs": [],
+  "salaryAdvances": [
+    {
+      "id": 1,
+      "requesterName": "امیررضا محمودی",
+      "amount": 8000000,
+      "targetDate": "2026-07-20",
+      "reason": "پرداخت قسط بیمه بدنه خودرو شخصی و هزینه‌های درمانی خانواده",
+      "status": "PENDING",
+      "createdAt": "1405/03/25"
+    },
+    {
+      "id": 2,
+      "requesterName": "مریم اکبری",
+      "amount": 5000000,
+      "targetDate": "2026-07-18",
+      "reason": "پیش‌پرداخت اجاره‌بهای منزل مسکونی و تمدید قرارداد سالانه",
+      "status": "APPROVED",
+      "createdAt": "1405/03/20",
+      "notes": "مورد تایید است. از محل منابع تنخواه‌گردان دفتر مرکزی پرداخت شود."
+    },
+    {
+      "id": 3,
+      "requesterName": "سید رضا علوی",
+      "amount": 12000000,
+      "targetDate": "2026-07-16",
+      "reason": "خرید قطعات سخت‌افزاری کامپیوتر شخصی مورد استفاده در پروژه‌های شرکت",
+      "status": "REJECTED",
+      "createdAt": "1405/03/18",
+      "notes": "با عرض معذرت، به دلیل نداشتن سقف کارکرد ماهیانه کافی در این دوره امکان پذیر نیست."
+    },
+    {
+      "id": 4,
+      "requesterName": "محمد رضایی",
+      "amount": 6000000,
+      "targetDate": "2026-07-14",
+      "reason": "هزینه‌های ثبت‌نام فرزند در کلاس‌های تابستانی و تهیه تجهیزات ورزشی",
+      "status": "APPROVED",
+      "createdAt": "1405/03/15",
+      "notes": "توسط مدیریت عامل تایید شد."
+    }
+  ],
+  "leaveRequests": [
+    {
+      "id": 1,
+      "requesterName": "امیررضا محمودی",
+      "type": "DAILY",
+      "startDate": "2026-07-15",
+      "endDate": "2026-07-17",
+      "reason": "شرکت در مراسم سالگرد فوت پدربزرگ و سفر به شهرستان",
+      "status": "PENDING",
+      "createdAt": "1405/04/10"
+    },
+    {
+      "id": 2,
+      "requesterName": "مریم اکبری",
+      "type": "HOURLY",
+      "startDate": "2026-07-11",
+      "hours": 3,
+      "reason": "مراجعه به پزشک متخصص جهت پیگیری آزمایشات درمانی",
+      "status": "APPROVED",
+      "createdAt": "1405/04/05"
+    },
+    {
+      "id": 3,
+      "requesterName": "سید رضا علوی",
+      "type": "DAILY",
+      "startDate": "2026-07-01",
+      "endDate": "2026-07-02",
+      "reason": "امور اداری ثبت سند ملک مسکونی و حضور در دفترخانه",
+      "status": "REJECTED",
+      "createdAt": "1405/03/28"
+    }
+  ],
+  "passwordResetRequests": []
+}

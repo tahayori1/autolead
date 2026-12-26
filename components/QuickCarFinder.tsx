@@ -12,6 +12,7 @@ import {
 import { calculatePriceRecommendation } from '../utils/priceRecommendationEngine';
 import PriceRecommendationPanel from './PriceRecommendationPanel';
 import DivarListingDetailModal from './DivarListingDetailModal';
+import { parseJsonResponse } from '../utils/safeJson';
 import {
     Search,
     Car,
@@ -215,8 +216,11 @@ const QuickCarFinder: React.FC<QuickCarFinderProps> = ({
     // Load Iranian cities once
     useEffect(() => {
         let cancelled = false;
-        fetch('/api/divar/cities')
-            .then((r) => r.json())
+        fetch('/api/divar/cities', {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+        })
+            .then((r) => parseJsonResponse(r, 'دریافت شهرهای دیوار'))
             .then((data) => {
                 if (cancelled) return;
                 if (Array.isArray(data?.cities) && data.cities.length > 0) {
@@ -293,11 +297,11 @@ const QuickCarFinder: React.FC<QuickCarFinderProps> = ({
                 params.set('page', String(pageVal));
                 params.set('pages', '2');
 
-                const res = await fetch(`/api/divar/search?${params.toString()}`);
-                const data = await res.json();
-                if (!res.ok) {
-                    throw new Error(data?.error || `خطا در استعلام دیوار (${res.status})`);
-                }
+                const res = await fetch(`/api/divar/search?${params.toString()}`, {
+                    headers: { Accept: 'application/json' },
+                    cache: 'no-store',
+                });
+                const data = await parseJsonResponse(res, 'استعلام دیوار');
 
                 const newListings: DivarListing[] = Array.isArray(data.listings) ? data.listings : [];
                 if (append) {

@@ -2,7 +2,7 @@
 // Caches app shell & static assets for offline boot, plus network-first caching for safe GET API requests.
 
 const STATIC_CACHE = 'autolead-static-v2';
-const API_CACHE = 'autolead-api-v2';
+const API_CACHE = 'autolead-api-v3';
 const IMAGE_CACHE = 'autolead-images-v2';
 
 const APP_SHELL_URLS = [
@@ -22,6 +22,9 @@ const BYPASS_API_PATTERNS = [
   '/api/crm/status',
   '/api/crm/heartbeat',
   '/api/proxy-ai-chat',
+  '/api/divar/',
+  '/api/prices/sync-sources',
+  '/api/bama/',
   '/settings',
 ];
 
@@ -129,8 +132,14 @@ const networkFirstWithCacheFallback = async (request, cacheName, fallbackUrl, ta
   try {
     const networkResp = await fetch(request);
     if (networkResp && networkResp.ok && networkResp.status === 200 && networkResp.type !== 'opaque') {
-      const cache = await caches.open(cacheName);
-      cache.put(request, networkResp.clone()).catch(() => {});
+      const contentType = (networkResp.headers.get('content-type') || '').toLowerCase();
+      const shouldCache =
+        cacheName !== API_CACHE ||
+        (contentType.includes('application/json') && !contentType.includes('text/html'));
+      if (shouldCache) {
+        const cache = await caches.open(cacheName);
+        cache.put(request, networkResp.clone()).catch(() => {});
+      }
       return networkResp;
     }
     // On gateway/unavailable errors, fall back to cached copy if available

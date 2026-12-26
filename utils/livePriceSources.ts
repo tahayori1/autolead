@@ -4,6 +4,7 @@ import {
     LIVE_PRICE_SOURCES_SNAPSHOT,
 } from '../data/livePriceSourcesSnapshot';
 import type { ScrapedCarPrice } from '../types';
+import { parseJsonResponse } from './safeJson';
 
 export type PriceSourceKey =
     | 'khodro45'
@@ -197,12 +198,9 @@ export const syncLivePriceSources = async (
 ): Promise<LiveSyncResult> => {
     const res = await fetch(`/api/prices/sync-sources?source=${encodeURIComponent(source)}`, {
         headers: { Accept: 'application/json' },
+        cache: 'no-store',
     });
-    if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.error || `خطا در همگام‌سازی زنده مراجع قیمت (${res.status})`);
-    }
-    const data = await res.json();
+    const data = await parseJsonResponse(res, 'همگام‌سازی زنده مراجع قیمت');
     const items: ScrapedCarPrice[] = Array.isArray(data.prices) ? data.prices : [];
     const syncedAt: string = data.syncedAt || new Date().toISOString().replace('T', ' ').slice(0, 19);
     const counts: Record<string, number> = data.counts || {};

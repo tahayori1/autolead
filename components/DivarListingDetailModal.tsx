@@ -22,6 +22,7 @@ import {
     Navigation,
 } from 'lucide-react';
 import { formatTomanCompact, formatTomanFull } from '../utils/carPriceMerger';
+import { parseJsonResponse } from '../utils/safeJson';
 
 export interface DivarListingPreview {
     token: string;
@@ -98,12 +99,11 @@ const DivarListingDetailModal: React.FC<DivarListingDetailModalProps> = ({
         setImgFailed(false);
         setDetail(null);
 
-        fetch(`/api/divar/post/${encodeURIComponent(listing.token)}`)
-            .then(async (res) => {
-                const data = await res.json();
-                if (!res.ok) throw new Error(data?.error || `خطا در دریافت جزئیات (${res.status})`);
-                return data as DivarPostDetail;
-            })
+        fetch(`/api/divar/post/${encodeURIComponent(listing.token)}`, {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+        })
+            .then((res) => parseJsonResponse<DivarPostDetail>(res, 'دریافت جزئیات آگهی دیوار'))
             .then((data) => {
                 if (!cancelled) setDetail(data);
             })

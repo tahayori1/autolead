@@ -6,6 +6,7 @@ import {
     type BamaVehicleCategory,
 } from '../data/bamaReviewsCatalog';
 import type { Car } from '../types';
+import { parseJsonResponse } from './safeJson';
 
 const BAMA_LIVE_OVERRIDES_KEY = 'autolead_bama_live_overrides_v1';
 const BAMA_LAST_SYNC_KEY = 'autolead_bama_last_sync_meta_v1';
@@ -333,12 +334,11 @@ export const refreshBamaReviewLive = async (
     existingMeta?: Pick<BamaCarReviewRecord, 'slug' | 'brandKey' | 'brandGroup' | 'category' | 'aliases'>
 ): Promise<BamaCarReviewRecord> => {
     const endpoint = `/api/bama/refresh-review?url=${encodeURIComponent(reviewUrl)}`;
-    const response = await fetch(endpoint, { headers: { Accept: 'application/json' } });
-    if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData?.error || `خطای سرور در دریافت اطلاعات باما (${response.status})`);
-    }
-    const fresh = (await response.json()) as Partial<BamaCarReviewRecord>;
+    const response = await fetch(endpoint, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+    });
+    const fresh = await parseJsonResponse<Partial<BamaCarReviewRecord>>(response, 'دریافت اطلاعات باما');
     if (!fresh.fullName || !fresh.researchId) {
         throw new Error('پاسخ دریافتی از باما ناقص است.');
     }

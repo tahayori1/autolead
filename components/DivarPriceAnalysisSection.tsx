@@ -33,6 +33,7 @@ import {
     Sparkles,
 } from 'lucide-react';
 import type { ScrapedCarPrice, CarPriceStats } from '../types';
+import { parseJsonResponse } from '../utils/safeJson';
 import {
     mergeSimilarCarPrices,
     filterMergedCars,
@@ -169,8 +170,11 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
     // Fetch cities once
     useEffect(() => {
         let cancelled = false;
-        fetch('/api/divar/cities')
-            .then((r) => r.json())
+        fetch('/api/divar/cities', {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+        })
+            .then((r) => parseJsonResponse(r, 'دریافت شهرهای دیوار'))
             .then((d) => {
                 if (!cancelled && Array.isArray(d?.cities) && d.cities.length > 0) {
                     setCities(d.cities);
@@ -233,9 +237,11 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
                 if (yMinVal) params.set('yearMin', faToEnDigits(yMinVal));
                 if (yMaxVal) params.set('yearMax', faToEnDigits(yMaxVal));
 
-                const res = await fetch(`/api/divar/search?${params.toString()}`);
-                const data = await res.json();
-                if (!res.ok) throw new Error(data?.error || `خطا در استعلام (${res.status})`);
+                const res = await fetch(`/api/divar/search?${params.toString()}`, {
+                    headers: { Accept: 'application/json' },
+                    cache: 'no-store',
+                });
+                const data = await parseJsonResponse(res, 'تحلیل زنده دیوار');
 
                 setListings(Array.isArray(data.listings) ? data.listings : []);
                 setStats(data.stats || null);
