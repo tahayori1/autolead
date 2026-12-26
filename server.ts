@@ -824,6 +824,10 @@ async function startServer() {
                   const cleaned = faToEn(s).replace(/[^\d.]/g, "");
                   const num = Number(cleaned);
                   if (!Number.isFinite(num) || num <= 0) return 0;
+                  // Skip model-year numbers (e.g. 2024, 2025, 1404) placed in the first numeric column
+                  if (Number.isInteger(num) && ((num >= 1995 && num <= 2028) || (num >= 1375 && num <= 1407))) {
+                    return 0;
+                  }
                   return num < 500_000 ? Math.round(num * 1_000_000) : Math.round(num);
                 };
                 const factory = parseMillion(cells[1]);
@@ -939,6 +943,500 @@ async function startServer() {
     });
 
     res.json({ syncedAt: capturedAt, counts, errors, prices });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Live Divar Iranian Car Listing & Price Inquiry Proxy
+  // Fixed upstream host: https://api.divar.ir (strict parameter & URL validation)
+  // ---------------------------------------------------------------------------
+  const MAJOR_CITY_ORDER = [
+    "تهران", "کرج", "مشهد", "اصفهان", "شیراز", "تبریز", "اهواز", "قم",
+    "کرمانشاه", "ارومیه", "رشت", "زاهدان", "همدان", "کرمان", "یزد", "اردبیل",
+    "بندرعباس", "اراک", "ساری", "گرگان", "قزوین", "سنندج", "خرم‌آباد",
+    "بوشهر", "زنجان", "بیرجند", "بجنورد", "سمنان", "شهرکرد", "یاسوج", "ایلام",
+    "کاشان", "نیشابور", "بابل", "آمل", "قائم‌شهر", "دزفول", "آبادان", "اسلام‌شهر",
+  ];
+
+  let cachedDivarCities: Array<{ id: string; name: string; slug: string }> | null = null;
+  let cachedDivarCitiesAt = 0;
+
+  const divarFaToEn = (s: unknown) =>
+    String(s || "")
+      .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+
+  const parseDivarToman = (text: string): number | null => {
+    if (!text || !text.includes("تومان")) return null;
+    const cleaned = divarFaToEn(text).replace(/[٬,\s]/g, "");
+    const m = cleaned.match(/(\d{7,13})/);
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n >= 10_000_000 && n <= 300_000_000_000 ? Math.round(n) : null;
+  };
+
+  const parseDivarMileage = (text: string): { km: number | null; isZero: boolean } => {
+    const t = String(text || "");
+    const norm = divarFaToEn(t).replace(/[٬,\s]/g, "");
+    if (/صفر|خشک/.test(t) || /0کیلومتر/.test(norm) || norm === "0") {
+      return { km: 0, isZero: true };
+    }
+    const m = norm.match(/(\d{1,7})کیلومتر/);
+    if (m) {
+      const km = Number(m[1]);
+      if (Number.isFinite(km) && km >= 0 && km <= 3_000_000) {
+        return { km, isZero: km === 0 };
+      }
+    }
+    return { km: null, isZero: false };
+  };
+
+  const extractDivarYear = (title: string): string | null => {
+    const norm = divarFaToEn(title);
+    const fullMatch = norm.match(/(?:^|[^\d])(13[789]\d|140[0-6]|20[012]\d)(?:[^\d]|$)/);
+    if (fullMatch) return fullMatch[1];
+    const shortMatch = norm.match(/(?:مدل|م)\s*(9\d|0\d|40[0-6])(?:[^\d]|$)/);
+    if (shortMatch) {
+      const v = shortMatch[1];
+      if (v.length === 3 && v.startsWith("40")) return `1${v}`;
+      if (v.length === 2) return v.startsWith("9") ? `13${v}` : `14${v}`;
+    }
+    return null;
+  };
+
+  const safeDivarImageUrl = (raw: unknown): string => {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    try {
+      const u = new URL(s);
+      if (u.protocol !== "https:") return "";
+      if (!u.hostname.endsWith("divarcdn.com") && !u.hostname.endsWith("divar.ir")) return "";
+      return u.toString();
+    } catch {
+      return "";
+    }
+  };
+
+  app.get("/api/divar/cities", async (req, res) => {
+    try {
+      const now = Date.now();
+      if (!cachedDivarCities || now - cachedDivarCitiesAt > 12 * 60 * 60 * 1000) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 12000);
+        const r = await fetch("https://api.divar.ir/v8/places/cities", {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          },
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data: any = await r.json();
+        const rankMap = new Map(MAJOR_CITY_ORDER.map((n, i) => [n, i]));
+        const list = (Array.isArray(data?.cities) ? data.cities : [])
+          .filter((c: any) => c && c.id && c.name)
+          .map((c: any) => ({
+            id: String(c.id),
+            name: String(c.name).trim(),
+            slug: String(c.slug || "").trim(),
+          }));
+        list.sort((a: any, b: any) => {
+          const ra = rankMap.has(a.name) ? (rankMap.get(a.name) as number) : 9999;
+          const rb = rankMap.has(b.name) ? (rankMap.get(b.name) as number) : 9999;
+          if (ra !== rb) return ra - rb;
+          return a.name.localeCompare(b.name, "fa-IR");
+        });
+        cachedDivarCities = list;
+        cachedDivarCitiesAt = now;
+      }
+
+      const q = String(req.query.q || "").trim().toLowerCase();
+      const filtered = q
+        ? cachedDivarCities.filter(
+            (c) => c.name.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q)
+          )
+        : cachedDivarCities;
+
+      res.json({
+        cities: filtered.slice(0, q ? 80 : 1200),
+        total: cachedDivarCities.length,
+      });
+    } catch (err: any) {
+      console.error("Divar cities error:", err?.message || err);
+      // Fallback major city list when upstream is briefly unreachable
+      res.status(502).json({
+        error: "خطا در دریافت فهرست شهرهای دیوار",
+        cities: [
+          { id: "1", name: "تهران", slug: "tehran" },
+          { id: "2", name: "کرج", slug: "karaj" },
+          { id: "3", name: "مشهد", slug: "mashhad" },
+          { id: "4", name: "اصفهان", slug: "isfahan" },
+          { id: "6", name: "شیراز", slug: "shiraz" },
+          { id: "5", name: "تبریز", slug: "tabriz" },
+          { id: "7", name: "اهواز", slug: "ahvaz" },
+        ],
+      });
+    }
+  });
+
+  const divarSearchCache = new Map<string, { at: number; payload: any }>();
+
+  app.get("/api/divar/search", async (req, res) => {
+    try {
+      const q = String(req.query.q || "").trim().slice(0, 120);
+      const cityId = String(req.query.cityId || "all").trim();
+      const condition = String(req.query.condition || "all").trim(); // all | zero | used
+      const parseIntOpt = (val: unknown, min: number, max: number): number | null => {
+        const s = divarFaToEn(val).replace(/[^\d]/g, "");
+        if (!s) return null;
+        const n = Number(s);
+        if (!Number.isFinite(n) || n < min || n > max) return null;
+        return Math.round(n);
+      };
+      const yearMin = parseIntOpt(req.query.yearMin, 1360, 1407);
+      const yearMax = parseIntOpt(req.query.yearMax, 1360, 1407);
+      const mileageMin = parseIntOpt(req.query.mileageMin, 0, 2_000_000);
+      const mileageMax = parseIntOpt(req.query.mileageMax, 0, 2_000_000);
+      const pagesToFetch = Math.min(Math.max(parseIntOpt(req.query.pages, 1, 3) || 2, 1), 3);
+      const startPage = Math.min(Math.max(parseIntOpt(req.query.page, 1, 10) || 1, 1), 10);
+
+      if (cityId !== "all" && !/^\d{1,6}$/.test(cityId)) {
+        return res.status(400).json({ error: "شناسه شهر نامعتبر است." });
+      }
+      if (!["all", "zero", "used"].includes(condition)) {
+        return res.status(400).json({ error: "وضعیت کارکرد نامعتبر است." });
+      }
+
+      const cacheKey = JSON.stringify({
+        q, cityId, condition, yearMin, yearMax, mileageMin, mileageMax, startPage, pagesToFetch,
+      });
+      const cached = divarSearchCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < 45_000) {
+        return res.json(cached.payload);
+      }
+
+      const formData: Record<string, any> = {
+        category: { str: { value: "light" } },
+      };
+
+      if (condition === "zero") {
+        formData.usage = { number_range: { maximum: 0 } };
+      } else if (condition === "used") {
+        const range: Record<string, number> = { minimum: Math.max(1, mileageMin ?? 1) };
+        if (mileageMax !== null && mileageMax >= range.minimum) range.maximum = mileageMax;
+        formData.usage = { number_range: range };
+      } else if (mileageMin !== null || mileageMax !== null) {
+        const range: Record<string, number> = {};
+        if (mileageMin !== null) range.minimum = mileageMin;
+        if (mileageMax !== null) range.maximum = mileageMax;
+        formData.usage = { number_range: range };
+      }
+
+      if (yearMin !== null || yearMax !== null) {
+        const yrRange: Record<string, number> = {};
+        if (yearMin !== null) yrRange.minimum = yearMin;
+        if (yearMax !== null) yrRange.maximum = yearMax;
+        formData.production_year = { number_range: yrRange };
+      }
+
+      const listings: Array<{
+        token: string;
+        title: string;
+        url: string;
+        imageUrl: string;
+        imageCount: number;
+        priceText: string;
+        priceToman: number | null;
+        mileageText: string;
+        mileageKm: number | null;
+        isZero: boolean;
+        year: string | null;
+        city: string;
+        district: string;
+        sellerInfo: string;
+        isShowroom: boolean;
+        badge: string;
+      }> = [];
+
+      const seenTokens = new Set<string>();
+      let paginationData: any = {
+        "@type": "type.googleapis.com/post_list.PaginationData",
+        page: startPage,
+      };
+      let hasNextPage = false;
+
+      for (let i = 0; i < pagesToFetch; i++) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 14000);
+        const body = {
+          city_ids: cityId === "all" ? [] : [cityId],
+          pagination_data: paginationData,
+          search_data: {
+            form_data: { data: formData },
+            ...(q ? { query: q } : {}),
+          },
+        };
+        const upstream = await fetch("https://api.divar.ir/v8/postlist/w/search", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.8",
+          },
+          body: JSON.stringify(body),
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+
+        if (!upstream.ok) {
+          if (i === 0) {
+            return res.status(upstream.status).json({
+              error: `دیوار پاسخ ناموفق برگرداند (HTTP ${upstream.status}).`,
+            });
+          }
+          break;
+        }
+
+        const data: any = await upstream.json();
+        const widgets = Array.isArray(data?.list_widgets) ? data.list_widgets : [];
+
+        for (const w of widgets) {
+          if (w?.widget_type !== "POST_ROW" || !w?.data) continue;
+          const d = w.data;
+          const token = String(d?.action?.payload?.token || "").trim();
+          if (!token || !/^[a-zA-Z0-9_-]{4,24}$/.test(token) || seenTokens.has(token)) continue;
+          seenTokens.add(token);
+
+          const title = String(d.title || "").trim();
+          const priceText = String(d.middle_description_text || "توافقی").trim();
+          const mileageText = String(d.top_description_text || "").trim();
+          const sellerInfo = String(d.bottom_description_text || "").trim();
+          const webInfo = d?.action?.payload?.web_info || {};
+          const { km, isZero } = parseDivarMileage(mileageText);
+
+          listings.push({
+            token,
+            title,
+            url: `https://divar.ir/v/${token}`,
+            imageUrl: safeDivarImageUrl(d.image_url),
+            imageCount: Number(d.image_count || (d.image_url ? 1 : 0)),
+            priceText,
+            priceToman: parseDivarToman(priceText),
+            mileageText,
+            mileageKm: km,
+            isZero,
+            year: extractDivarYear(title),
+            city: String(webInfo.city_persian || "").trim(),
+            district: String(webInfo.district_persian || "").trim(),
+            sellerInfo,
+            isShowroom: sellerInfo.includes("نمایشگاه"),
+            badge: String(d.red_text || "").trim(),
+          });
+        }
+
+        hasNextPage = Boolean(data?.pagination?.has_next_page && data?.pagination?.data);
+        if (!hasNextPage) break;
+        paginationData = data.pagination.data;
+      }
+
+      // Compute robust stats (reject installment/down-payment outliers < 150M or far from median)
+      const numericPrices = listings
+        .map((l) => l.priceToman)
+        .filter((v): v is number => typeof v === "number" && v >= 150_000_000)
+        .sort((a, b) => a - b);
+
+      const calcMed = (arr: number[]) => {
+        if (arr.length === 0) return 0;
+        const mid = Math.floor(arr.length / 2);
+        return arr.length % 2 === 0 ? Math.round((arr[mid - 1] + arr[mid]) / 2) : arr[mid];
+      };
+
+      const rawMedian = calcMed(numericPrices);
+      const cleanPrices =
+        numericPrices.length >= 5 && rawMedian > 0
+          ? numericPrices.filter((v) => v >= rawMedian * 0.4 && v <= rawMedian * 2.5)
+          : numericPrices;
+      const finalPrices = cleanPrices.length > 0 ? cleanPrices : numericPrices;
+
+      const payload = {
+        query: q,
+        cityId,
+        condition,
+        yearMin,
+        yearMax,
+        mileageMin,
+        mileageMax,
+        fetchedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+        hasNextPage,
+        nextPage: startPage + pagesToFetch,
+        stats: {
+          totalListings: listings.length,
+          pricedListings: numericPrices.length,
+          cleanListings: finalPrices.length,
+          minToman: finalPrices.length ? finalPrices[0] : 0,
+          maxToman: finalPrices.length ? finalPrices[finalPrices.length - 1] : 0,
+          avgToman: finalPrices.length
+            ? Math.round(finalPrices.reduce((s, v) => s + v, 0) / finalPrices.length)
+            : 0,
+          medianToman: calcMed(finalPrices),
+          p25Toman: finalPrices.length ? finalPrices[Math.floor(finalPrices.length * 0.25)] : 0,
+          p75Toman: finalPrices.length ? finalPrices[Math.floor(finalPrices.length * 0.75)] : 0,
+        },
+        listings,
+      };
+
+      // Bound cache size
+      if (divarSearchCache.size > 120) {
+        const oldestKey = divarSearchCache.keys().next().value;
+        if (oldestKey) divarSearchCache.delete(oldestKey);
+      }
+      divarSearchCache.set(cacheKey, { at: Date.now(), payload });
+
+      res.json(payload);
+    } catch (err: any) {
+      console.error("Divar search error:", err?.message || err);
+      res.status(502).json({
+        error: "خطا در استعلام زنده از سایت دیوار. لطفاً چند لحظه بعد دوباره تلاش کنید.",
+      });
+    }
+  });
+
+  const divarPostDetailCache = new Map<string, { at: number; payload: any }>();
+
+  app.get("/api/divar/post/:token", async (req, res) => {
+    try {
+      const token = String(req.params.token || "").trim();
+      if (!/^[a-zA-Z0-9_-]{4,24}$/.test(token)) {
+        return res.status(400).json({ error: "شناسه آگهی دیوار نامعتبر است." });
+      }
+
+      const cached = divarPostDetailCache.get(token);
+      if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+        return res.json(cached.payload);
+      }
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 14000);
+      const upstream = await fetch(`https://api.divar.ir/v8/posts-v2/web/${token}`, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.8",
+        },
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+
+      if (upstream.status === 404) {
+        return res.status(404).json({ error: "این آگهی در دیوار حذف شده یا منقضی شده است." });
+      }
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({
+          error: `دیوار پاسخ ناموفق برگرداند (HTTP ${upstream.status}).`,
+        });
+      }
+
+      const data: any = await upstream.json();
+      const sections: any[] = Array.isArray(data?.sections) ? data.sections : [];
+
+      let title = String(data?.seo?.title || "").trim();
+      let subtitle = "";
+      let description = "";
+      const images: string[] = [];
+      const seenImgs = new Set<string>();
+      const highlights: Array<{ title: string; value: string }> = [];
+      const specs: Array<{ title: string; value: string }> = [];
+      const scores: Array<{ title: string; value: string; percent?: number }> = [];
+      const tags: string[] = [];
+
+      for (const sec of sections) {
+        const widgets: any[] = Array.isArray(sec?.widgets) ? sec.widgets : [];
+        for (const w of widgets) {
+          const wt = w?.widget_type;
+          const d = w?.data || {};
+
+          if (wt === "LEGEND_TITLE_ROW") {
+            if (d.title) title = String(d.title).trim();
+            if (d.subtitle) subtitle = String(d.subtitle).trim();
+          } else if (wt === "DESCRIPTION_ROW" && d.text) {
+            description = description
+              ? `${description}\n${String(d.text).trim()}`
+              : String(d.text).trim();
+          } else if (wt === "IMAGE_CAROUSEL" && Array.isArray(d.items)) {
+            for (const item of d.items) {
+              const safeUrl = safeDivarImageUrl(
+                item?.image?.url || item?.image?.thumbnail_url || ""
+              );
+              if (safeUrl && !seenImgs.has(safeUrl)) {
+                seenImgs.add(safeUrl);
+                images.push(safeUrl);
+              }
+            }
+          } else if (wt === "GROUP_INFO_ROW" && Array.isArray(d.items)) {
+            for (const it of d.items) {
+              const k = String(it?.title || "").trim();
+              const v = String(it?.value || "").trim();
+              if (k && v) highlights.push({ title: k, value: v });
+            }
+          } else if (wt === "UNEXPANDABLE_ROW") {
+            const k = String(d?.title || "").trim();
+            const v = String(d?.value || "").trim();
+            if (k && v) specs.push({ title: k, value: v });
+          } else if (wt === "SCORE_ROW") {
+            const k = String(d?.title || "").trim();
+            const v = String(d?.score_text || d?.value || "").trim();
+            if (k && (v || typeof d?.percentage_score === "number")) {
+              scores.push({
+                title: k,
+                value: v || `${d.percentage_score}٪`,
+                percent:
+                  typeof d?.percentage_score === "number" ? d.percentage_score : undefined,
+              });
+            }
+          } else if (wt === "WRAPPER_ROW" && Array.isArray(d?.chip_list?.chips)) {
+            for (const chip of d.chip_list.chips) {
+              const txt = String(chip?.text || "").trim();
+              if (txt && !tags.includes(txt)) tags.push(txt);
+            }
+          }
+        }
+      }
+
+      const priceRow = specs.find((s) => s.title.includes("قیمت"));
+      const priceText = priceRow?.value || "";
+      const priceToman = parseDivarToman(priceText);
+
+      const payload = {
+        token,
+        url: `https://divar.ir/v/${token}`,
+        title,
+        subtitle,
+        city: String(data?.city?.persian || data?.city?.name || "").trim(),
+        description,
+        images,
+        highlights,
+        specs,
+        scores,
+        tags: tags.slice(0, 12),
+        priceText,
+        priceToman,
+        fetchedAt: new Date().toISOString().replace("T", " ").slice(0, 19),
+      };
+
+      if (divarPostDetailCache.size > 200) {
+        const oldest = divarPostDetailCache.keys().next().value;
+        if (oldest) divarPostDetailCache.delete(oldest);
+      }
+      divarPostDetailCache.set(token, { at: Date.now(), payload });
+
+      res.json(payload);
+    } catch (err: any) {
+      console.error("Divar post detail error:", err?.message || err);
+      res.status(502).json({
+        error: "خطا در دریافت مشخصات کامل آگهی از دیوار.",
+      });
+    }
   });
 
   // CRM Active Views & Locks Storage

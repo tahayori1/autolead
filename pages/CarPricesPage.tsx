@@ -14,6 +14,12 @@ import DivarPriceAnalysisSection from '../components/DivarPriceAnalysisSection';
 import { CarArbitrageSection } from '../components/CarArbitrageSection';
 import { getBrandPriority } from '../utils/kermanMotorResources';
 import LivePriceSourcesBar from '../components/LivePriceSourcesBar';
+import QuickCarFinder from '../components/QuickCarFinder';
+import {
+    mergeSimilarCarPrices,
+    formatTomanCompact,
+    getPriceInToman,
+} from '../utils/carPriceMerger';
 import {
     PRICE_SOURCES_REGISTRY,
     getEffectiveLiveSourcePrices,
@@ -193,8 +199,9 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
     const [syncingSourceTarget, setSyncingSourceTarget] = useState<'all' | PriceSourceKey | null>(null);
     const [sourceSyncFeedback, setSourceSyncFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
     
-    // Main Navigation Tab (Default is 'divar_prices' per user request)
-    const [activeMainTab, setActiveMainTab] = useState<'market_cards' | 'divar_prices' | 'sales_assistant' | 'arbitrage'>('divar_prices');
+    // Main Navigation Tab
+    const [activeMainTab, setActiveMainTab] = useState<'quick_finder' | 'market_cards' | 'divar_prices' | 'sales_assistant' | 'arbitrage'>('quick_finder');
+    const [mergeSimilarRows, setMergeSimilarRows] = useState<boolean>(true);
     const [divarRefreshTrigger, setDivarRefreshTrigger] = useState<number>(0);
 
     // Auto Refresh State
@@ -418,12 +425,35 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
         return () => clearInterval(intervalId);
     }, [refreshInterval, fetchAllData]);
 
+    const mergedCarGroups = useMemo(() => mergeSimilarCarPrices(prices), [prices]);
+
     const tableData = useMemo((): TableRow[] => {
+        if (mergeSimilarRows) {
+            return mergedCarGroups.map((group) => {
+                const sourcePrices: Record<string, number> = {};
+                for (const q of group.allQuotes) {
+                    if (!sourcePrices[q.sourceName] || q.status !== 'کارخانه') {
+                        sourcePrices[q.sourceName] = q.priceToman;
+                    }
+                }
+                const numericPrices = Object.values(sourcePrices).filter((p) => p > 0);
+                const row: Partial<TableRow> = {
+                    model_name: group.displayName,
+                    minPrice: numericPrices.length > 0 ? Math.min(...numericPrices) : 0,
+                    maxPrice: numericPrices.length > 0 ? Math.max(...numericPrices) : 0,
+                };
+                sources.forEach((source) => {
+                    row[source] = sourcePrices[source] ?? 0;
+                });
+                return row as TableRow;
+            });
+        }
+
         const groupedByModel = prices.reduce((acc, price) => {
             if (!acc[price.model_name]) {
                 acc[price.model_name] = {};
             }
-            acc[price.model_name][price.source_name] = price.price_rial;
+            acc[price.model_name][price.source_name] = getPriceInToman(price);
             return acc;
         }, {} as Record<string, Record<string, number>>);
 
@@ -441,7 +471,7 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
             });
             return row as TableRow;
         });
-    }, [prices, sources]);
+    }, [prices, sources, mergeSimilarRows, mergedCarGroups]);
 
     const sortedTableData = useMemo(() => {
         if (!sortConfig.key) return tableData;
@@ -1466,63 +1496,91 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
         if (sortedTableData.length === 0) return <p className="text-center text-slate-500 py-10">هیچ قیمتی یافت نشد.</p>;
 
         return (
-            <div className="overflow-x-auto rounded-lg shadow-md border border-slate-200 dark:border-slate-700" style={{maxHeight: '70vh'}}>
-                <table className="w-full text-sm text-right text-slate-600 dark:text-slate-300 border-collapse">
-                    <thead className="text-xs text-slate-700 bg-slate-100 dark:bg-slate-800">
-                        <tr>
-                            <SortableHeader title="مدل خودرو" sortKey="model_name" className="sticky left-0 bg-slate-200 dark:bg-slate-900 z-20" />
-                            {sources.map(source => (
-                                <SortableHeader key={source} title={source} sortKey={source} />
-                            ))}
-                        </tr>
-                    </thead>
-                    <tbody className="bg-white dark:bg-slate-800">
-                        {sortedTableData.map((row, index) => {
-                            const rowBg = index % 2 === 0 ? 'bg-white dark:bg-slate-800' : 'bg-slate-50 dark:bg-slate-800/50';
-                            return (
-                                <tr key={row.model_name} className={`${rowBg}`}>
-                                    <td className={`px-4 py-3 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap sticky left-0 z-10 border-b border-slate-200 dark:border-slate-700 ${rowBg}`}>
-                                        {row.model_name}
-                                    </td>
-                                    {sources.map(source => {
-                                        const price = row[source] as number;
-                                        const modelRow = prices.find(p => p.model_name === row.model_name && p.source_name === source);
-                                        const isStale = modelRow ? isOlderThan24Hours(modelRow.captured_at) : false;
-                                        
-                                        let cellClasses = 'px-4 py-3 text-center border-b border-slate-200 dark:border-slate-700 transition-colors duration-200 font-mono';
-                                        
-                                        if (price > 0 && row.minPrice !== row.maxPrice) {
-                                            if (price === row.minPrice) {
-                                                cellClasses += ' bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-300 font-bold';
-                                            } else if (price === row.maxPrice) {
-                                                cellClasses += ' bg-red-50 dark:bg-red-900/20 text-red-800 dark:text-red-300 font-bold';
-                                            }
-                                        }
+            <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl px-4 py-2.5 shadow-xs">
+                    <div className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                        <Layers className="w-4 h-4 text-indigo-500" />
+                        {mergeSimilarRows ? (
+                            <span>
+                                نمایش ادغام‌شده: <strong>{sortedTableData.length.toLocaleString('fa-IR')}</strong> خودروی یکتا (ادغام از {prices.length.toLocaleString('fa-IR')} قیمت خام — مبالغ به <strong>تومان</strong>)
+                            </span>
+                        ) : (
+                            <span>
+                                نمایش خام: <strong>{sortedTableData.length.toLocaleString('fa-IR')}</strong> ردیف (مبالغ به <strong>تومان</strong>)
+                            </span>
+                        )}
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setMergeSimilarRows((v) => !v)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black border transition cursor-pointer ${
+                            mergeSimilarRows
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
+                        }`}
+                    >
+                        {mergeSimilarRows ? 'مشاهده ردیف‌های خام' : 'ادغام خودروهای مشابه'}
+                    </button>
+                </div>
 
-                                        return (
-                                            <td key={source} className={cellClasses}>
-                                                <div className="flex items-center justify-center gap-1">
-                                                    {price > 0 ? (
-                                                        <>
-                                                            <span>{price.toLocaleString('fa-IR')}</span>
-                                                            {isStale && (
-                                                                <span title="بیش از ۲۴ ساعت از آخرین بروزرسانی گذشته است">
-                                                                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                                                                </span>
-                                                            )}
-                                                        </>
-                                                    ) : (
-                                                        <span className="text-slate-400 dark:text-slate-600">-</span>
-                                                    )}
-                                                </div>
-                                            </td>
-                                        );
-                                    })}
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                <div className="overflow-x-auto rounded-lg shadow-md border border-slate-200 dark:border-slate-700" style={{maxHeight: '70vh'}}>
+                    <table className="w-full text-sm text-right text-slate-600 dark:text-slate-300 border-collapse">
+                        <thead className="text-xs text-slate-700 bg-slate-100 dark:bg-slate-800">
+                            <tr>
+                                <SortableHeader title="مدل خودرو" sortKey="model_name" className="sticky left-0 bg-slate-200 dark:bg-slate-900 z-20" />
+                                {sources.map(source => (
+                                    <SortableHeader key={source} title={source} sortKey={source} />
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white dark:bg-slate-800">
+                            {sortedTableData.map((row, index) => {
+                                const rowBg = index % 2 === 0 ? 'bg-white dark:bg-slate-800' : 'bg-slate-50 dark:bg-slate-800/50';
+                                return (
+                                    <tr key={row.model_name} className={`${rowBg}`}>
+                                        <td className={`px-4 py-3 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap sticky left-0 z-10 border-b border-slate-200 dark:border-slate-700 ${rowBg}`}>
+                                            {row.model_name}
+                                        </td>
+                                        {sources.map(source => {
+                                            const price = row[source] as number;
+                                            const modelRow = prices.find(p => p.model_name === row.model_name && p.source_name === source);
+                                            const isStale = modelRow ? isOlderThan24Hours(modelRow.captured_at) : false;
+                                            
+                                            let cellClasses = 'px-4 py-3 text-center border-b border-slate-200 dark:border-slate-700 transition-colors duration-200 font-mono whitespace-nowrap';
+                                            
+                                            if (price > 0 && row.minPrice !== row.maxPrice) {
+                                                if (price === row.minPrice) {
+                                                    cellClasses += ' bg-green-50 dark:bg-green-900/20 text-green-800 dark:text-green-300 font-bold';
+                                                } else if (price === row.maxPrice) {
+                                                    cellClasses += ' bg-red-50 dark:bg-red-900/20 text-red-800 dark:text-red-300 font-bold';
+                                                }
+                                            }
+
+                                            return (
+                                                <td key={source} className={cellClasses}>
+                                                    <div className="flex items-center justify-center gap-1">
+                                                        {price > 0 ? (
+                                                            <>
+                                                                <span title={`${price.toLocaleString('fa-IR')} تومان`}>{formatTomanCompact(price)}</span>
+                                                                {isStale && (
+                                                                    <span title="بیش از ۲۴ ساعت از آخرین بروزرسانی گذشته است">
+                                                                        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                                                    </span>
+                                                                )}
+                                                            </>
+                                                        ) : (
+                                                            <span className="text-slate-400 dark:text-slate-600">-</span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            );
+                                        })}
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         );
     };
@@ -1531,7 +1589,20 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
         <>
             <main className="container mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
                 {/* Tab Navigation Selector */}
-                <div className="flex flex-wrap p-1.5 bg-slate-100 dark:bg-slate-900/60 rounded-2xl max-w-4xl border border-slate-200/50 dark:border-slate-800/40 gap-1">
+                <div className="flex flex-wrap p-1.5 bg-slate-100 dark:bg-slate-900/60 rounded-2xl max-w-5xl border border-slate-200/50 dark:border-slate-800/40 gap-1">
+                    <button
+                        type="button"
+                        onClick={() => setActiveMainTab('quick_finder')}
+                        className={`flex-1 min-w-[165px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                            activeMainTab === 'quick_finder'
+                                ? 'bg-gradient-to-r from-indigo-600 to-rose-600 text-white shadow-md shadow-indigo-200 dark:shadow-none'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
+                        }`}
+                    >
+                        <Search className="w-4 h-4" />
+                        <span>جستجوی سریع و دیوار</span>
+                    </button>
+
                     <button
                         type="button"
                         onClick={() => {
@@ -1541,20 +1612,20 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
                                 setActiveMainTab('divar_prices');
                             }
                         }}
-                        className={`flex-1 min-w-[150px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                        className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
                             activeMainTab === 'divar_prices'
                                 ? 'bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-md shadow-rose-200 dark:shadow-none'
                                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
                         }`}
                     >
                         <TrendingUp className="w-4 h-4" />
-                        <span>قیمت دیوار (نمای پیش‌فرض) 📱</span>
+                        <span>تحلیل قیمت دیوار 📱</span>
                     </button>
 
                     <button
                         type="button"
                         onClick={() => setActiveMainTab('arbitrage')}
-                        className={`flex-1 min-w-[170px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                        className={`flex-1 min-w-[160px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
                             activeMainTab === 'arbitrage'
                                 ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-200 dark:shadow-none'
                                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
@@ -1580,7 +1651,7 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
                     <button
                         type="button"
                         onClick={() => setActiveMainTab('sales_assistant')}
-                        className={`flex-1 min-w-[150px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                        className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
                             activeMainTab === 'sales_assistant'
                                 ? 'bg-gradient-to-r from-indigo-600 to-indigo-700 text-white shadow-md shadow-indigo-200 dark:shadow-none'
                                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
@@ -1592,7 +1663,13 @@ const CarPricesPage: React.FC<CarPricesPageProps> = () => {
                 </div>
 
                 {/* Conditional Tab Rendering */}
-                {activeMainTab === 'sales_assistant' ? (
+                {activeMainTab === 'quick_finder' ? (
+                    <QuickCarFinder
+                        prices={prices}
+                        onSelectApprovedPrice={handleSelectAsApprovedPrice}
+                        showToast={showToast}
+                    />
+                ) : activeMainTab === 'sales_assistant' ? (
                     <SalesManagerPriceAssistant
                         groupedCards={groupedModelCards}
                         allPrices={prices}
