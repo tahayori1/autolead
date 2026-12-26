@@ -17,6 +17,9 @@ import {
     Building2,
     User,
     Loader2,
+    Phone,
+    MessageSquare,
+    Navigation,
 } from 'lucide-react';
 import { formatTomanCompact, formatTomanFull } from '../utils/carPriceMerger';
 
@@ -42,12 +45,22 @@ interface DivarPostDetail {
     title: string;
     subtitle: string;
     city: string;
+    sellerType?: 'personal' | 'showroom';
     description: string;
     images: string[];
     highlights: Array<{ title: string; value: string }>;
     specs: Array<{ title: string; value: string }>;
     scores: Array<{ title: string; value: string; percent?: number }>;
     tags: string[];
+    contact?: {
+        phones: string[];
+        socialHandles: string[];
+        showroomName: string;
+        addressHint: string;
+        chatEnabled: boolean;
+        phoneAvailable: boolean;
+        location: { lat: number; lng: number } | null;
+    };
     priceText: string;
     priceToman: number | null;
 }
@@ -157,6 +170,15 @@ const DivarListingDetailModal: React.FC<DivarListingDetailModalProps> = ({
         Boolean(detail?.scores?.length) ||
         Boolean(detail?.description);
 
+    const handleCopyText = async (text: string, msg: string) => {
+        try {
+            await navigator.clipboard.writeText(text);
+            showToast?.(msg, 'success');
+        } catch {
+            showToast?.('امکان کپی وجود نداشت', 'error');
+        }
+    };
+
     const handleCopyLink = async () => {
         try {
             await navigator.clipboard.writeText(displayUrl);
@@ -167,6 +189,10 @@ const DivarListingDetailModal: React.FC<DivarListingDetailModalProps> = ({
             showToast?.('امکان کپی لینک وجود نداشت', 'error');
         }
     };
+
+    const isShowroomSeller =
+        detail?.sellerType ? detail.sellerType === 'showroom' : Boolean(listing.isShowroom);
+    const contactInfo = detail?.contact;
 
     const modalNode = (
         <div
@@ -310,12 +336,12 @@ const DivarListingDetailModal: React.FC<DivarListingDetailModalProps> = ({
                                 </div>
                                 <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-600 dark:text-slate-300 pt-2.5 border-t border-rose-200/60 dark:border-rose-800/50">
                                     <span className="flex items-center gap-1.5">
-                                        {listing.isShowroom ? (
+                                        {isShowroomSeller ? (
                                             <Building2 className="w-4 h-4 text-indigo-500 shrink-0" />
                                         ) : (
                                             <User className="w-4 h-4 text-emerald-500 shrink-0" />
                                         )}
-                                        {listing.isShowroom ? 'نمایشگاه خودرو' : 'آگهی شخصی'}
+                                        {isShowroomSeller ? 'نمایشگاه خودرو' : 'فروشنده شخصی'}
                                     </span>
                                     {listing.mileageText && (
                                         <span className="flex items-center gap-1.5">
@@ -419,6 +445,162 @@ const DivarListingDetailModal: React.FC<DivarListingDetailModalProps> = ({
                             )}
                         </div>
                     </div>
+
+                    {/* Separated Contact Information Section */}
+                    {detail && (
+                        <section className="w-full min-w-0 space-y-2.5 pt-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-1.5">
+                                    <Phone className="w-4 h-4 text-emerald-600 shrink-0" />
+                                    <span>اطلاعات تماس و نوع فروشنده</span>
+                                </h3>
+                                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                                    {isShowroomSeller ? 'نمایشگاه خودرو' : 'فروشنده شخصی'}
+                                </span>
+                            </div>
+
+                            <div className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 divide-y divide-slate-200/70 dark:divide-slate-700/70 overflow-hidden">
+                                {/* Showroom Name if extracted */}
+                                {contactInfo?.showroomName && (
+                                    <div className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                                        <span className="text-slate-500 dark:text-slate-400 font-bold shrink-0">
+                                            نام نمایشگاه
+                                        </span>
+                                        <span className="font-black text-slate-900 dark:text-white text-left break-words min-w-0">
+                                            {contactInfo.showroomName}
+                                        </span>
+                                    </div>
+                                )}
+
+                                {/* Extracted Phone Numbers */}
+                                {contactInfo && contactInfo.phones.length > 0 ? (
+                                    <div className="px-4 py-3 space-y-2">
+                                        <div className="flex items-center justify-between gap-2 text-xs">
+                                            <span className="text-slate-500 dark:text-slate-400 font-bold">
+                                                شماره تماس درج‌شده در آگهی
+                                            </span>
+                                            {contactInfo.phones.length > 1 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        handleCopyText(
+                                                            contactInfo.phones.join('\n'),
+                                                            'همه شماره‌های تماس کپی شدند'
+                                                        )
+                                                    }
+                                                    className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer"
+                                                >
+                                                    کپی همه
+                                                </button>
+                                            )}
+                                        </div>
+                                        <div className="flex flex-wrap gap-2">
+                                            {contactInfo.phones.map((phone) => (
+                                                <div
+                                                    key={phone}
+                                                    className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                                                >
+                                                    <a
+                                                        href={`tel:${phone}`}
+                                                        dir="ltr"
+                                                        className="font-mono font-black text-emerald-700 dark:text-emerald-400 hover:underline"
+                                                    >
+                                                        {phone}
+                                                    </a>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleCopyText(phone, `شماره ${phone} کپی شد`)}
+                                                        className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                                        title="کپی شماره"
+                                                    >
+                                                        <Copy className="w-3.5 h-3.5" />
+                                                    </button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                                        <div className="space-y-0.5 min-w-0">
+                                            <div className="font-bold text-slate-700 dark:text-slate-200">
+                                                شماره تماس مستقیم در متن آگهی نوشته نشده است
+                                            </div>
+                                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                دیوار برای جلوگیری از سوءاستفاده، شماره تماس را فقط پس از ورود در سایت نمایش می‌دهد.
+                                            </div>
+                                        </div>
+                                        <a
+                                            href={displayUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                                        >
+                                            <Phone className="w-3.5 h-3.5" />
+                                            <span>مشاهده شماره در دیوار</span>
+                                        </a>
+                                    </div>
+                                )}
+
+                                {/* Social handles */}
+                                {contactInfo && contactInfo.socialHandles.length > 0 && (
+                                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <span className="text-slate-500 dark:text-slate-400 font-bold shrink-0">
+                                            راه‌های ارتباطی دیگر
+                                        </span>
+                                        <div className="flex flex-wrap gap-2" dir="ltr">
+                                            {contactInfo.socialHandles.map((handle) => (
+                                                <button
+                                                    key={handle}
+                                                    type="button"
+                                                    onClick={() => handleCopyText(handle, `${handle} کپی شد`)}
+                                                    className="font-mono font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                                >
+                                                    {handle}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Address hint & Map */}
+                                {(contactInfo?.addressHint || contactInfo?.location) && (
+                                    <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                                        <div className="min-w-0 flex-1 space-y-0.5">
+                                            <span className="text-slate-500 dark:text-slate-400 font-bold block">
+                                                نشانی / محدوده بازدید
+                                            </span>
+                                            <span className="text-slate-800 dark:text-slate-200 break-words">
+                                                {contactInfo.addressHint || displayLocation}
+                                            </span>
+                                        </div>
+                                        {contactInfo.location && (
+                                            <a
+                                                href={`https://www.google.com/maps?q=${contactInfo.location.lat},${contactInfo.location.lng}`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 text-slate-700 dark:text-slate-200 font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                                            >
+                                                <Navigation className="w-3.5 h-3.5 text-rose-500" />
+                                                <span>موقعیت روی نقشه</span>
+                                            </a>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* Chat / Call availability */}
+                                <div className="px-4 py-2.5 flex flex-wrap items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400">
+                                    <span className="flex items-center gap-1.5">
+                                        <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                                        چت دیوار: {contactInfo?.chatEnabled ? 'فعال' : 'غیرفعال'}
+                                    </span>
+                                    <span className="flex items-center gap-1.5">
+                                        <Phone className="w-3.5 h-3.5 shrink-0" />
+                                        تماس در دیوار: {contactInfo?.phoneAvailable ? 'فعال' : 'ثبت نشده'}
+                                    </span>
+                                </div>
+                            </div>
+                        </section>
+                    )}
 
                     {/* Full-width Seller Description */}
                     {detail && detail.description && (

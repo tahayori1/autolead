@@ -950,11 +950,11 @@ async function startServer() {
   // Fixed upstream host: https://api.divar.ir (strict parameter & URL validation)
   // ---------------------------------------------------------------------------
   const MAJOR_CITY_ORDER = [
-    "تهران", "کرج", "مشهد", "اصفهان", "شیراز", "تبریز", "اهواز", "قم",
+    "تهران", "شیراز", "مشهد", "اصفهان", "کرج", "تبریز", "قم", "اهواز",
     "کرمانشاه", "ارومیه", "رشت", "زاهدان", "همدان", "کرمان", "یزد", "اردبیل",
-    "بندرعباس", "اراک", "ساری", "گرگان", "قزوین", "سنندج", "خرم‌آباد",
-    "بوشهر", "زنجان", "بیرجند", "بجنورد", "سمنان", "شهرکرد", "یاسوج", "ایلام",
-    "کاشان", "نیشابور", "بابل", "آمل", "قائم‌شهر", "دزفول", "آبادان", "اسلام‌شهر",
+    "بندرعباس", "اراک", "اسلام‌شهر", "زنجان", "سنندج", "قزوین", "خرم‌آباد",
+    "گرگان", "ساری", "کاشان", "بابل", "نیشابور", "دزفول", "بوشهر", "بیرجند",
+    "بجنورد", "آمل", "آبادان", "قائم‌شهر", "سمنان", "شهرکرد", "ایلام", "یاسوج",
   ];
 
   let cachedDivarCities: Array<{ id: string; name: string; slug: string }> | null = null;
@@ -1068,12 +1068,16 @@ async function startServer() {
         error: "خطا در دریافت فهرست شهرهای دیوار",
         cities: [
           { id: "1", name: "تهران", slug: "tehran" },
-          { id: "2", name: "کرج", slug: "karaj" },
+          { id: "6", name: "شیراز", slug: "shiraz" },
           { id: "3", name: "مشهد", slug: "mashhad" },
           { id: "4", name: "اصفهان", slug: "isfahan" },
-          { id: "6", name: "شیراز", slug: "shiraz" },
+          { id: "2", name: "کرج", slug: "karaj" },
           { id: "5", name: "تبریز", slug: "tabriz" },
+          { id: "15", name: "قم", slug: "qom" },
           { id: "7", name: "اهواز", slug: "ahvaz" },
+          { id: "9", name: "کرمانشاه", slug: "kermanshah" },
+          { id: "10", name: "ارومیه", slug: "urmia" },
+          { id: "11", name: "رشت", slug: "rasht" },
         ],
       });
     }
@@ -1086,6 +1090,7 @@ async function startServer() {
       const q = String(req.query.q || "").trim().slice(0, 120);
       const cityId = String(req.query.cityId || "all").trim();
       const condition = String(req.query.condition || "all").trim(); // all | zero | used
+      const sellerType = String(req.query.sellerType || "all").trim(); // all | personal | showroom
       const parseIntOpt = (val: unknown, min: number, max: number): number | null => {
         const s = divarFaToEn(val).replace(/[^\d]/g, "");
         if (!s) return null;
@@ -1106,9 +1111,12 @@ async function startServer() {
       if (!["all", "zero", "used"].includes(condition)) {
         return res.status(400).json({ error: "وضعیت کارکرد نامعتبر است." });
       }
+      if (!["all", "personal", "showroom"].includes(sellerType)) {
+        return res.status(400).json({ error: "نوع فروشنده نامعتبر است." });
+      }
 
       const cacheKey = JSON.stringify({
-        q, cityId, condition, yearMin, yearMax, mileageMin, mileageMax, startPage, pagesToFetch,
+        q, cityId, condition, sellerType, yearMin, yearMax, mileageMin, mileageMax, startPage, pagesToFetch,
       });
       const cached = divarSearchCache.get(cacheKey);
       if (cached && Date.now() - cached.at < 45_000) {
@@ -1118,6 +1126,12 @@ async function startServer() {
       const formData: Record<string, any> = {
         category: { str: { value: "light" } },
       };
+
+      if (sellerType === "personal") {
+        formData["business-type"] = { str: { value: "personal" } };
+      } else if (sellerType === "showroom") {
+        formData["business-type"] = { str: { value: "car-business" } };
+      }
 
       if (condition === "zero") {
         formData.usage = { number_range: { maximum: 0 } };
@@ -1214,6 +1228,12 @@ async function startServer() {
           const sellerInfo = String(d.bottom_description_text || "").trim();
           const webInfo = d?.action?.payload?.web_info || {};
           const { km, isZero } = parseDivarMileage(mileageText);
+          const isShowroom =
+            sellerType === "showroom"
+              ? true
+              : sellerType === "personal"
+              ? false
+              : sellerInfo.includes("نمایشگاه");
 
           listings.push({
             token,
@@ -1230,7 +1250,7 @@ async function startServer() {
             city: String(webInfo.city_persian || "").trim(),
             district: String(webInfo.district_persian || "").trim(),
             sellerInfo,
-            isShowroom: sellerInfo.includes("نمایشگاه"),
+            isShowroom,
             badge: String(d.red_text || "").trim(),
           });
         }
@@ -1259,10 +1279,18 @@ async function startServer() {
           : numericPrices;
       const finalPrices = cleanPrices.length > 0 ? cleanPrices : numericPrices;
 
+      const personalPrices = listings
+        .filter((l) => !l.isShowroom && typeof l.priceToman === "number" && l.priceToman >= 150_000_000)
+        .map((l) => l.priceToman as number);
+      const showroomPrices = listings
+        .filter((l) => l.isShowroom && typeof l.priceToman === "number" && l.priceToman >= 150_000_000)
+        .map((l) => l.priceToman as number);
+
       const payload = {
         query: q,
         cityId,
         condition,
+        sellerType,
         yearMin,
         yearMax,
         mileageMin,
@@ -1274,6 +1302,10 @@ async function startServer() {
           totalListings: listings.length,
           pricedListings: numericPrices.length,
           cleanListings: finalPrices.length,
+          personalCount: listings.filter((l) => !l.isShowroom).length,
+          showroomCount: listings.filter((l) => l.isShowroom).length,
+          personalMedianToman: calcMed(personalPrices),
+          showroomMedianToman: calcMed(showroomPrices),
           minToman: finalPrices.length ? finalPrices[0] : 0,
           maxToman: finalPrices.length ? finalPrices[finalPrices.length - 1] : 0,
           avgToman: finalPrices.length
@@ -1349,8 +1381,17 @@ async function startServer() {
       const specs: Array<{ title: string; value: string }> = [];
       const scores: Array<{ title: string; value: string; percent?: number }> = [];
       const tags: string[] = [];
+      let isShowroom = false;
+      let location: { lat: number; lng: number } | null = null;
 
       for (const sec of sections) {
+        if (sec?.section_name === "BUSINESS_SECTION") {
+          const secWidgets: any[] = Array.isArray(sec?.widgets) ? sec.widgets : [];
+          for (const sw of secWidgets) {
+            const pbt = String(sw?.data?.request_data?.post_business_type || "");
+            if (pbt && pbt !== "personal") isShowroom = true;
+          }
+        }
         const widgets: any[] = Array.isArray(sec?.widgets) ? sec.widgets : [];
         for (const w of widgets) {
           const wt = w?.widget_type;
@@ -1399,8 +1440,56 @@ async function startServer() {
               const txt = String(chip?.text || "").trim();
               if (txt && !tags.includes(txt)) tags.push(txt);
             }
+          } else if (wt === "MAP_ROW") {
+            const pt = d?.location?.exact_data?.point;
+            const lat = Number(pt?.latitude);
+            const lng = Number(pt?.longitude);
+            if (Number.isFinite(lat) && Number.isFinite(lng) && lat > 20 && lat < 42 && lng > 43 && lng < 65) {
+              location = { lat, lng };
+            }
           }
         }
+      }
+
+      // Extract separated contact info from public description & metadata
+      const descNormalized = divarFaToEn(description);
+      const phoneSet = new Set<string>();
+      const mobileRegex = /(?:\+98|0098|98|0)[\s\-_.]*9\d{2}[\s\-_.]*\d{3}[\s\-_.]*\d{4}/g;
+      for (const m of descNormalized.matchAll(mobileRegex)) {
+        const digits = m[0].replace(/\D/g, "");
+        const normalized = digits.startsWith("0098")
+          ? `0${digits.slice(4)}`
+          : digits.startsWith("98")
+          ? `0${digits.slice(2)}`
+          : digits;
+        if (/^09\d{9}$/.test(normalized)) phoneSet.add(normalized);
+      }
+      const landlineRegex = /\b0[1-8]\d[\s\-_.]?\d{3,4}[\s\-_.]?\d{4}\b/g;
+      for (const m of descNormalized.matchAll(landlineRegex)) {
+        const digits = m[0].replace(/\D/g, "");
+        if (/^0[1-8]\d{8,9}$/.test(digits)) phoneSet.add(digits);
+      }
+
+      const socialSet = new Set<string>();
+      const socialRegex = /(?:https?:\/\/)?(?:t\.me|telegram\.me|instagram\.com|wa\.me|whatsapp\.com)\/[a-zA-Z0-9_.-]+|@[a-zA-Z][a-zA-Z0-9_.]{3,28}/gi;
+      for (const m of descNormalized.matchAll(socialRegex)) {
+        const handle = m[0].trim();
+        if (handle) socialSet.add(handle);
+      }
+
+      const descLines = description
+        .split(/\n+/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const showroomLine =
+        descLines.find((l) => /(اتو\s*گالری|نمایشگاه\s*اتومبیل|نمایشگاه\s*خودرو|گالری\s*اتومبیل|نمایشگاه)/.test(l) && l.length <= 90) ||
+        "";
+      const addressLine =
+        descLines.find((l) => /(آدرس|نشانی|محل\s*بازدید|بازدید\s*در|خیابان|بلوار|میدان|چهارراه)/.test(l) && l.length <= 140) ||
+        "";
+
+      if (!isShowroom && showroomLine) {
+        isShowroom = true;
       }
 
       const priceRow = specs.find((s) => s.title.includes("قیمت"));
@@ -1413,12 +1502,22 @@ async function startServer() {
         title,
         subtitle,
         city: String(data?.city?.persian || data?.city?.name || "").trim(),
+        sellerType: isShowroom ? "showroom" : "personal",
         description,
         images,
         highlights,
         specs,
         scores,
         tags: tags.slice(0, 12),
+        contact: {
+          phones: Array.from(phoneSet),
+          socialHandles: Array.from(socialSet).slice(0, 6),
+          showroomName: showroomLine,
+          addressHint: addressLine,
+          chatEnabled: Boolean(data?.contact?.chat_enabled),
+          phoneAvailable: Boolean(data?.contact?.action_log?.enabled),
+          location,
+        },
         priceText,
         priceToman,
         fetchedAt: new Date().toISOString().replace("T", " ").slice(0, 19),

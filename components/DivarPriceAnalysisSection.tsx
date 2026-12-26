@@ -3,11 +3,12 @@ import {
     ResponsiveContainer,
     BarChart,
     Bar,
+    ComposedChart,
+    Line,
     XAxis,
     YAxis,
     Tooltip,
     CartesianGrid,
-    ScatterChart,
     Scatter,
     Cell,
     ReferenceLine,
@@ -109,12 +110,21 @@ const YEAR_OPTIONS = Array.from({ length: 16 }, (_, i) => String(1405 - i));
 
 const FALLBACK_CITIES: DivarCity[] = [
     { id: '1', name: 'تهران', slug: 'tehran' },
-    { id: '2', name: 'کرج', slug: 'karaj' },
+    { id: '6', name: 'شیراز', slug: 'shiraz' },
     { id: '3', name: 'مشهد', slug: 'mashhad' },
     { id: '4', name: 'اصفهان', slug: 'isfahan' },
-    { id: '6', name: 'شیراز', slug: 'shiraz' },
+    { id: '2', name: 'کرج', slug: 'karaj' },
     { id: '5', name: 'تبریز', slug: 'tabriz' },
+    { id: '15', name: 'قم', slug: 'qom' },
     { id: '7', name: 'اهواز', slug: 'ahvaz' },
+    { id: '9', name: 'کرمانشاه', slug: 'kermanshah' },
+    { id: '10', name: 'ارومیه', slug: 'urmia' },
+    { id: '11', name: 'رشت', slug: 'rasht' },
+];
+
+const PRIORITY_CITY_NAMES = [
+    'تهران', 'شیراز', 'مشهد', 'اصفهان', 'کرج', 'تبریز', 'قم', 'اهواز',
+    'کرمانشاه', 'ارومیه', 'رشت', 'زاهدان', 'همدان', 'کرمان', 'یزد',
 ];
 
 const calcMedian = (vals: number[]): number => {
@@ -132,6 +142,7 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
     const [query, setQuery] = useState('کی ام سی J7');
     const [activeQuery, setActiveQuery] = useState('کی ام سی J7');
     const [condition, setCondition] = useState<'all' | 'zero' | 'used'>('all');
+    const [sellerType, setSellerType] = useState<'all' | 'personal' | 'showroom'>('all');
     const [yearMin, setYearMin] = useState('');
     const [yearMax, setYearMax] = useState('');
     const [cities, setCities] = useState<DivarCity[]>(FALLBACK_CITIES);
@@ -145,13 +156,7 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [viewMode, setViewMode] = useState<'deals' | 'table'>('deals');
-    const [selectedScatterPoint, setSelectedScatterPoint] = useState<{
-        title: string;
-        priceToman: number;
-        kmLabel: string;
-        city: string;
-        url: string;
-    } | null>(null);
+    const [mileageChartMode, setMileageChartMode] = useState<'scatter' | 'brackets'>('scatter');
     const [selectedListingDetail, setSelectedListingDetail] = useState<DivarListing | null>(null);
 
     // Merge reference prices for matching & comparison
@@ -201,6 +206,7 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
                 q: string;
                 cityId: string;
                 condition: 'all' | 'zero' | 'used';
+                sellerType: 'all' | 'personal' | 'showroom';
                 yearMin: string;
                 yearMax: string;
             }>
@@ -209,6 +215,7 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
             if (!qVal) return;
             const cVal = override?.cityId ?? (selectedCity ? selectedCity.id : 'all');
             const condVal = override?.condition ?? condition;
+            const sellerVal = override?.sellerType ?? sellerType;
             const yMinVal = (override?.yearMin ?? yearMin).trim();
             const yMaxVal = (override?.yearMax ?? yearMax).trim();
 
@@ -219,6 +226,7 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
                     q: qVal,
                     cityId: cVal,
                     condition: condVal,
+                    sellerType: sellerVal,
                     page: '1',
                     pages: '3', // up to ~72 real listings for crisp analysis
                 });
@@ -240,7 +248,7 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
                 setLoading(false);
             }
         },
-        [query, selectedCity, condition, yearMin, yearMax, showToast]
+        [query, selectedCity, condition, sellerType, yearMin, yearMax, showToast]
     );
 
     useEffect(() => {
@@ -313,25 +321,112 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
         return buckets;
     }, [cleanPricedListings, stats]);
 
-    // 2. Scatter data: Mileage (k km) vs Price (Billion Toman)
-    const scatterData = useMemo(
-        () =>
-            cleanPricedListings
-                .filter((l) => l.mileageKm !== null && l.mileageKm <= 400_000)
-                .map((l) => ({
-                    km: l.mileageKm as number,
-                    kmLabel: l.isZero ? 'صفر' : `${(l.mileageKm as number).toLocaleString('fa-IR')} km`,
-                    priceBillion: Number((l.priceToman / 1_000_000_000).toFixed(2)),
-                    priceToman: l.priceToman,
-                    title: l.title,
-                    city: l.city,
-                    isZero: l.isZero,
-                    url: l.url,
-                })),
-        [cleanPricedListings]
-    );
+    // 2. Enhanced Mileage vs Price analytics (auto-scaled domain + linear regression + bracket medians)
+    const mileageAnalytics = useMemo(() => {
+        const points = cleanPricedListings
+            .filter((l) => l.mileageKm !== null && l.mileageKm >= 0 && l.mileageKm <= 400_000)
+            .map((l) => ({
+                listing: l,
+                km: l.mileageKm as number,
+                kmLabel: l.isZero
+                    ? 'صفر کیلومتر'
+                    : `${(l.mileageKm as number).toLocaleString('fa-IR')} کیلومتر`,
+                priceToman: l.priceToman,
+                priceM: Number((l.priceToman / 1_000_000).toFixed(1)),
+                title: l.title,
+                city: l.city,
+                isZero: l.isZero,
+                isShowroom: l.isShowroom,
+                year: l.year,
+            }));
 
-    // 3. City & Seller breakdown
+        if (points.length === 0) {
+            return {
+                points: [] as typeof points,
+                trendLine: [] as Array<{ km: number; trendPriceM: number }>,
+                yDomain: [0, 1000] as [number, number],
+                xMax: 100_000,
+                dropPer10kToman: null as number | null,
+                brackets: [] as Array<{ label: string; count: number; medianToman: number; medianM: number }>,
+            };
+        }
+
+        const priceVals = points.map((p) => p.priceM);
+        const minP = Math.min(...priceVals);
+        const maxP = Math.max(...priceVals);
+        const spread = Math.max(maxP - minP, minP * 0.08, 20);
+        const yMin = Math.max(0, Math.floor((minP - spread * 0.14) / 10) * 10);
+        const yMax = Math.ceil((maxP + spread * 0.14) / 10) * 10;
+
+        const maxKm = Math.max(...points.map((p) => p.km), 10_000);
+        const xMax = Math.ceil(maxKm / 10_000) * 10_000;
+
+        // Simple linear regression for price trendline (requires >= 4 distinct points)
+        let trendLine: Array<{ km: number; trendPriceM: number }> = [];
+        let dropPer10kToman: number | null = null;
+        if (points.length >= 4) {
+            const n = points.length;
+            const sumX = points.reduce((s, p) => s + p.km, 0);
+            const sumY = points.reduce((s, p) => s + p.priceM, 0);
+            const sumXY = points.reduce((s, p) => s + p.km * p.priceM, 0);
+            const sumX2 = points.reduce((s, p) => s + p.km * p.km, 0);
+            const denom = n * sumX2 - sumX * sumX;
+            if (denom > 0) {
+                const slope = (n * sumXY - sumX * sumY) / denom; // million Toman per km
+                const intercept = (sumY - slope * sumX) / n;
+                const minKm = Math.min(...points.map((p) => p.km));
+                const endKm = Math.max(...points.map((p) => p.km));
+                if (endKm > minKm) {
+                    const startVal = Math.max(yMin, Math.min(yMax, intercept + slope * minKm));
+                    const endVal = Math.max(yMin, Math.min(yMax, intercept + slope * endKm));
+                    trendLine = [
+                        { km: minKm, trendPriceM: Number(startVal.toFixed(1)) },
+                        { km: endKm, trendPriceM: Number(endVal.toFixed(1)) },
+                    ];
+                    const per10k = slope * 10_000 * 1_000_000; // Toman per 10,000 km
+                    if (Number.isFinite(per10k) && Math.abs(per10k) >= 1_000_000) {
+                        dropPer10kToman = Math.round(per10k);
+                    }
+                }
+            }
+        }
+
+        // Mileage bracket medians for fast scannable comparison
+        const bracketDefs = [
+            { label: 'صفر', min: 0, max: 0 },
+            { label: '۱ تا ۲۰ هزار', min: 1, max: 20_000 },
+            { label: '۲۰ تا ۴۰ هزار', min: 20_001, max: 40_000 },
+            { label: '۴۰ تا ۷۰ هزار', min: 40_001, max: 70_000 },
+            { label: '۷۰ تا ۱۰۰ هزار', min: 70_001, max: 100_000 },
+            { label: 'بالای ۱۰۰ هزار', min: 100_001, max: 500_000 },
+        ];
+        const brackets = bracketDefs
+            .map((b) => {
+                const matched = points
+                    .filter((p) => p.km >= b.min && p.km <= b.max)
+                    .map((p) => p.priceToman);
+                if (matched.length === 0) return null;
+                const med = calcMedian(matched);
+                return {
+                    label: b.label,
+                    count: matched.length,
+                    medianToman: med,
+                    medianM: Number((med / 1_000_000).toFixed(1)),
+                };
+            })
+            .filter((b): b is NonNullable<typeof b> => b !== null);
+
+        return {
+            points,
+            trendLine,
+            yDomain: [yMin, yMax] as [number, number],
+            xMax,
+            dropPer10kToman,
+            brackets,
+        };
+    }, [cleanPricedListings]);
+
+    // 3. City & Seller breakdown (prioritize Tehran & Shiraz then population order on ties)
     const cityBreakdown = useMemo(() => {
         const map = new Map<string, number[]>();
         for (const l of cleanPricedListings) {
@@ -346,7 +441,15 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
                 count: vals.length,
                 median: calcMedian(vals),
             }))
-            .sort((a, b) => b.count - a.count)
+            .sort((a, b) => {
+                const pa = PRIORITY_CITY_NAMES.indexOf(a.city);
+                const pb = PRIORITY_CITY_NAMES.indexOf(b.city);
+                if (b.count !== a.count) return b.count - a.count;
+                if (pa !== -1 && pb !== -1) return pa - pb;
+                if (pa !== -1) return -1;
+                if (pb !== -1) return 1;
+                return a.city.localeCompare(b.city, 'fa-IR');
+            })
             .slice(0, 6);
     }, [cleanPricedListings]);
 
@@ -527,25 +630,57 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
                     </div>
                 </div>
 
-                {/* Quick model pills */}
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {DIVAR_SUPPORTED_MODELS.slice(0, 12).map((m) => (
-                        <button
-                            key={m.key}
-                            type="button"
-                            onClick={() => {
-                                setQuery(m.key);
-                                fetchAnalysis({ q: m.key });
-                            }}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
-                                activeQuery === m.key
-                                    ? 'bg-rose-600 text-white border-rose-600'
-                                    : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-rose-300'
-                            }`}
-                        >
-                            {m.label}
-                        </button>
-                    ))}
+                {/* Seller Type Separation & Quick Models */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-700/60">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {DIVAR_SUPPORTED_MODELS.slice(0, 10).map((m) => (
+                            <button
+                                key={m.key}
+                                type="button"
+                                onClick={() => {
+                                    setQuery(m.key);
+                                    fetchAnalysis({ q: m.key });
+                                }}
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                                    activeQuery === m.key
+                                        ? 'bg-rose-600 text-white border-rose-600'
+                                        : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-rose-300'
+                                }`}
+                            >
+                                {m.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    <div
+                        className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
+                        role="group"
+                        aria-label="جداسازی فروشنده شخصی و نمایشگاه"
+                    >
+                        {(
+                            [
+                                { id: 'all', label: 'همه' },
+                                { id: 'personal', label: 'شخصی' },
+                                { id: 'showroom', label: 'نمایشگاه' },
+                            ] as const
+                        ).map((opt) => (
+                            <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                    setSellerType(opt.id);
+                                    fetchAnalysis({ sellerType: opt.id });
+                                }}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                                    sellerType === opt.id
+                                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
+                    </div>
                 </div>
             </section>
 
@@ -661,113 +796,188 @@ export const DivarPriceAnalysisSection: React.FC<DivarPriceAnalysisSectionProps>
                         </div>
                     </section>
 
-                    {/* Chart 2: Mileage vs Price */}
+                    {/* Chart 2: Enhanced Mileage vs Price (Auto-scaled + Trendline + Bracket Medians) */}
                     <section className="rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4 shadow-xs space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                            <h3 className="text-xs font-black text-slate-800 dark:text-white">
-                                رابطه کارکرد و قیمت (کلیک روی هر نقطه ← باز شدن آگهی)
-                            </h3>
-                            <div className="flex items-center gap-2 text-[10px] font-bold">
-                                <span className="flex items-center gap-1 text-emerald-600">
-                                    <span className="w-2 h-2 rounded-full bg-emerald-500" /> صفر
-                                </span>
-                                <span className="flex items-center gap-1 text-indigo-600">
-                                    <span className="w-2 h-2 rounded-full bg-indigo-500" /> کارکرده
-                                </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="space-y-0.5 min-w-0">
+                                <h3 className="text-xs font-black text-slate-800 dark:text-white">
+                                    رابطه قیمت و کارکرد
+                                </h3>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {mileageAnalytics.dropPer10kToman !== null && mileageAnalytics.dropPer10kToman < 0
+                                        ? `میانگین افت قیمت: حدود ${formatTomanCompact(Math.abs(mileageAnalytics.dropPer10kToman))} تومان به‌ازای هر ۱۰ هزار کیلومتر`
+                                        : 'کلیک روی هر نقطه جزئیات و اطلاعات تماس آگهی را باز می‌کند'}
+                                </p>
+                            </div>
+
+                            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={() => setMileageChartMode('scatter')}
+                                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                                        mileageChartMode === 'scatter'
+                                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                >
+                                    پراکندگی + روند
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setMileageChartMode('brackets')}
+                                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                                        mileageChartMode === 'brackets'
+                                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                >
+                                    بازه کارکرد
+                                </button>
                             </div>
                         </div>
-                        <div className="h-64 w-full" dir="ltr">
-                            <ResponsiveContainer width="100%" height="100%">
-                                <ScatterChart margin={{ top: 10, right: 15, left: -10, bottom: 5 }}>
-                                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
-                                    <XAxis
-                                        type="number"
-                                        dataKey="km"
-                                        name="کارکرد"
-                                        tickFormatter={(v) => (v === 0 ? '۰' : `${Math.round(v / 1000)}k`)}
-                                        tick={{ fontSize: 10 }}
-                                    />
-                                    <YAxis
-                                        type="number"
-                                        dataKey="priceBillion"
-                                        name="قیمت"
-                                        tickFormatter={(v) => `${v}B`}
-                                        tick={{ fontSize: 10 }}
-                                    />
-                                    {stats?.medianToman ? (
-                                        <ReferenceLine
-                                            y={Number((stats.medianToman / 1_000_000_000).toFixed(2))}
-                                            stroke="#e11d48"
-                                            strokeDasharray="4 4"
-                                        />
-                                    ) : null}
-                                    <Tooltip
-                                        cursor={{ strokeDasharray: '3 3' }}
-                                        content={({ active, payload }) => {
-                                            if (!active || !payload?.length) return null;
-                                            const d = payload[0].payload;
-                                            return (
-                                                <div
-                                                    dir="rtl"
-                                                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-[11px] space-y-0.5 max-w-[220px]"
-                                                >
-                                                    <div className="font-black text-slate-900 dark:text-white line-clamp-1">
-                                                        {d.title}
-                                                    </div>
-                                                    <div className="font-mono font-bold text-rose-600">
-                                                        {formatTomanFull(d.priceToman)}
-                                                    </div>
-                                                    <div className="text-slate-500">
-                                                        {d.kmLabel} • {d.city || 'نامشخص'}
-                                                    </div>
-                                                </div>
-                                            );
-                                        }}
-                                    />
-                                    <Scatter
-                                        data={scatterData}
-                                        onClick={(point: any) => {
-                                            if (point?.url) {
-                                                setSelectedScatterPoint({
-                                                    title: String(point.title || ''),
-                                                    priceToman: Number(point.priceToman || 0),
-                                                    kmLabel: String(point.kmLabel || ''),
-                                                    city: String(point.city || ''),
-                                                    url: String(point.url),
-                                                });
-                                            }
-                                        }}
-                                        className="cursor-pointer"
-                                    >
-                                        {scatterData.map((entry, idx) => (
-                                            <Cell
-                                                key={idx}
-                                                fill={entry.isZero ? '#10b981' : '#6366f1'}
-                                                fillOpacity={0.8}
+
+                        {mileageAnalytics.points.length === 0 ? (
+                            <div className="h-64 flex items-center justify-center text-xs text-slate-400">
+                                داده کارکرد برای رسم نمودار کافی نیست.
+                            </div>
+                        ) : mileageChartMode === 'scatter' ? (
+                            <>
+                                <div className="h-64 w-full" dir="ltr">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <ComposedChart margin={{ top: 10, right: 16, left: 6, bottom: 10 }}>
+                                            <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.22} />
+                                            <XAxis
+                                                type="number"
+                                                dataKey="km"
+                                                domain={[0, mileageAnalytics.xMax]}
+                                                tickFormatter={(v) =>
+                                                    v === 0
+                                                        ? 'صفر'
+                                                        : `${Math.round(v / 1000).toLocaleString('fa-IR')}k`
+                                                }
+                                                tick={{ fontSize: 10 }}
                                             />
-                                        ))}
-                                    </Scatter>
-                                </ScatterChart>
-                            </ResponsiveContainer>
-                        </div>
-                        {selectedScatterPoint && (
-                            <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-                                <div className="min-w-0">
-                                    <div className="font-black text-slate-900 dark:text-white truncate">
-                                        {selectedScatterPoint.title}
-                                    </div>
-                                    <div className="text-slate-600 dark:text-slate-300 font-mono">
-                                        {formatTomanFull(selectedScatterPoint.priceToman)} • {selectedScatterPoint.kmLabel} • {selectedScatterPoint.city || 'نامشخص'}
-                                    </div>
+                                            <YAxis
+                                                type="number"
+                                                dataKey="priceM"
+                                                domain={mileageAnalytics.yDomain}
+                                                width={66}
+                                                tickFormatter={(v) => formatTomanCompact(Number(v) * 1_000_000)}
+                                                tick={{ fontSize: 10 }}
+                                            />
+                                            {stats?.medianToman ? (
+                                                <ReferenceLine
+                                                    y={Number((stats.medianToman / 1_000_000).toFixed(1))}
+                                                    stroke="#e11d48"
+                                                    strokeDasharray="4 4"
+                                                    strokeOpacity={0.7}
+                                                />
+                                            ) : null}
+                                            <Tooltip
+                                                cursor={{ strokeDasharray: '3 3' }}
+                                                content={({ active, payload }) => {
+                                                    if (!active || !payload?.length) return null;
+                                                    const raw = payload.find((p) => p.payload?.listing)?.payload;
+                                                    if (!raw) return null;
+                                                    return (
+                                                        <div
+                                                            dir="rtl"
+                                                            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2.5 text-xs space-y-1 max-w-[240px]"
+                                                        >
+                                                            <div className="font-bold text-slate-900 dark:text-white line-clamp-1">
+                                                                {raw.title}
+                                                            </div>
+                                                            <div className="font-mono tabular-nums font-black text-rose-600 dark:text-rose-400">
+                                                                {formatTomanCompact(raw.priceToman)} تومان
+                                                            </div>
+                                                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                                {raw.kmLabel}
+                                                                {raw.year ? ` · مدل ${raw.year}` : ''}
+                                                                {raw.city ? ` · ${raw.city}` : ''}
+                                                                {` · ${raw.isShowroom ? 'نمایشگاه' : 'شخصی'}`}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                }}
+                                            />
+                                            {mileageAnalytics.trendLine.length === 2 && (
+                                                <Line
+                                                    data={mileageAnalytics.trendLine}
+                                                    type="linear"
+                                                    dataKey="trendPriceM"
+                                                    stroke="#6366f1"
+                                                    strokeWidth={2}
+                                                    strokeDasharray="6 4"
+                                                    dot={false}
+                                                    activeDot={false}
+                                                    isAnimationActive={false}
+                                                />
+                                            )}
+                                            <Scatter
+                                                data={mileageAnalytics.points}
+                                                onClick={(point: any) => {
+                                                    const lst = point?.listing || point?.payload?.listing;
+                                                    if (lst) setSelectedListingDetail(lst);
+                                                }}
+                                                className="cursor-pointer"
+                                            >
+                                                {mileageAnalytics.points.map((entry, idx) => (
+                                                    <Cell
+                                                        key={idx}
+                                                        fill={
+                                                            entry.isZero
+                                                                ? '#10b981'
+                                                                : entry.isShowroom
+                                                                ? '#f59e0b'
+                                                                : '#6366f1'
+                                                        }
+                                                        fillOpacity={0.85}
+                                                    />
+                                                ))}
+                                            </Scatter>
+                                        </ComposedChart>
+                                    </ResponsiveContainer>
                                 </div>
-                                <a
-                                    href={selectedScatterPoint.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="shrink-0 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black flex items-center gap-1"
-                                >
-                                    دیوار <ExternalLink className="w-3 h-3" />
-                                </a>
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                    <span><strong className="text-emerald-600">●</strong> صفر</span>
+                                    <span><strong className="text-indigo-600">●</strong> کارکرده شخصی</span>
+                                    <span><strong className="text-amber-500">●</strong> نمایشگاه</span>
+                                    <span><strong className="text-indigo-500">╌</strong> خط روند بازار</span>
+                                    <span><strong className="text-rose-500">╌</strong> میانه</span>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="h-64 w-full" dir="ltr">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <BarChart
+                                        data={mileageAnalytics.brackets}
+                                        margin={{ top: 10, right: 16, left: 6, bottom: 10 }}
+                                    >
+                                        <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.22} />
+                                        <XAxis dataKey="label" tick={{ fontSize: 10 }} />
+                                        <YAxis
+                                            domain={mileageAnalytics.yDomain}
+                                            width={66}
+                                            tickFormatter={(v) => formatTomanCompact(Number(v) * 1_000_000)}
+                                            tick={{ fontSize: 10 }}
+                                        />
+                                        <Tooltip
+                                            formatter={(val: any, _name: any, item: any) => [
+                                                `${formatTomanCompact(Number(val) * 1_000_000)} تومان (${(item?.payload?.count || 0).toLocaleString('fa-IR')} آگهی)`,
+                                                'میانه قیمت',
+                                            ]}
+                                        />
+                                        <Bar dataKey="medianM" radius={[8, 8, 0, 0]} maxBarSize={52}>
+                                            {mileageAnalytics.brackets.map((entry, idx) => (
+                                                <Cell
+                                                    key={entry.label}
+                                                    fill={idx === 0 ? '#10b981' : '#6366f1'}
+                                                    fillOpacity={0.88}
+                                                />
+                                            ))}
+                                        </Bar>
+                                    </BarChart>
+                                </ResponsiveContainer>
                             </div>
                         )}
                     </section>
