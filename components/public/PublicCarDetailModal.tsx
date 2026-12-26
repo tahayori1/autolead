@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import type { Car } from '../../types';
 import KermanMotorResourcesSection from '../KermanMotorResourcesSection';
+import BamaReviewsSection from '../BamaReviewsSection';
 import SendCatalogModal from '../SendCatalogModal';
 import {
     X,
@@ -265,6 +266,9 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                             setSendModalState({ open: true, mode: 'videos', videoUrl })
                         }
                     />
+
+                    {/* Real Bama User Reviews, Scores & Pros/Cons */}
+                    <BamaReviewsSection car={car} />
 
                     {/* Specs & Features */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -12,7 +12,7 @@ import { PlusIcon } from '../components/icons/PlusIcon';
 import { CloseIcon } from '../components/icons/CloseIcon';
 import { Download } from 'lucide-react';
 import KermanMotorSyncModal from '../components/KermanMotorSyncModal';
-import MultiBrandSyncModal from '../components/MultiBrandSyncModal';
+import MultiBrandSyncModal, { type SyncSourceKey } from '../components/MultiBrandSyncModal';
 import { sortByBrandPriority } from '../utils/kermanMotorResources';
 
 interface CarsPageProps {
@@ -39,7 +39,7 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
     const [isDeleteModalOpen, setIsDeleteModalOpen] = useState<boolean>(false);
     const [carToDelete, setCarToDelete] = useState<number | null>(null);
     const [isKmSyncOpen, setIsKmSyncOpen] = useState<boolean>(false);
-    const [isMultiBrandSyncOpen, setIsMultiBrandSyncOpen] = useState<boolean>(false);
+    const [activeSyncSource, setActiveSyncSource] = useState<SyncSourceKey | null>(null);
 
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
     
@@ -179,11 +179,35 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setIsMultiBrandSyncOpen(true)}
-                                className="bg-purple-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-purple-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
+                                onClick={() => setActiveSyncSource('SAIPA')}
+                                className="bg-sky-600 text-white font-semibold px-3.5 py-2 rounded-lg hover:bg-sky-700 transition-colors duration-300 shadow-sm flex items-center gap-1.5 text-sm cursor-pointer"
                             >
                                 <Download className="w-4 h-4" />
-                                همگام‌سازی سایپا، ایران‌خودرو، بهمن و باما
+                                همگام‌سازی سایپا
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setActiveSyncSource('IKCO')}
+                                className="bg-blue-600 text-white font-semibold px-3.5 py-2 rounded-lg hover:bg-blue-700 transition-colors duration-300 shadow-sm flex items-center gap-1.5 text-sm cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                همگام‌سازی ایران‌خودرو
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setActiveSyncSource('BAHMAN')}
+                                className="bg-violet-600 text-white font-semibold px-3.5 py-2 rounded-lg hover:bg-violet-700 transition-colors duration-300 shadow-sm flex items-center gap-1.5 text-sm cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                همگام‌سازی بهمن‌موتور
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setActiveSyncSource('BAMA')}
+                                className="bg-amber-600 text-white font-semibold px-3.5 py-2 rounded-lg hover:bg-amber-700 transition-colors duration-300 shadow-sm flex items-center gap-1.5 text-sm cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                همگام‌سازی باما
                             </button>
                             <button
                                 onClick={handleAddNew}
@@ -272,15 +296,24 @@ const CarsPage: React.FC<CarsPageProps> = ({ onNavigateToLeads, initialFilters, 
                 />
             )}
 
-            {isMultiBrandSyncOpen && (
+            {activeSyncSource && (
                 <MultiBrandSyncModal
-                    isOpen={isMultiBrandSyncOpen}
+                    isOpen={Boolean(activeSyncSource)}
+                    initialSource={activeSyncSource}
                     existingCars={cars}
-                    onClose={() => setIsMultiBrandSyncOpen(false)}
+                    onClose={() => setActiveSyncSource(null)}
                     onSyncComplete={(summary) => {
                         fetchAllCars();
+                        const label =
+                            activeSyncSource === 'SAIPA'
+                                ? 'سایپا'
+                                : activeSyncSource === 'IKCO'
+                                ? 'ایران‌خودرو'
+                                : activeSyncSource === 'BAHMAN'
+                                ? 'بهمن‌موتور'
+                                : 'باما';
                         showToast(
-                            `همگام‌سازی انجام شد: ${summary.created} جدید، ${summary.updated} بروزرسانی${summary.failed > 0 ? `، ${summary.failed} خطا` : ''}`,
+                            `همگام‌سازی ${label} انجام شد: ${summary.created} جدید، ${summary.updated} بروزرسانی${summary.failed > 0 ? `، ${summary.failed} خطا` : ''}`,
                             summary.failed > 0 && summary.created + summary.updated === 0 ? 'error' : 'success'
                         );
                     }}

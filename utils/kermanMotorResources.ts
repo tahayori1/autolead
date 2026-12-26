@@ -1,5 +1,8 @@
 import { KERMAN_MOTOR_PRODUCTS, type KermanMotorProduct } from '../data/kermanMotorCatalog';
-import { MULTIBRAND_CATALOG_PRODUCTS, findMultiBrandProduct } from '../data/multiBrandCarCatalog';
+import {
+    findMultiBrandProduct,
+    getMultiBrandCatalogProducts,
+} from '../data/multiBrandCarCatalog';
 import type { Car } from '../types';
 
 const normalizeText = (value?: string | null): string =>
@@ -130,8 +133,12 @@ export const findKermanMotorProduct = (
  * for any field that is currently empty.
  */
 export const enrichCarWithKermanMotor = (car: Car, forceOverwrite = false): Car => {
-    const official = findKermanMotorProduct(car) || findMultiBrandProduct(car);
+    const km = findKermanMotorProduct(car);
+    const multi = km ? null : findMultiBrandProduct(car);
+    const official = km || multi;
     if (!official) return car;
+
+    const brandFallback = multi ? multi.brandLabelFa : official.brand;
 
     const pick = (current: string | null | undefined, fallback: string): string => {
         const cur = (current || '').trim();
@@ -141,7 +148,7 @@ export const enrichCarWithKermanMotor = (car: Car, forceOverwrite = false): Car 
 
     return {
         ...car,
-        brand: pick(car.brand, official.brand),
+        brand: pick(car.brand, brandFallback),
         technical_specs: pick(car.technical_specs, official.technical_specs),
         comfort_features: pick(car.comfort_features, official.comfort_features),
         main_image_url: pick(car.main_image_url, official.main_image_url),
@@ -155,15 +162,17 @@ export const enrichCarWithKermanMotor = (car: Car, forceOverwrite = false): Car 
 };
 
 /**
- * Merges AutoLead API cars with official Kerman Motor KMC/JAC products so the public catalog
- * always displays complete specs, images, and official resource links.
+ * Merges AutoLead API cars with official Kerman Motor KMC/JAC products and the
+ * real Bama-backed Saipa / IKCO / Bahman / Bama catalog so every car displays
+ * complete specs, images, and review links.
  */
 export const mergeWithOfficialKermanMotorCars = (apiCars: Car[]): Car[] => {
     const enrichedApiCars = apiCars.map((c) => enrichCarWithKermanMotor(c, false));
     const matchedSlugs = new Set<string>();
 
     for (const car of enrichedApiCars) {
-        const m = findKermanMotorProduct(car) || findMultiBrandProduct(car);
+        const km = findKermanMotorProduct(car);
+        const m = km || findMultiBrandProduct(car);
         if (m) matchedSlugs.add(m.slug);
     }
 
@@ -184,11 +193,12 @@ export const mergeWithOfficialKermanMotorCars = (apiCars: Car[]): Car[] => {
         })
     );
 
-    const missingMulti: Car[] = MULTIBRAND_CATALOG_PRODUCTS.filter((p) => !matchedSlugs.has(p.slug)).map(
+    const multiProducts = getMultiBrandCatalogProducts();
+    const missingMulti: Car[] = multiProducts.filter((p) => !matchedSlugs.has(p.slug)).map(
         (p, idx) => ({
             id: -(3000 + idx),
             name: p.name,
-            brand: p.brand,
+            brand: p.brandLabelFa,
             technical_specs: p.technical_specs,
             comfort_features: p.comfort_features,
             main_image_url: p.main_image_url,

@@ -337,6 +337,174 @@ async function startServer() {
     forwardToUpstream(aiChatWebhookUrl, req, res);
   });
 
+  // Live Bama Car Review Scraper Proxy (SSRF-safe: strictly restricted to https://bama.ir/car-reviews/...)
+  app.get("/api/bama/refresh-review", async (req, res) => {
+    try {
+      const rawUrl = String(req.query.url || "").trim();
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        return res.status(400).json({ error: "آدرس باما نامعتبر است." });
+      }
+      if (
+        parsed.protocol !== "https:" ||
+        (parsed.hostname !== "bama.ir" && parsed.hostname !== "www.bama.ir") ||
+        !parsed.pathname.startsWith("/car-reviews/")
+      ) {
+        return res.status(400).json({ error: "فقط آدرس‌های معتبر بخش بررسی خودروی باما مجاز هستند." });
+      }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      const upstream = await fetch(parsed.toString(), {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "Accept-Language": "fa-IR,fa;q=0.9,en;q=0.8",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({
+          error: `باما پاسخ ناموفق برگرداند (HTTP ${upstream.status}).`,
+        });
+      }
+
+      const html = await upstream.text();
+      const nuxtMatch = html.match(/<script>window\.__NUXT__=(.*?);?\s*<\/script>/s);
+      if (!nuxtMatch?.[1]) {
+        return res.status(502).json({ error: "ساختار صفحه باما تغییر کرده و قابل خواندن نبود." });
+      }
+
+      const vm = await import("node:vm");
+      const nuxt = vm.runInNewContext(nuxtMatch[1], Object.create(null), { timeout: 1000 });
+      const rm = nuxt?.state?.Reviews?.ReviewsModel;
+      const md = rm?.modelDetailData;
+      if (!md) {
+        return res.status(502).json({ error: "اطلاعات بررسی خودرو در صفحه باما یافت نشد." });
+      }
+
+      const techSections = new Set([
+        "وضعیت در بازار ایران",
+        "مشخصات فنی",
+        "عملکرد فنی",
+        "ابعاد و اندازه ها",
+      ]);
+      const specs: string[] = [];
+      const features: string[] = [];
+      for (const sec of rm.specsData || []) {
+        const isTech = techSections.has(String(sec?.title || "").trim());
+        for (const item of sec?.items || []) {
+          const key = String(item?.key || "").trim();
+          const val = String(item?.value ?? "").trim();
+          if (!key || !val || val === "null" || val === "undefined" || val === "-") continue;
+          if (isTech) {
+            if (item.type === "Boolean") {
+              if (val === "true") specs.push(key);
+            } else {
+              specs.push(`${key}: ${val}`);
+            }
+          } else {
+            if (item.type === "Boolean") {
+              if (val === "true") features.push(key);
+            } else if (val !== "false" && val !== "ندارد" && val !== "0") {
+              features.push(`${key}: ${val}`);
+            }
+          }
+        }
+      }
+
+      const sanitize = (s: unknown) =>
+        String(s || "").replace(/\r\n/g, "\n").replace(/\s+/g, " ").trim();
+      const cleanImg = (u: unknown) => {
+        const s = String(u || "").trim();
+        return /^https:\/\//i.test(s) ? s.split("?")[0] : "";
+      };
+
+      const images = Array.from(
+        new Set(
+          (Array.isArray(md.images) ? md.images : [])
+            .map((im: any) => cleanImg(im?.image_url_desktop || im?.image_url_mobile))
+            .filter(Boolean)
+        )
+      ).slice(0, 10);
+
+      const rawComments = nuxt?.state?.Comments?.NwsComments?.comments || [];
+      const userReviews = (Array.isArray(rawComments) ? rawComments : [])
+        .filter((c: any) => c && sanitize(c.comment_body).length >= 12)
+        .slice(0, 6)
+        .map((c: any) => ({
+          id: Number(c.comment_id || 0),
+          author: sanitize(c.user_name) || "کاربر باما",
+          date: sanitize(c.comment_date_string),
+          comment: sanitize(c.comment_body).slice(0, 500),
+          likes: Number(c.total_likes || 0),
+          dislikes: Number(c.total_dis_likes || 0),
+          repliesCount: Array.isArray(c.replies) ? c.replies.length : 0,
+        }));
+
+      const stats = md.stats || {};
+      const brandFa = sanitize(md.brand_name_fa);
+      const modelFa = sanitize(md.model_name_fa);
+      const trimFa = sanitize(md.trim_name_fa);
+      const fullName = sanitize(
+        [
+          md.vehicle_full_name || `${brandFa} ${modelFa}`,
+          trimFa && !String(md.vehicle_full_name || "").includes(trimFa) ? trimFa : "",
+        ]
+          .filter(Boolean)
+          .join(" ")
+      );
+
+      res.json({
+        researchId: Number(md.research_id || 0),
+        brandName: String(md.brand_name || ""),
+        modelName: String(md.model_name || ""),
+        brandFa,
+        modelFa,
+        trimFa,
+        fullName,
+        yearRange:
+          md.year && md.to_year ? `${md.year} تا ${md.to_year}` : md.year ? String(md.year) : "",
+        reviewUrl: parsed.toString(),
+        priceUrl: md.price_url ? `https://bama.ir${md.price_url}` : "",
+        description: sanitize(md.description).slice(0, 650),
+        rating: Number(stats.rating || 0),
+        finalScore: Number(stats.final_score || 0),
+        scores: {
+          afterSales: Number(stats.after_sales_percent || 0),
+          bodyDesign: Number(stats.body_design_percent || 0),
+          efficiency: Number(stats.efficiency_percent || 0),
+          capabilities: Number(stats.capabilities_percent || 0),
+          interiorDesign: Number(stats.interior_design_percent || 0),
+        },
+        pros: Array.isArray(stats.pros_list) ? stats.pros_list.map(sanitize).filter(Boolean) : [],
+        cons: Array.isArray(stats.cons_list) ? stats.cons_list.map(sanitize).filter(Boolean) : [],
+        images,
+        technical_specs: Array.from(new Set(specs)).join("\n"),
+        comfort_features: Array.from(new Set(features)).join("\n"),
+        videos: Array.isArray(md.videos)
+          ? md.videos
+              .map((v: any) => ({
+                title: sanitize(v?.title || v?.name || "ویدئوی بررسی"),
+                url: String(v?.url || v?.link || "").trim(),
+              }))
+              .filter((v: any) => /^https?:\/\//i.test(v.url))
+          : [],
+        commentsCount: Number(md.comments_count || userReviews.length),
+        userReviews,
+      });
+    } catch (err: any) {
+      console.error("Bama live refresh error:", err?.message || err);
+      res.status(502).json({
+        error: "خطا در ارتباط زنده با باما. از نسخه همگام‌سازی‌شده محلی استفاده کنید.",
+      });
+    }
+  });
+
   // CRM Active Views & Locks Storage
   interface CrmActiveView {
     leadId: number;
