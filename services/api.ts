@@ -2221,7 +2221,7 @@ export const submitPublicSurveyJournal = async (payload: {
 };
 
 export const getAllCustomerJournals = async (): Promise<CustomerJournal[]> => {
-    const response = await fetchGetWithOfflineCache(JOURNALS_URL, { headers: getAuthHeaders() }, 30000);
+    const response = await fetchGetWithOfflineCache(`${JOURNALS_URL}?limit=5000`, { headers: getAuthHeaders() }, 30000);
     const data = await handleResponse(response);
     if (Array.isArray(data)) return data;
     if (data && Array.isArray(data.data)) return data.data;
@@ -3905,6 +3905,93 @@ export const getTelephonyCallLogs = async (phoneNumber: string): Promise<Telepho
     } catch (e) {
         console.warn("Failed to fetch telephony VoIP call logs:", e);
         return [];
+    }
+};
+
+/**
+ * Batch-fetches VoIP call logs for up to 150 customer numbers in a single SQL query.
+ */
+export const getTelephonyCallLogsBatch = async (
+    phoneNumbers: string[]
+): Promise<Record<string, TelephonyCallLog[]>> => {
+    const normalizedList = Array.from(
+        new Set(
+            phoneNumbers
+                .map((p) => normalizeToTelephonyNumber(p))
+                .filter((p) => p.length >= 7)
+        )
+    );
+    if (normalizedList.length === 0) return {};
+
+    try {
+        const res = await fetchWithTimeout(
+            `${API_BASE_URL}/callLogs/batch`,
+            {
+                method: 'POST',
+                headers: getAuthHeaders(),
+                body: JSON.stringify({ numbers: normalizedList }),
+            },
+            30000
+        );
+        if (res.ok) {
+            const data = await res.json();
+            if (data && typeof data.byPhone10 === 'object' && data.byPhone10) {
+                return data.byPhone10 as Record<string, TelephonyCallLog[]>;
+            }
+        }
+    } catch (e) {
+        console.warn("Batch VoIP fetch failed, falling back to single requests:", e);
+    }
+
+    // Fallback for compatibility
+    const fallbackMap: Record<string, TelephonyCallLog[]> = {};
+    const CHUNK = 5;
+    for (let i = 0; i < normalizedList.length; i += CHUNK) {
+        const chunk = normalizedList.slice(i, i + CHUNK);
+        const settled = await Promise.allSettled(
+            chunk.map(async (num) => {
+                const logs = await getTelephonyCallLogs(num);
+                const digits = num.replace(/\D/g, '');
+                const p10 = digits.length >= 10 ? digits.slice(-10) : digits;
+                return { p10, logs };
+            })
+        );
+        for (const s of settled) {
+            if (s.status === 'fulfilled' && s.value.p10) {
+                fallbackMap[s.value.p10] = s.value.logs;
+            }
+        }
+    }
+    return fallbackMap;
+};
+
+export interface ServerReportsOverview {
+    generatedAt: string;
+    totals: {
+        contacts: number;
+        callLogs: number;
+        answeredCalls: number;
+        unansweredCalls: number;
+        meetings: number;
+        orders: number;
+        journals: number;
+        surveyResponses: number;
+        surveyAvgScore: number;
+    };
+    byStatus: Array<{ label: string; count: number }>;
+    byProvince: Array<{ label: string; count: number }>;
+    byReference: Array<{ label: string; count: number }>;
+    byCarModel: Array<{ label: string; count: number }>;
+}
+
+export const getReportsOverview = async (forceRefresh = false): Promise<ServerReportsOverview | null> => {
+    try {
+        const url = `${API_BASE_URL}/reports/overview${forceRefresh ? '?refresh=1' : ''}`;
+        const response = await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 20000);
+        const data = await handleResponse(response);
+        return data && data.totals ? (data as ServerReportsOverview) : null;
+    } catch {
+        return null;
     }
 };
 

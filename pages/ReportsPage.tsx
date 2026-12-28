@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
     getAllCustomerJournals,
     getTelephonyCallLogs,
+    getTelephonyCallLogsBatch,
     getLeadHistory,
     getUserByNumber,
     sendMessage,
@@ -860,7 +861,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
         let totalNewLegs = 0;
 
         try {
-            const BATCH_SIZE = 5;
+            const BATCH_SIZE = 40;
             let completed = 0;
             for (let i = 0; i < queue.length; i += BATCH_SIZE) {
                 const chunk = queue.slice(i, i + BATCH_SIZE);
@@ -870,19 +871,13 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                     return next;
                 });
 
-                const results = await Promise.allSettled(
-                    chunk.map(async ([p10, rawNum]) => {
-                        const logs = await getTelephonyCallLogs(rawNum).catch(() => [] as TelephonyCallLog[]);
-                        return { p10, rawNum, logs: Array.isArray(logs) ? logs : [] };
-                    })
-                );
+                const batchMap = await getTelephonyCallLogsBatch(chunk.map(([, rawNum]) => rawNum));
 
                 const batchToPersist: Array<{ phone10: string; rawPhone: string; logs: TelephonyCallLog[] }> = [];
-                results.forEach((res, idx) => {
-                    const p10 = chunk[idx][0];
-                    const rawPhone = chunk[idx][1];
-                    if (res.status === 'fulfilled') {
-                        batchToPersist.push({ phone10: res.value.p10, rawPhone: res.value.rawNum, logs: res.value.logs });
+                chunk.forEach(([p10, rawPhone]) => {
+                    const foundLogs = batchMap[p10];
+                    if (Array.isArray(foundLogs)) {
+                        batchToPersist.push({ phone10: p10, rawPhone, logs: foundLogs });
                     } else if (!cachedReportTelephonyLogsByPhone10[p10]) {
                         batchToPersist.push({ phone10: p10, rawPhone, logs: [] });
                     }

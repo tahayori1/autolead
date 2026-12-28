@@ -53,6 +53,98 @@ const getTableColumns = async (table: string): Promise<Set<string>> => {
   return set;
 };
 
+const REPORT_INDEX_SPECS: ReadonlyArray<{ table: string; indexName: string; column: string }> = [
+  { table: "contacts", indexName: "idx_contacts_leadstatus", column: "leadStatus" },
+  { table: "contacts", indexName: "idx_contacts_province", column: "Province" },
+  { table: "contacts", indexName: "idx_contacts_reference", column: "reference" },
+  { table: "contacts", indexName: "idx_contacts_crmperson", column: "crmPerson" },
+  { table: "contacts", indexName: "idx_contacts_regtime", column: "RegisterTime" },
+  { table: "contacts", indexName: "idx_contacts_number", column: "Number" },
+  { table: "crm_call_logs", indexName: "idx_calllogs_dest", column: "destination" },
+  { table: "crm_call_logs", indexName: "idx_calllogs_operator", column: "operator" },
+  { table: "crm_call_logs", indexName: "idx_calllogs_calltime", column: "callTime" },
+  { table: "crm_call_logs", indexName: "idx_calllogs_created", column: "created_at" },
+  { table: "customerjournal", indexName: "idx_journal_userid", column: "userId" },
+  { table: "customerjournal", indexName: "idx_journal_created", column: "createdAt" },
+  { table: "crm_meetings", indexName: "idx_meetings_cust", column: "customer_id" },
+  { table: "crm_meetings", indexName: "idx_meetings_date", column: "meeting_date" },
+  { table: "CarOrders", indexName: "idx_carorders_status", column: "status" },
+];
+
+const ensureReportIndexes = async (db: Pool): Promise<string[]> => {
+  const added: string[] = [];
+  const tables = Array.from(new Set(REPORT_INDEX_SPECS.map((s) => s.table)));
+  const existingIdxByTable = new Map<string, Set<string>>();
+  const colMetaByTable = new Map<string, Map<string, { dataType: string; charLen: number | null }>>();
+
+  for (const t of tables) {
+    try {
+      const [stats] = await db.execute<RowDataPacket[]>(
+        `SELECT DISTINCT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+        [t]
+      );
+      existingIdxByTable.set(t, new Set(stats.map((r) => String(r.INDEX_NAME).toLowerCase())));
+
+      const [cols] = await db.execute<RowDataPacket[]>(
+        `SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+        [t]
+      );
+      const map = new Map<string, { dataType: string; charLen: number | null }>();
+      for (const c of cols) {
+        map.set(String(c.COLUMN_NAME).toLowerCase(), {
+          dataType: String(c.DATA_TYPE || "").toLowerCase(),
+          charLen: c.CHARACTER_MAXIMUM_LENGTH ? Number(c.CHARACTER_MAXIMUM_LENGTH) : null,
+        });
+      }
+      colMetaByTable.set(t, map);
+    } catch {
+      // skip inaccessible tables
+    }
+  }
+
+  for (const spec of REPORT_INDEX_SPECS) {
+    const idxSet = existingIdxByTable.get(spec.table);
+    const colMeta = colMetaByTable.get(spec.table)?.get(spec.column.toLowerCase());
+    if (!idxSet || !colMeta || idxSet.has(spec.indexName.toLowerCase())) continue;
+
+    // Safely prefix text/long varchar columns to stay under InnoDB key size limit
+    const isText = colMeta.dataType.includes("text") || colMeta.dataType.includes("blob");
+    const isLongVarchar = colMeta.dataType.includes("char") && (colMeta.charLen ?? 0) > 191;
+    const colExpr = isText || isLongVarchar ? `\`${spec.column}\`(100)` : `\`${spec.column}\``;
+
+    try {
+      await db.query(`ALTER TABLE \`${spec.table}\` ADD INDEX \`${spec.indexName}\` (${colExpr})`);
+      idxSet.add(spec.indexName.toLowerCase());
+      added.push(`${spec.table}.${spec.indexName}`);
+    } catch (err: any) {
+      if (err?.code !== "ER_DUP_KEYNAME") {
+        console.warn(`Index skip (${spec.table}.${spec.indexName}):`, err?.code || err?.message);
+      }
+    }
+  }
+  return added;
+};
+
+// Lightweight short-TTL in-memory cache for expensive aggregate reports
+const reportMemoryCache = new Map<string, { expiresAt: number; value: any }>();
+const getCachedReport = async <T>(
+  key: string,
+  ttlMs: number,
+  bypass: boolean,
+  loader: () => Promise<T>
+): Promise<T> => {
+  const now = Date.now();
+  if (!bypass) {
+    const hit = reportMemoryCache.get(key);
+    if (hit && hit.expiresAt > now) {
+      return hit.value as T;
+    }
+  }
+  const value = await loader();
+  reportMemoryCache.set(key, { expiresAt: now + ttlMs, value });
+  return value;
+};
+
 let legacyAuditEnsured = false;
 export const ensureAllMysqlTables = async () => {
   const res = await ensureAppTables(getPool);
@@ -66,6 +158,7 @@ export const ensureAllMysqlTables = async () => {
         console.warn(`Audit column skip (${t}):`, err?.code || err?.message);
       }
     }
+    await ensureReportIndexes(db);
     legacyAuditEnsured = true;
   }
   return res;
@@ -92,12 +185,16 @@ export const getPool = (): Pool => {
   if (!pool || poolKey !== uri) {
     pool = mysql.createPool({
       uri,
-      connectionLimit: 10,
+      connectionLimit: 15,
+      maxIdle: 10,
+      idleTimeout: 60000,
+      queueLimit: 0,
       waitForConnections: true,
       connectTimeout: 10000,
       charset: "utf8mb4",
       timezone: "Z",
       enableKeepAlive: true,
+      keepAliveInitialDelay: 10000,
     });
     poolKey = uri;
   }
@@ -1308,9 +1405,16 @@ export const createMysqlApiRouter = (): express.Router => {
         const like = `%${search}%`;
         params.push(like, like, like);
       }
-      const limit = getPositiveLimit(req.query.items, 100, 3000);
+      const isAll = String(req.query.items || "").trim().toLowerCase() === "all";
+      const limit = isAll
+        ? 50000
+        : getPositiveLimit(req.query.items, 100, 10000);
+      const isReportProjection = String(req.query.fields || "").trim().toLowerCase() === "report";
+      const selectCols = isReportProjection
+        ? "id, FullName, Number, CarModel, Province, City, RegisterTime, reference, leadStatus, crmPerson, crmIsSend, lastEditedBy, total_calls, successful_calls, updated_at, created_at"
+        : "*";
       const [rows] = await db.execute<RowDataPacket[]>(
-        `SELECT * FROM contacts ${where} ORDER BY id DESC LIMIT ${limit}`,
+        `SELECT ${selectCols} FROM contacts ${where} ORDER BY id DESC LIMIT ${limit}`,
         params
       );
       res.json(rows);
@@ -1439,19 +1543,112 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     asyncHandler(async (req, res) => {
       const db = getPool();
+      const cols = await getTableColumns("crm_call_logs");
+      const hasDest = cols.has("destination");
+      const hasOp = cols.has("operator");
+      const hasCid = cols.has("cid");
+      const limit = getPositiveLimit(req.query.limit, 500, 5000);
+
       const num = String(req.query.number || "").replace(/\D/g, "");
       if (num) {
         const suffix = num.length >= 10 ? num.slice(-10) : num;
+        const like = `%${suffix}`;
+        const conds: string[] = [];
+        const params: SqlValue[] = [];
+        if (hasDest) { conds.push("destination LIKE ?"); params.push(like); }
+        if (hasOp) { conds.push("operator LIKE ?"); params.push(like); }
+        if (hasCid) { conds.push("cid LIKE ?"); params.push(like); }
+        if (conds.length === 0) return res.json([]);
         const [rows] = await db.execute<RowDataPacket[]>(
-          "SELECT * FROM crm_call_logs WHERE destination LIKE ? OR cid LIKE ? ORDER BY id DESC LIMIT 200",
-          [`%${suffix}`, `%${suffix}`]
+          `SELECT * FROM crm_call_logs WHERE ${conds.join(" OR ")} ORDER BY id DESC LIMIT ${Math.min(limit, 500)}`,
+          params
         );
         return res.json(rows);
       }
+
+      const operator = String(req.query.operator || "").trim();
+      if (operator && hasOp) {
+        const opDigits = operator.replace(/\D/g, "");
+        const opPattern = opDigits.length >= 7 ? `%${opDigits.slice(-10)}` : `%${operator}%`;
+        const [rows] = await db.execute<RowDataPacket[]>(
+          `SELECT * FROM crm_call_logs WHERE operator LIKE ? ORDER BY id DESC LIMIT ${limit}`,
+          [opPattern]
+        );
+        return res.json(rows);
+      }
+
       const [rows] = await db.query<RowDataPacket[]>(
-        "SELECT * FROM crm_call_logs ORDER BY id DESC LIMIT 200"
+        `SELECT * FROM crm_call_logs ORDER BY id DESC LIMIT ${limit}`
       );
       res.json(rows);
+    })
+  );
+
+  // Batch VoIP call logs lookup (reduces 50-100 full table scans to 1 parameterized query)
+  router.post(
+    "/callLogs/batch",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const rawNumbers = Array.isArray(req.body?.numbers) ? req.body.numbers : [];
+      const uniqueSuffixes = Array.from(
+        new Set<string>(
+          rawNumbers
+            .map((n: unknown) => String(n || "").replace(/\D/g, ""))
+            .filter((d: string) => d.length >= 7)
+            .map((d: string) => (d.length >= 10 ? d.slice(-10) : d))
+        )
+      ).slice(0, 150);
+
+      const byPhone10: Record<string, RowDataPacket[]> = {};
+      for (const s of uniqueSuffixes) byPhone10[s] = [];
+      if (uniqueSuffixes.length === 0) {
+        return res.json({ byPhone10 });
+      }
+
+      const db = getPool();
+      const cols = await getTableColumns("crm_call_logs");
+      const hasDest = cols.has("destination");
+      const hasOp = cols.has("operator");
+      if (!hasDest && !hasOp) {
+        return res.json({ byPhone10 });
+      }
+
+      const suffixSet = new Set(uniqueSuffixes);
+      const chunks: string[][] = [];
+      for (let i = 0; i < uniqueSuffixes.length; i += 40) {
+        chunks.push(uniqueSuffixes.slice(i, i + 40));
+      }
+
+      for (const chunk of chunks) {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const conds: string[] = [];
+        const params: SqlValue[] = [];
+        if (hasDest) {
+          conds.push(`RIGHT(destination, 10) IN (${placeholders})`);
+          params.push(...chunk);
+        }
+        if (hasOp) {
+          conds.push(`RIGHT(operator, 10) IN (${placeholders})`);
+          params.push(...chunk);
+        }
+        const [rows] = await db.execute<RowDataPacket[]>(
+          `SELECT * FROM crm_call_logs WHERE ${conds.join(" OR ")} ORDER BY id DESC LIMIT 4000`,
+          params
+        );
+        for (const row of rows) {
+          const destStr = hasDest ? String(row.destination || "").replace(/\D/g, "") : "";
+          const opStr = hasOp ? String(row.operator || "").replace(/\D/g, "") : "";
+          const dest10 = destStr.length >= 10 ? destStr.slice(-10) : destStr;
+          const op10 = opStr.length >= 10 ? opStr.slice(-10) : opStr;
+          if (dest10 && suffixSet.has(dest10)) {
+            byPhone10[dest10].push(row);
+          } else if (op10 && suffixSet.has(op10)) {
+            byPhone10[op10].push(row);
+          }
+        }
+      }
+
+      res.json({ byPhone10 });
     })
   );
 
@@ -1463,15 +1660,16 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const db = getPool();
       const userId = String(req.query.userId || req.query.number || "").trim();
+      const limit = getPositiveLimit(req.query.limit, 2000, 10000);
       if (userId) {
         const [rows] = await db.execute<RowDataPacket[]>(
-          "SELECT * FROM customerjournal WHERE userId = ? ORDER BY createdAt DESC LIMIT 200",
+          `SELECT * FROM customerjournal WHERE userId = ? ORDER BY createdAt DESC LIMIT ${Math.min(limit, 500)}`,
           [userId]
         );
         return res.json(rows);
       }
       const [rows] = await db.query<RowDataPacket[]>(
-        "SELECT * FROM customerjournal ORDER BY createdAt DESC LIMIT 300"
+        `SELECT * FROM customerjournal ORDER BY createdAt DESC LIMIT ${limit}`
       );
       res.json(rows);
     })
@@ -1573,11 +1771,14 @@ export const createMysqlApiRouter = (): express.Router => {
 
   registerSimpleCrud("/crmMeetings", "crm_meetings", "id", COLS.crmMeetings, {
     filterParam: ["customer_id", "customer_id"],
+    limit: 5000,
   });
   registerSimpleCrud("/ZeroCarDelivery", "ZeroCarDelivery", "id", COLS.zeroCarDelivery, {
     limit: 5000,
   });
-  registerSimpleCrud("/CarOrders", "CarOrders", "id", COLS.carOrders);
+  registerSimpleCrud("/CarOrders", "CarOrders", "id", COLS.carOrders, {
+    limit: 5000,
+  });
   registerSimpleCrud("/crm/anouncement", "anouncement", "id", COLS.anouncement, {
     parseJsonFields: ["tags", "targetRoles", "emailMetadata"],
   });
@@ -1599,12 +1800,15 @@ export const createMysqlApiRouter = (): express.Router => {
   });
   registerSimpleCrud("/storage-transactions", "storage_transactions", "id", COLS.storageTransactions, {
     orderBy: "date DESC",
-    limit: 1000,
+    limit: 2000,
   });
   registerSimpleCrud("/AdCampaigns", "adCampaigns", "title", COLS.adCampaigns, {
     orderBy: "startDate DESC",
+    limit: 2000,
   });
-  registerSimpleCrud("/advertisment", "advertisements", "id", COLS.advertisements);
+  registerSimpleCrud("/advertisment", "advertisements", "id", COLS.advertisements, {
+    limit: 2000,
+  });
 
   // Timesheets full CRUD (with summary JSON parsed)
   const timesheetCols = [
@@ -1725,23 +1929,24 @@ export const createMysqlApiRouter = (): express.Router => {
     })
   );
 
-  // Call logs alias + operator call scores computed directly from crm_call_logs
+  // Call logs alias + operator call scores matching exact CallScoreItem[] schema (cached 60s)
   router.get(
     "/calllog",
     requireAuth,
     asyncHandler(async (req, res) => {
       const db = getPool();
+      const limit = getPositiveLimit(req.query.limit, 500, 5000);
       const num = String(req.query.number || "").replace(/\D/g, "");
       if (num) {
         const suffix = num.length >= 10 ? num.slice(-10) : num;
         const [rows] = await db.execute<RowDataPacket[]>(
-          "SELECT * FROM crm_call_logs WHERE destination LIKE ? OR cid LIKE ? ORDER BY id DESC LIMIT 200",
-          [`%${suffix}`, `%${suffix}`]
+          `SELECT * FROM crm_call_logs WHERE destination LIKE ? OR operator LIKE ? OR cid LIKE ? ORDER BY id DESC LIMIT ${Math.min(limit, 500)}`,
+          [`%${suffix}`, `%${suffix}`, `%${suffix}`]
         );
         return res.json(rows);
       }
       const [rows] = await db.query<RowDataPacket[]>(
-        "SELECT * FROM crm_call_logs ORDER BY id DESC LIMIT 200"
+        `SELECT * FROM crm_call_logs ORDER BY id DESC LIMIT ${limit}`
       );
       res.json(rows);
     })
@@ -1750,22 +1955,141 @@ export const createMysqlApiRouter = (): express.Router => {
   router.get(
     "/call_score",
     requireAuth,
-    asyncHandler(async (_req, res) => {
-      const db = getPool();
-      const [rows] = await db.query<RowDataPacket[]>(`
-        SELECT
-          operator,
-          COUNT(*) AS total_calls,
-          SUM(CASE WHEN COALESCE(callDuration, 0) > 0 THEN 1 ELSE 0 END) AS answered_calls,
-          ROUND(AVG(COALESCE(callDuration, 0)), 1) AS avg_duration,
-          ROUND(AVG(COALESCE(waitingTime, 0)), 1) AS avg_wait_time
-        FROM crm_call_logs
-        WHERE operator IS NOT NULL AND operator <> ''
-        GROUP BY operator
-        ORDER BY answered_calls DESC
-        LIMIT 50
-      `);
-      res.json(rows);
+    asyncHandler(async (req, res) => {
+      const bypass = String(req.query.refresh || "") === "1";
+      const data = await getCachedReport("call_score", 60_000, bypass, async () => {
+        const db = getPool();
+        const cols = await getTableColumns("crm_call_logs");
+        const timeCol = ["callTime", "call_time", "created_at", "timestamp"].find((c) => cols.has(c));
+        const durCol = ["callDuration", "call_duration", "duration"].find((c) => cols.has(c));
+        const opCol = cols.has("operator") ? "operator" : cols.has("destination") ? "destination" : null;
+        if (!opCol) return [];
+
+        const isSuccessExpr = durCol ? `COALESCE(\`${durCol}\`, 0) > 5` : "1 = 1";
+        const tsExpr = timeCol ? `STR_TO_DATE(SUBSTRING(REPLACE(\`${timeCol}\`, 'T', ' '), 1, 19), '%Y-%m-%d %H:%i:%s')` : "NULL";
+
+        const [rows] = await db.query<RowDataPacket[]>(`
+          SELECT
+            \`${opCol}\` AS agent_name,
+            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= CURDATE()` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_1_day,
+            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 1 DAY) AND ${tsExpr} < CURDATE()` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_yesterday,
+            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_1_week,
+            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 28 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_4_weeks,
+            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 56 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_8_weeks,
+            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 84 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_12_weeks,
+            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 168 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_24_weeks,
+            SUM(CASE WHEN ${isSuccessExpr} THEN 1 ELSE 0 END) AS total_successful_all_time,
+            COUNT(*) AS total_calls_all_time
+          FROM crm_call_logs
+          WHERE \`${opCol}\` IS NOT NULL AND \`${opCol}\` <> ''
+          GROUP BY \`${opCol}\`
+          ORDER BY successful_calls_1_week DESC, successful_calls_4_weeks DESC, total_successful_all_time DESC
+          LIMIT 80
+        `);
+
+        const agents = rows.map((r) => ({
+          report_type: "agent" as const,
+          agent_name: String(r.agent_name || "").trim(),
+          successful_calls_1_day: Number(r.successful_calls_1_day || 0),
+          successful_calls_yesterday: Number(r.successful_calls_yesterday || 0),
+          successful_calls_1_week: Number(r.successful_calls_1_week || 0),
+          successful_calls_4_weeks: Number(r.successful_calls_4_weeks || 0),
+          successful_calls_8_weeks: Number(r.successful_calls_8_weeks || 0),
+          successful_calls_12_weeks: Number(r.successful_calls_12_weeks || 0),
+          successful_calls_24_weeks: Number(r.successful_calls_24_weeks || 0),
+        }));
+
+        const totalRow = {
+          report_type: "total" as const,
+          agent_name: "ALL_AGENTS",
+          successful_calls_1_day: agents.reduce((s, a) => s + a.successful_calls_1_day, 0),
+          successful_calls_yesterday: agents.reduce((s, a) => s + a.successful_calls_yesterday, 0),
+          successful_calls_1_week: agents.reduce((s, a) => s + a.successful_calls_1_week, 0),
+          successful_calls_4_weeks: agents.reduce((s, a) => s + a.successful_calls_4_weeks, 0),
+          successful_calls_8_weeks: agents.reduce((s, a) => s + a.successful_calls_8_weeks, 0),
+          successful_calls_12_weeks: agents.reduce((s, a) => s + a.successful_calls_12_weeks, 0),
+          successful_calls_24_weeks: agents.reduce((s, a) => s + a.successful_calls_24_weeks, 0),
+        };
+
+        return [totalRow, ...agents];
+      });
+      res.json(data);
+    })
+  );
+
+  // Server-side authoritative aggregated overview for Reports & Charts (cached 45s)
+  router.get(
+    "/reports/overview",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const bypass = String(req.query.refresh || "") === "1";
+      const overview = await getCachedReport("reports_overview", 45_000, bypass, async () => {
+        const db = getPool();
+        const [
+          contactsTotalRes,
+          contactsStatusRes,
+          contactsProvinceRes,
+          contactsReferenceRes,
+          contactsCarRes,
+          callStatsRes,
+          meetingsStatsRes,
+          ordersStatsRes,
+          journalCountRes,
+          surveyStatsRes,
+        ] = await Promise.allSettled([
+          db.query<RowDataPacket[]>("SELECT COUNT(*) AS total FROM contacts"),
+          db.query<RowDataPacket[]>(
+            "SELECT COALESCE(NULLIF(TRIM(leadStatus), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COALESCE(NULLIF(TRIM(Province), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC LIMIT 20"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COALESCE(NULLIF(TRIM(reference), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC LIMIT 20"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COALESCE(NULLIF(TRIM(CarModel), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC LIMIT 20"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COUNT(*) AS total, SUM(CASE WHEN COALESCE(callDuration, 0) > 5 THEN 1 ELSE 0 END) AS answered, SUM(CASE WHEN COALESCE(callDuration, 0) <= 5 THEN 1 ELSE 0 END) AS unanswered FROM crm_call_logs"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COUNT(*) AS total FROM crm_meetings"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COUNT(*) AS total FROM CarOrders"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COUNT(*) AS total FROM customerjournal"
+          ),
+          db.query<RowDataPacket[]>(
+            "SELECT COUNT(*) AS total, ROUND(AVG(average_score), 2) AS avg_score FROM crm_survey_submissions WHERE average_score IS NOT NULL"
+          ),
+        ]);
+
+        const rowsOf = (r: PromiseSettledResult<[RowDataPacket[], any]>) =>
+          r.status === "fulfilled" ? r.value[0] : [];
+
+        return {
+          generatedAt: new Date().toISOString(),
+          totals: {
+            contacts: Number(rowsOf(contactsTotalRes)[0]?.total || 0),
+            callLogs: Number(rowsOf(callStatsRes)[0]?.total || 0),
+            answeredCalls: Number(rowsOf(callStatsRes)[0]?.answered || 0),
+            unansweredCalls: Number(rowsOf(callStatsRes)[0]?.unanswered || 0),
+            meetings: Number(rowsOf(meetingsStatsRes)[0]?.total || 0),
+            orders: Number(rowsOf(ordersStatsRes)[0]?.total || 0),
+            journals: Number(rowsOf(journalCountRes)[0]?.total || 0),
+            surveyResponses: Number(rowsOf(surveyStatsRes)[0]?.total || 0),
+            surveyAvgScore: Number(rowsOf(surveyStatsRes)[0]?.avg_score || 0),
+          },
+          byStatus: rowsOf(contactsStatusRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+          byProvince: rowsOf(contactsProvinceRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+          byReference: rowsOf(contactsReferenceRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+          byCarModel: rowsOf(contactsCarRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+        };
+      });
+      res.json(overview);
     })
   );
 

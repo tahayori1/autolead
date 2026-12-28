@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import os from "os";
+import zlib from "node:zlib";
 import {
   getDivarCities,
   searchDivarListings,
@@ -365,6 +366,27 @@ async function startServer() {
 
   const mysqlRouter = createMysqlApiRouter();
   app.use("/api/proxy", (req, res, next) => {
+    // Lightweight gzip compression for JSON payloads >= 2KB (cuts 20k-row transfer size by ~80%)
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    if (acceptEncoding.includes("gzip")) {
+      const origJson = res.json.bind(res);
+      res.json = ((body: any) => {
+        try {
+          const serialized = JSON.stringify(body);
+          if (serialized && serialized.length >= 2048) {
+            const compressed = zlib.gzipSync(serialized);
+            res.setHeader("Content-Encoding", "gzip");
+            res.setHeader("Vary", "Accept-Encoding");
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            return res.send(compressed);
+          }
+        } catch {
+          // fallback to uncompressed JSON
+        }
+        return origJson(body);
+      }) as typeof res.json;
+    }
+
     if (isMysqlConfigured()) {
       return mysqlRouter(req, res, next);
     }
