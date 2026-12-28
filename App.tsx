@@ -325,13 +325,87 @@ const App: React.FC = () => {
         setActiveView('home');
     };
 
+    const VIEW_PERMISSION_MAP: Partial<Record<ActiveView, string | string[]>> = {
+        users: 'users',
+        'notification-center': 'notification-center',
+        poll: 'poll',
+        conditions: 'conditions',
+        cars: 'cars',
+        'used-cars': 'used-cars',
+        'car-prices': 'prices',
+        'car-orders': 'orders',
+        'bank-letter': 'bank-letter',
+        leasing: 'bank-letter',
+        commission: 'commission',
+        announcements: 'announcements',
+        'marketing-planning': 'advertising-report',
+        'advertising-report': 'advertising-report',
+        'advertising-campaigns': 'advertising-report',
+        'advertising-sms-campaigns': 'advertising-report',
+        'advertising-gsc': 'advertising-report',
+        'advertising-writer': 'advertising-report',
+        'advertising-titles': 'advertising-report',
+        'advertising-hooks': 'advertising-report',
+        'advertising-ctas': 'advertising-report',
+        'advertising-contact': 'advertising-report',
+        collaboration: 'collaboration',
+        'collaboration-cars': 'collaboration-cars',
+        'vehicle-exit': 'vehicle-exit',
+        'zero-car-delivery': 'zero-car-delivery',
+        inventory: 'inventory',
+        'storage-center': 'storage-center',
+        attendance: 'attendance',
+        requests: ['leave-requests', 'overtime', 'salary-advance'],
+        'org-chart': 'org-chart',
+        'activity-management': 'activity-management',
+        'corrective-actions': 'corrective-actions',
+        'meeting-minutes': 'meeting-minutes',
+        'anonymous-feedback': 'anonymous-feedback',
+        reports: 'reports',
+        'operator-scores': 'reports',
+        'access-control': 'access-control',
+        settings: 'settings',
+    };
+
+    const ADMIN_ONLY_VIEWS: ActiveView[] = ['access-control', 'settings', 'advertising-campaigns'];
+
+    const isFullAccessUser = useMemo(() => {
+        if (!currentUser) return false;
+        return (
+            currentUser.isAdmin === 1 ||
+            (typeof currentUser.userLevel === 'number' && currentUser.userLevel >= 10) ||
+            currentUser.permission_level === 0
+        );
+    }, [currentUser]);
+
+    const canAccessView = (view: ActiveView): boolean => {
+        if (view === 'home' || view === 'my-profile' || view === 'about' || view === 'ai-assistant') {
+            return true;
+        }
+        if (isFullAccessUser) return true;
+        const userPerms = Array.isArray(currentUser?.permissions) ? currentUser!.permissions! : [];
+        if (userPerms.length > 0) {
+            const required = VIEW_PERMISSION_MAP[view];
+            if (!required) return true;
+            const modules = Array.isArray(required) ? required : [required];
+            return userPerms.some((p) => modules.includes(p.module) && Array.isArray(p.actions) && p.actions.includes('view'));
+        }
+        return !ADMIN_ONLY_VIEWS.includes(view);
+    };
+
     const handleNavigate = (view: ActiveView) => {
+        if (!canAccessView(view)) {
+            setActiveView('home');
+            setIsMoreMenuOpen(false);
+            return;
+        }
         setActiveView(view);
         setIsMoreMenuOpen(false);
         recordUserActivity(`مشاهده صفحه ${view}`);
     };
 
     const handleNavigateToLeads = (carModel: string) => {
+        if (!canAccessView('users')) return;
         setUserPageInitialFilters({ carModel });
         setActiveView('users');
     };
@@ -447,7 +521,7 @@ const App: React.FC = () => {
                 { view: 'marketing-planning' as ActiveView, label: 'برنامه فروش، محتوا و کانال‌ها', icon: <Compass className="w-5 h-5 text-indigo-500" /> },
                 { view: 'notification-center' as ActiveView, label: 'پیام‌رسان هوشمند', icon: <ChatAltIcon className="w-5 h-5" /> },
                 { view: 'advertising-report' as ActiveView, label: 'گزارش عملکرد تبلیغات', icon: <FileText className="w-5 h-5 text-indigo-500" /> },
-                ...(currentUser?.isAdmin === 1 ? [
+                ...(canAccessView('advertising-campaigns') ? [
                     { view: 'advertising-campaigns' as ActiveView, label: 'آنالیز کمپین‌ها', icon: <RocketIcon className="w-5 h-5 text-emerald-500" /> }
                 ] : []),
                 { view: 'advertising-sms-campaigns' as ActiveView, label: 'گزارش کمپین‌های پیامکی', icon: <MessageSquare className="w-5 h-5 text-indigo-500" /> },
@@ -490,15 +564,17 @@ const App: React.FC = () => {
             items: [
                 { view: 'my-profile' as ActiveView, label: 'پروفایل کاربری من', icon: <UserIcon className="w-5 h-5" /> },
                 { view: 'about' as ActiveView, label: 'درباره و سوابق تغییرات', icon: <Info className="w-5 h-5 text-indigo-500" /> },
-                ...(currentUser?.isAdmin === 1 ? [
+                ...(isFullAccessUser || canAccessView('access-control') ? [
                     { view: 'access-control' as ActiveView, label: 'مدیریت دسترسی کاربران', icon: <SecurityIcon className="w-5 h-5" /> },
+                ] : []),
+                ...(isFullAccessUser || canAccessView('settings') ? [
                     { view: 'settings' as ActiveView, label: 'تنظیمات عمومی سیستم', icon: <SettingsIcon className="w-5 h-5" /> },
                 ] : [])
             ]
         },
     ];
 
-    // Filter menu groups and items based on hiddenMenuItems
+    // Filter menu groups and items based on hiddenMenuItems and user permissions
     const visibleMenuGroups = useMemo(() => {
         return menuGroups
             .filter(group => {
@@ -509,19 +585,21 @@ const App: React.FC = () => {
             .map(group => ({
                 ...group,
                 items: group.items.filter(item => {
+                    if (!canAccessView(item.view)) return false;
                     if (MANDATORY_MENU_ITEMS.includes(item.view)) return true;
                     return !hiddenMenuItems.includes(item.view);
                 })
             }))
             .filter(group => group.items.length > 0);
-    }, [menuGroups, hiddenMenuItems]);
+    }, [menuGroups, hiddenMenuItems, currentUser, isFullAccessUser]);
 
     const visibleFlatMenuItems = useMemo(() => {
         return flatMenuItems.filter(item => {
+            if (!canAccessView(item.view)) return false;
             if (MANDATORY_MENU_ITEMS.includes(item.view)) return true;
             return !hiddenMenuItems.includes(item.view);
         });
-    }, [flatMenuItems, hiddenMenuItems]);
+    }, [flatMenuItems, hiddenMenuItems, currentUser, isFullAccessUser]);
 
     const handleExitSurvey = () => {
         setSurveyToken(null);
@@ -744,10 +822,7 @@ const App: React.FC = () => {
                             {visibleFlatMenuItems
 
                                 .filter(item => {
-                                    // Hide access-control, settings and advertising-campaigns for non-admins
-                                    if (['access-control', 'settings', 'advertising-campaigns'].includes(item.view) && currentUser?.isAdmin !== 1) {
-                                        return false;
-                                    }
+                                    if (!canAccessView(item.view)) return false;
                                     // Exclude home, car-orders, users since they are in the persistent bottom nav
                                     return !['home', 'car-orders', 'users'].includes(item.view);
                                 })
@@ -820,6 +895,22 @@ const App: React.FC = () => {
             {/* Main Content Area */}
             <main className="flex-1 overflow-y-auto overflow-x-hidden pt-16 lg:pt-0 pb-20 lg:pb-0">
                 <OfflineStatusBanner onRetry={triggerManualRefresh} />
+                {!canAccessView(activeView) ? (
+                    <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center">
+                        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 mb-4">
+                            <SecurityIcon className="w-10 h-10" />
+                        </div>
+                        <h2 className="text-xl font-black text-slate-800 dark:text-white mb-2">عدم دسترسی به این بخش</h2>
+                        <p className="text-sm text-slate-500 dark:text-slate-400 mb-5">سطح دسترسی کاربری شما مجاز به مشاهده این صفحه نیست.</p>
+                        <button
+                            onClick={() => handleNavigate('home')}
+                            className="px-5 py-2.5 rounded-xl bg-sky-600 text-white font-bold text-sm hover:bg-sky-700 transition-colors"
+                        >
+                            بازگشت به داشبورد
+                        </button>
+                    </div>
+                ) : (
+                <>
                 {activeView === 'home' && <HomePage onNavigate={handleNavigate} loggedInUser={currentUser} />}
                 {activeView === 'ai-assistant' && <AiAssistantPage loggedInUser={currentUser} />}
                 {activeView === 'announcements' && <AnnouncementsHubPage loggedInUser={currentUser} />}
@@ -853,7 +944,7 @@ const App: React.FC = () => {
                 {activeView === 'corrective-actions' && <CorrectiveActionsPage />}
                 {activeView === 'meeting-minutes' && <MeetingMinutesPage />}
                 {activeView === 'attendance' && (
-                    <AttendancePage isAdmin={currentUser?.isAdmin === 1} loggedInUser={currentUser} />
+                    <AttendancePage isAdmin={isFullAccessUser} loggedInUser={currentUser} />
                 )}
                 {activeView === 'requests' && <RequestsHubPage />}
                 {activeView === 'anonymous-feedback' && <AnonymousFeedbackPage />}
@@ -876,9 +967,9 @@ const App: React.FC = () => {
                 {activeView === 'advertising-hooks' && <AdvertisingPage loggedInUser={currentUser} initialTab="hooks" />}
                 {activeView === 'advertising-ctas' && <AdvertisingPage loggedInUser={currentUser} initialTab="ctas" />}
                 {activeView === 'advertising-contact' && <AdvertisingPage loggedInUser={currentUser} initialTab="contact" />}
-                {activeView === 'car-orders' && <CarOrderPage isAdmin={currentUser?.isAdmin === 1} />}
-                {activeView === 'bank-letter' && <BankLetterPage isAdmin={currentUser?.isAdmin === 1} loggedInUser={currentUser} />}
-                {activeView === 'leasing' && <LeasingPage isAdmin={currentUser?.isAdmin === 1} loggedInUser={currentUser} />}
+                {activeView === 'car-orders' && <CarOrderPage isAdmin={isFullAccessUser} />}
+                {activeView === 'bank-letter' && <BankLetterPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
+                {activeView === 'leasing' && <LeasingPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
                 {activeView === 'collaboration' && <CollabShowroomsPage loggedInUser={currentUser} />}
                 {activeView === 'collaboration-cars' && <CollabCarsPage />}
                 {activeView === 'storage-center' && <StorageCenterPage />}
@@ -896,6 +987,8 @@ const App: React.FC = () => {
                     />
                 )}
                 {activeView === 'about' && <AboutPage />}
+                </>
+                )}
             </main>
 
             {/* Data Refresh Modal */}

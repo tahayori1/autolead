@@ -1,5 +1,6 @@
 import { db } from '../services/db';
 import { getCallLogs, getCallScores } from '../services/api';
+import { syncSingleItemToMysql } from '../services/mysqlAppStoreClient';
 import type {
     ActivityLogEntry,
     ActivityProject,
@@ -58,6 +59,7 @@ export const getVoipSyncSettings = (): VoipActivitySyncSettings => {
 export const saveVoipSyncSettings = (settings: VoipActivitySyncSettings): void => {
     try {
         localStorage.setItem(VOIP_SYNC_SETTINGS_KEY, JSON.stringify(settings));
+        syncSingleItemToMysql('crm_voip_sync_settings', { id: 'default', ...settings });
     } catch {
         // ignore storage errors
     }

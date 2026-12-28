@@ -5,6 +5,7 @@ import {
 } from '../data/livePriceSourcesSnapshot';
 import type { ScrapedCarPrice } from '../types';
 import { parseJsonResponse } from './safeJson';
+import { syncCollectionToMysql } from '../services/mysqlAppStoreClient';
 
 export type PriceSourceKey =
     | 'khodro45'
@@ -106,6 +107,12 @@ const loadStoredBuckets = (): StoredPricesMap => {
 const saveStoredBuckets = (map: StoredPricesMap): void => {
     try {
         localStorage.setItem(LIVE_PRICES_STORAGE_KEY, JSON.stringify(map));
+        const rows = Object.entries(map)
+            .filter(([k, v]) => k && v && typeof v === 'object')
+            .map(([source_key, bucket]) => ({ source_key, ...(bucket as StoredSourceBucket) }));
+        if (rows.length > 0) {
+            syncCollectionToMysql('car_live_price_buckets', rows);
+        }
     } catch {
         // Ignore storage quota errors
     }

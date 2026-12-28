@@ -78,6 +78,8 @@ interface SyncBinding {
   eventName?: string;
   /** For single-object stores stored directly in localStorage (like commission_settings or print_design_settings) */
   isSingleton?: boolean;
+  /** If true, afterPull handles writing to localStorage directly (useful for object-map stores) */
+  skipDefaultWrite?: boolean;
   /** Custom read/write hooks for special stores (like IndexedDB or multi-key print design) */
   afterPull?: (items: any[]) => Promise<void> | void;
   beforeSeed?: () => any[] | null;
@@ -271,6 +273,150 @@ const BINDINGS: SyncBinding[] = [
       }
     },
   },
+  // CRM Surveys, VoIP Aliases & Sync Settings
+  {
+    collection: "crm_survey_templates",
+    lsKey: "autolead_survey_templates_v1",
+    eventName: "autolead_survey_templates_updated",
+  },
+  {
+    collection: "crm_survey_submissions",
+    lsKey: "autolead_submitted_surveys_v1",
+    skipDefaultWrite: true,
+    beforeSeed: () => {
+      try {
+        const raw = localStorage.getItem("autolead_submitted_surveys_v1");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const list = Object.values(parsed).filter((v: any) => v && typeof v === "object" && v.tid);
+        return list.length > 0 ? list : null;
+      } catch {
+        return null;
+      }
+    },
+    afterPull: (items) => {
+      const map: Record<string, any> = {};
+      for (const item of items) {
+        const tid = item?.tid || item?.id;
+        if (tid) map[String(tid)] = { ...item, tid: String(tid) };
+      }
+      if (Object.keys(map).length > 0) {
+        try {
+          localStorage.setItem("autolead_submitted_surveys_v1", JSON.stringify(map));
+        } catch {
+          // ignore
+        }
+      }
+    },
+  },
+  {
+    collection: "crm_responder_aliases",
+    lsKey: "voip_responder_aliases_v1",
+    skipDefaultWrite: true,
+    eventName: "voip_responder_aliases_updated",
+    beforeSeed: () => {
+      try {
+        const raw = localStorage.getItem("voip_responder_aliases_v1");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const list = Object.entries(parsed)
+          .filter(([k, v]) => k && typeof v === "string" && v.trim())
+          .map(([alias_key, display_name]) => ({ alias_key, display_name }));
+        return list.length > 0 ? list : null;
+      } catch {
+        return null;
+      }
+    },
+    afterPull: (items) => {
+      const map: Record<string, string> = {};
+      for (const item of items) {
+        const key = item?.alias_key ?? item?.key;
+        const name = item?.display_name ?? item?.displayName;
+        if (key && typeof name === "string" && name.trim()) {
+          map[String(key)] = name.trim();
+        }
+      }
+      try {
+        localStorage.setItem("voip_responder_aliases_v1", JSON.stringify(map));
+        window.dispatchEvent(new Event("voip_responder_aliases_updated"));
+      } catch {
+        // ignore
+      }
+    },
+  },
+  {
+    collection: "crm_voip_sync_settings",
+    lsKey: "autolead_voip_activity_sync_settings_v1",
+    isSingleton: true,
+  },
+  // Car Catalog Reviews & Live Market Price Buckets
+  {
+    collection: "car_bama_reviews",
+    lsKey: "autolead_bama_live_overrides_v1",
+    skipDefaultWrite: true,
+    beforeSeed: () => {
+      try {
+        const raw = localStorage.getItem("autolead_bama_live_overrides_v1");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const list = Object.values(parsed).filter((v: any) => v && typeof v === "object" && v.slug);
+        return list.length > 0 ? list : null;
+      } catch {
+        return null;
+      }
+    },
+    afterPull: (items) => {
+      const map: Record<string, any> = {};
+      for (const item of items) {
+        if (item?.slug) map[String(item.slug)] = item;
+      }
+      if (Object.keys(map).length > 0) {
+        try {
+          localStorage.setItem("autolead_bama_live_overrides_v1", JSON.stringify(map));
+        } catch {
+          // ignore
+        }
+      }
+    },
+  },
+  {
+    collection: "car_live_price_buckets",
+    lsKey: "autolead_live_price_sources_v1",
+    skipDefaultWrite: true,
+    beforeSeed: () => {
+      try {
+        const raw = localStorage.getItem("autolead_live_price_sources_v1");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const list = Object.entries(parsed)
+          .filter(([k, v]) => k && v && typeof v === "object")
+          .map(([source_key, bucket]) => ({ source_key, ...(bucket as Record<string, any>) }));
+        return list.length > 0 ? list : null;
+      } catch {
+        return null;
+      }
+    },
+    afterPull: (items) => {
+      const map: Record<string, any> = {};
+      for (const item of items) {
+        const key = item?.source_key ?? item?.source;
+        if (key && Array.isArray(item.items)) {
+          map[String(key)] = { syncedAt: item.syncedAt || "", items: item.items };
+        }
+      }
+      if (Object.keys(map).length > 0) {
+        try {
+          localStorage.setItem("autolead_live_price_sources_v1", JSON.stringify(map));
+        } catch {
+          // ignore
+        }
+      }
+    },
+  },
 ];
 
 async function hydrateBinding(binding: SyncBinding): Promise<void> {
@@ -283,7 +429,7 @@ async function hydrateBinding(binding: SyncBinding): Promise<void> {
   if (!Array.isArray(serverItems)) return;
 
   if (serverItems.length > 0) {
-    if (binding.afterPull && binding.collection === "app_system_prefs") {
+    if (binding.afterPull && (binding.skipDefaultWrite || binding.collection === "app_system_prefs")) {
       await binding.afterPull(serverItems);
       return;
     }

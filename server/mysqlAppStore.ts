@@ -3,6 +3,11 @@ import type { Pool, RowDataPacket } from "mysql2/promise";
 
 type SqlValue = string | number | null;
 
+export interface AuditActor {
+  username: string;
+  fullName: string;
+}
+
 interface CollectionSpec {
   table: string;
   pk: string;
@@ -693,6 +698,134 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
       return [variant, safeJson(item)];
     },
   },
+
+  // ---- 13. CRM Surveys, VoIP Aliases & Sync Settings ----
+  crm_survey_templates: {
+    table: "crm_survey_templates",
+    pk: "id",
+    columns: ["id", "title", "kind", "payload_json"],
+    createSql: `
+      CREATE TABLE IF NOT EXISTS \`crm_survey_templates\` (
+        \`id\` VARCHAR(96) NOT NULL,
+        \`title\` VARCHAR(255) NULL,
+        \`kind\` VARCHAR(64) NULL,
+        \`payload_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+    extractRow: (item) => {
+      const id = s(item.id, 96);
+      if (!id) return null;
+      return [id, s(item.title, 255), s(item.kind, 64), safeJson(item)];
+    },
+  },
+  crm_survey_submissions: {
+    table: "crm_survey_submissions",
+    pk: "id",
+    columns: ["id", "customer_phone", "template_kind", "average_score", "payload_json"],
+    createSql: `
+      CREATE TABLE IF NOT EXISTS \`crm_survey_submissions\` (
+        \`id\` VARCHAR(128) NOT NULL,
+        \`customer_phone\` VARCHAR(32) NULL,
+        \`template_kind\` VARCHAR(64) NULL,
+        \`average_score\` DECIMAL(5,2) NULL,
+        \`payload_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        KEY \`idx_survey_phone\` (\`customer_phone\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+    extractRow: (item) => {
+      const id = s(item.tid ?? item.id, 128);
+      if (!id) return null;
+      const avg = Number(item.averageScore);
+      return [
+        id,
+        s(item.customerPhone ?? item.phone, 32),
+        s(item.kind ?? item.templateKind, 64),
+        Number.isFinite(avg) ? Math.round(avg * 100) / 100 : null,
+        safeJson({ ...item, tid: item.tid ?? id }),
+      ];
+    },
+  },
+  crm_responder_aliases: {
+    table: "crm_responder_aliases",
+    pk: "alias_key",
+    columns: ["alias_key", "display_name", "payload_json"],
+    createSql: `
+      CREATE TABLE IF NOT EXISTS \`crm_responder_aliases\` (
+        \`alias_key\` VARCHAR(96) NOT NULL,
+        \`display_name\` VARCHAR(255) NULL,
+        \`payload_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`alias_key\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+    extractRow: (item) => {
+      const key = s(item.alias_key ?? item.key ?? item.id, 96);
+      if (!key) return null;
+      return [key, s(item.display_name ?? item.displayName, 255), safeJson(item)];
+    },
+  },
+  crm_voip_sync_settings: {
+    table: "crm_voip_sync_settings",
+    pk: "id",
+    columns: ["id", "payload_json"],
+    createSql: `
+      CREATE TABLE IF NOT EXISTS \`crm_voip_sync_settings\` (
+        \`id\` VARCHAR(64) NOT NULL,
+        \`payload_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+    extractRow: (item) => {
+      const id = s(item.id ?? "default", 64) || "default";
+      return [id, safeJson(item)];
+    },
+  },
+
+  // ---- 14. Car Catalog Reviews & Live Market Price Snapshots ----
+  car_bama_reviews: {
+    table: "car_bama_reviews",
+    pk: "slug",
+    columns: ["slug", "title", "category", "payload_json"],
+    createSql: `
+      CREATE TABLE IF NOT EXISTS \`car_bama_reviews\` (
+        \`slug\` VARCHAR(128) NOT NULL,
+        \`title\` VARCHAR(255) NULL,
+        \`category\` VARCHAR(64) NULL,
+        \`payload_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`slug\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+    extractRow: (item) => {
+      const slug = s(item.slug ?? item.id, 128);
+      if (!slug) return null;
+      return [slug, s(item.fullName ?? item.title ?? item.name, 255), s(item.category, 64), safeJson(item)];
+    },
+  },
+  car_live_price_buckets: {
+    table: "car_live_price_buckets",
+    pk: "source_key",
+    columns: ["source_key", "synced_at", "payload_json"],
+    createSql: `
+      CREATE TABLE IF NOT EXISTS \`car_live_price_buckets\` (
+        \`source_key\` VARCHAR(64) NOT NULL,
+        \`synced_at\` VARCHAR(64) NULL,
+        \`payload_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`source_key\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+    extractRow: (item) => {
+      const key = s(item.source_key ?? item.source ?? item.id, 64);
+      if (!key) return null;
+      return [key, s(item.syncedAt, 64), safeJson(item)];
+    },
+  },
 };
 
 export const UNIQUE_APP_STORE_TABLES: readonly string[] = Array.from(
@@ -701,6 +834,34 @@ export const UNIQUE_APP_STORE_TABLES: readonly string[] = Array.from(
 
 let tablesEnsured = false;
 let ensurePromise: Promise<{ created: string[]; total: number }> | null = null;
+
+const AUDIT_COLS_SQL: Array<[string, string]> = [
+  ["created_by", "VARCHAR(128) NULL"],
+  ["created_by_name", "VARCHAR(255) NULL"],
+  ["updated_by", "VARCHAR(128) NULL"],
+  ["updated_by_name", "VARCHAR(255) NULL"],
+  ["created_at", "TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP"],
+];
+
+export const ensureAuditColumnsOnTable = async (
+  db: Pool,
+  table: string
+): Promise<string[]> => {
+  const [cols] = await db.execute<RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+    [table]
+  );
+  if (cols.length === 0) return [];
+  const existing = new Set(cols.map((c) => String(c.COLUMN_NAME).toLowerCase()));
+  const added: string[] = [];
+  for (const [colName, colDef] of AUDIT_COLS_SQL) {
+    if (!existing.has(colName.toLowerCase())) {
+      await db.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${colName}\` ${colDef}`);
+      added.push(colName);
+    }
+  }
+  return added;
+};
 
 export const ensureAppTables = async (
   getPool: () => Pool
@@ -718,6 +879,10 @@ export const ensureAppTables = async (
       await db.query(spec.createSql);
       created.push(spec.table);
     }
+    // Ensure creator/editor tracking columns exist on every app-store table
+    for (const tableName of UNIQUE_APP_STORE_TABLES) {
+      await ensureAuditColumnsOnTable(db, tableName);
+    }
     tablesEnsured = true;
     return { created, total: UNIQUE_APP_STORE_TABLES.length };
   })().finally(() => {
@@ -731,21 +896,53 @@ const upsertItems = async (
   db: Pool,
   spec: CollectionSpec,
   items: Record<string, any>[],
-  replaceAll: boolean
+  replaceAll: boolean,
+  actor?: AuditActor
 ): Promise<number> => {
-  const validRows: SqlValue[][] = [];
-  const keepIds: string[] = [];
-  for (const item of items.slice(0, 5000)) {
-    if (!item || typeof item !== "object") continue;
-    const row = spec.extractRow(item);
-    if (!row) continue;
-    validRows.push(row);
-    keepIds.push(String(row[0]));
-  }
+  const actorUser = s(actor?.username, 128);
+  const actorName = s(actor?.fullName || actor?.username, 255);
+  const pkColIdx = spec.columns.indexOf(spec.pk);
 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+
+    // Preserve original creator metadata from DB (never trust client-supplied created_by)
+    const existingCreators = new Map<string, { created_by: string | null; created_by_name: string | null }>();
+    if (pkColIdx >= 0) {
+      const [existingRows] = spec.fixedColumn
+        ? await conn.execute<RowDataPacket[]>(
+            `SELECT \`${spec.pk}\` AS pk_val, created_by, created_by_name FROM \`${spec.table}\` WHERE \`${spec.fixedColumn[0]}\` = ?`,
+            [spec.fixedColumn[1]]
+          )
+        : await conn.query<RowDataPacket[]>(
+            `SELECT \`${spec.pk}\` AS pk_val, created_by, created_by_name FROM \`${spec.table}\``
+          );
+      for (const r of existingRows) {
+        if (r.pk_val !== null && r.pk_val !== undefined) {
+          existingCreators.set(String(r.pk_val), {
+            created_by: r.created_by ? String(r.created_by) : null,
+            created_by_name: r.created_by_name ? String(r.created_by_name) : null,
+          });
+        }
+      }
+    }
+
+    const validRows: SqlValue[][] = [];
+    for (const item of items.slice(0, 5000)) {
+      if (!item || typeof item !== "object") continue;
+      const row = spec.extractRow(item);
+      if (!row) continue;
+      const pkVal = pkColIdx >= 0 && row[pkColIdx] !== null && row[pkColIdx] !== undefined ? String(row[pkColIdx]) : "";
+      const prev = pkVal ? existingCreators.get(pkVal) : undefined;
+      validRows.push([
+        ...row,
+        prev?.created_by || actorUser,
+        prev?.created_by_name || actorName,
+        actorUser,
+        actorName,
+      ]);
+    }
 
     if (replaceAll) {
       if (spec.fixedColumn) {
@@ -759,11 +956,17 @@ const upsertItems = async (
     }
 
     if (validRows.length > 0) {
-      const colList = spec.columns.map((c) => `\`${c}\``).join(", ");
-      const singlePlace = `(${spec.columns.map(() => "?").join(", ")})`;
-      const updateCols = spec.columns
+      const fullCols = [...spec.columns, "created_by", "created_by_name", "updated_by", "updated_by_name"];
+      const colList = fullCols.map((c) => `\`${c}\``).join(", ");
+      const singlePlace = `(${fullCols.map(() => "?").join(", ")})`;
+      const updateCols = fullCols
         .filter((c) => c !== spec.pk)
-        .map((c) => `\`${c}\` = VALUES(\`${c}\`)`)
+        .map((c) => {
+          if (c === "created_by" || c === "created_by_name") {
+            return `\`${c}\` = COALESCE(\`${c}\`, VALUES(\`${c}\`))`;
+          }
+          return `\`${c}\` = VALUES(\`${c}\`)`;
+        })
         .join(", ");
 
       const BATCH = 100;
@@ -842,18 +1045,30 @@ export const mountAppStoreRoutes = (
       let rows: RowDataPacket[];
       if (spec.fixedColumn) {
         const [r] = await db.execute<RowDataPacket[]>(
-          `SELECT \`${spec.pk}\` AS _pk, payload_json FROM \`${spec.table}\` WHERE \`${spec.fixedColumn[0]}\` = ? ORDER BY updated_at DESC LIMIT 5000`,
+          `SELECT \`${spec.pk}\` AS _pk, payload_json, created_by, created_by_name, updated_by, updated_by_name, created_at, updated_at FROM \`${spec.table}\` WHERE \`${spec.fixedColumn[0]}\` = ? ORDER BY updated_at DESC LIMIT 5000`,
           [spec.fixedColumn[1]]
         );
         rows = r;
       } else {
         const [r] = await db.query<RowDataPacket[]>(
-          `SELECT \`${spec.pk}\` AS _pk, payload_json FROM \`${spec.table}\` ORDER BY updated_at DESC LIMIT 5000`
+          `SELECT \`${spec.pk}\` AS _pk, payload_json, created_by, created_by_name, updated_by, updated_by_name, created_at, updated_at FROM \`${spec.table}\` ORDER BY updated_at DESC LIMIT 5000`
         );
         rows = r;
       }
       const items = rows
-        .map((r) => parsePayload(r.payload_json))
+        .map((r) => {
+          const parsed = parsePayload(r.payload_json);
+          if (!parsed || typeof parsed !== "object") return null;
+          return {
+            ...parsed,
+            created_by: r.created_by ?? parsed.created_by ?? null,
+            created_by_name: r.created_by_name ?? parsed.created_by_name ?? null,
+            updated_by: r.updated_by ?? parsed.updated_by ?? null,
+            updated_by_name: r.updated_by_name ?? parsed.updated_by_name ?? null,
+            created_at: r.created_at ?? parsed.created_at ?? null,
+            updated_at: r.updated_at ?? parsed.updated_at ?? null,
+          };
+        })
         .filter((x) => x !== null && x !== undefined);
       res.json(items);
     })
@@ -885,8 +1100,9 @@ export const mountAppStoreRoutes = (
       if (!items) {
         return res.status(400).json({ message: "ساختار داده‌های ارسالی نامعتبر است." });
       }
+      const session = (req as any).session as AuditActor | undefined;
       const replaceAll = String(req.query.replace ?? "1") !== "0";
-      const count = await upsertItems(getPool(), spec, items, replaceAll);
+      const count = await upsertItems(getPool(), spec, items, replaceAll, session);
       res.json({ success: true, collection: name, saved: count });
     })
   );
@@ -915,7 +1131,8 @@ export const mountAppStoreRoutes = (
       if (!items) {
         return res.status(400).json({ message: "داده معتبر ارسال نشده است." });
       }
-      const count = await upsertItems(getPool(), spec, items, false);
+      const session = (req as any).session as AuditActor | undefined;
+      const count = await upsertItems(getPool(), spec, items, false, session);
       res.status(201).json({ success: true, collection: name, saved: count });
     })
   );

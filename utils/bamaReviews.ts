@@ -7,6 +7,7 @@ import {
 } from '../data/bamaReviewsCatalog';
 import type { Car } from '../types';
 import { parseJsonResponse } from './safeJson';
+import { syncSingleItemToMysql } from '../services/mysqlAppStoreClient';
 
 const BAMA_LIVE_OVERRIDES_KEY = 'autolead_bama_live_overrides_v1';
 const BAMA_LAST_SYNC_KEY = 'autolead_bama_last_sync_meta_v1';
@@ -165,6 +166,7 @@ export const saveBamaLiveOverride = (record: BamaCarReviewRecord): void => {
         const current = loadBamaLiveOverrides();
         current[record.slug] = record;
         localStorage.setItem(BAMA_LIVE_OVERRIDES_KEY, JSON.stringify(current));
+        syncSingleItemToMysql('car_bama_reviews', record);
         const meta: BamaSyncMeta = {
             lastSyncedAt: new Date().toISOString(),
             refreshedCount: Object.keys(current).length,

@@ -1,9 +1,75 @@
 import crypto from "node:crypto";
 import express from "express";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
-import { ensureAppTables, mountAppStoreRoutes } from "./mysqlAppStore";
+import {
+  type AuditActor,
+  ensureAppTables,
+  ensureAuditColumnsOnTable,
+  mountAppStoreRoutes,
+} from "./mysqlAppStore";
 
-export const ensureAllMysqlTables = () => ensureAppTables(getPool);
+const LEGACY_AUDIT_TABLES: readonly string[] = [
+  "cars",
+  "conditions",
+  "contacts",
+  "crm_meetings",
+  "customerjournal",
+  "ZeroCarDelivery",
+  "CarOrders",
+  "anouncement",
+  "CorrectiveActions",
+  "requests",
+  "OverTime",
+  "SalaryAdvance",
+  "meetings",
+  "messages",
+  "permissions",
+  "collab_list",
+  "collab_inventory_list",
+  "storage_center",
+  "storage_transactions",
+  "adCampaigns",
+  "advertisements",
+  "employee_timesheets",
+  "settings",
+  "price_stats_snapshot",
+  "users_auth",
+  "crm_call_logs",
+  "crm_locks",
+];
+
+const tableColumnsCache = new Map<string, Set<string>>();
+
+const getTableColumns = async (table: string): Promise<Set<string>> => {
+  const cached = tableColumnsCache.get(table);
+  if (cached) return cached;
+  const db = getPool();
+  const [cols] = await db.execute<RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+    [table]
+  );
+  const set = new Set(cols.map((c) => String(c.COLUMN_NAME)));
+  tableColumnsCache.set(table, set);
+  return set;
+};
+
+let legacyAuditEnsured = false;
+export const ensureAllMysqlTables = async () => {
+  const res = await ensureAppTables(getPool);
+  if (!legacyAuditEnsured) {
+    const db = getPool();
+    for (const t of LEGACY_AUDIT_TABLES) {
+      try {
+        await ensureAuditColumnsOnTable(db, t);
+        tableColumnsCache.delete(t);
+      } catch (err: any) {
+        console.warn(`Audit column skip (${t}):`, err?.code || err?.message);
+      }
+    }
+    legacyAuditEnsured = true;
+  }
+  return res;
+};
 
 // Ephemeral fallback signing key when SESSION_SECRET is unset (never hardcoded)
 const SESSION_SECRET =
@@ -184,14 +250,76 @@ const getPositiveLimit = (raw: unknown, defaultLimit: number, maxLimit: number):
   return Math.min(Math.floor(n), maxLimit);
 };
 
+const isFullAccessUserRow = (user: Record<string, any>): boolean => {
+  const isAdm = user.isAdmin === 1 || user.isAdmin === true || String(user.isAdmin) === "1";
+  if (isAdm) return true;
+  const pl = Number(user.permission_level);
+  return Number.isFinite(pl) && (pl === 0 || pl >= 10);
+};
+
+const isRoleOrResetPermRow = (row: RowDataPacket): boolean => {
+  const u = String(row.username || "");
+  if (u.startsWith("__ROLE__:") || u.startsWith("__PWD_RESET__:")) return true;
+  if (row.isRoleDefinition === 1 || row.isRoleDefinition === true || String(row.isRoleDefinition) === "1") return true;
+  if (row.isPasswordResetRequest === 1 || row.isPasswordResetRequest === true) return true;
+  return false;
+};
+
+const loadUserPermissionProfile = async (
+  username: string,
+  isAdminFlag: boolean,
+  legacyPermLevel: number
+): Promise<{
+  isFullAccess: boolean;
+  roleId: string;
+  roleTitle: string;
+  userLevel: number;
+  permissions: Array<{ module: string; actions: string[] }>;
+}> => {
+  const db = getPool();
+  const [rows] = await db.execute<RowDataPacket[]>(
+    "SELECT username, roleId, roleTitle, level, isRoleDefinition, permissions FROM permissions WHERE LOWER(username) = LOWER(?) LIMIT 10",
+    [username]
+  );
+  const record = rows.find((r) => !isRoleOrResetPermRow(r));
+  const parsedLevel = record && record.level !== null && record.level !== undefined && record.level !== ""
+    ? Number(record.level)
+    : undefined;
+  const fullByLegacy = isAdminFlag || legacyPermLevel === 0 || legacyPermLevel >= 10;
+  const userLevel =
+    parsedLevel !== undefined && Number.isFinite(parsedLevel)
+      ? parsedLevel
+      : fullByLegacy
+        ? 10
+        : 4;
+  const isFullAccess = fullByLegacy || userLevel >= 10;
+  const rawPerms = record ? safeJsonParse(record.permissions, []) : [];
+  const permissions = Array.isArray(rawPerms) ? rawPerms : [];
+  return {
+    isFullAccess,
+    roleId: String(record?.roleId || (isFullAccess ? "management" : "sales-expert")),
+    roleTitle: String(record?.roleTitle || (isFullAccess ? "مدیریت (دسترسی کامل)" : "کارشناس فروش")),
+    userLevel,
+    permissions: isFullAccess ? [] : permissions,
+  };
+};
+
 // Table-name-validated CRUD helpers (identifiers come strictly from code constants)
 const insertRow = async (
   table: string,
   allowedCols: readonly string[],
-  body: Record<string, any>
+  body: Record<string, any>,
+  actor?: AuditActor
 ): Promise<{ insertId: number; row: Record<string, any> }> => {
   const db = getPool();
   const data = pickAllowed(body, allowedCols);
+  if (actor) {
+    const existingCols = await getTableColumns(table);
+    if (existingCols.has("created_by") && !data.created_by) data.created_by = actor.username;
+    if (existingCols.has("created_by_name") && !data.created_by_name) data.created_by_name = actor.fullName || actor.username;
+    if (existingCols.has("updated_by")) data.updated_by = actor.username;
+    if (existingCols.has("updated_by_name")) data.updated_by_name = actor.fullName || actor.username;
+  }
   const cols = Object.keys(data);
   if (cols.length === 0) {
     throw new Error("هیچ فیلد معتبری برای ثبت ارسال نشده است.");
@@ -211,11 +339,20 @@ const updateRowById = async (
   pkCol: string,
   idVal: string | number,
   allowedCols: readonly string[],
-  body: Record<string, any>
+  body: Record<string, any>,
+  actor?: AuditActor
 ): Promise<number> => {
   const db = getPool();
   const data = pickAllowed(body, allowedCols);
   delete data[pkCol];
+  // Never overwrite original creator on update
+  delete data.created_by;
+  delete data.created_by_name;
+  if (actor) {
+    const existingCols = await getTableColumns(table);
+    if (existingCols.has("updated_by")) data.updated_by = actor.username;
+    if (existingCols.has("updated_by_name")) data.updated_by_name = actor.fullName || actor.username;
+  }
   const cols = Object.keys(data);
   if (cols.length === 0) return 0;
   const setClause = cols.map((c) => `\`${c}\` = ?`).join(", ");
@@ -619,7 +756,9 @@ export const createMysqlApiRouter = (): express.Router => {
     if (!session) {
       return res.status(401).json({ message: "لطفاً ابتدا وارد حساب کاربری خود شوید." });
     }
-    if (!session.isAdmin && session.permissionLevel < 5) {
+    const isFull =
+      session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 10;
+    if (!isFull) {
       return res.status(403).json({ message: "دسترسی مدیریت برای این عملیات الزامی است." });
     }
     (req as any).session = session;
@@ -646,12 +785,17 @@ export const createMysqlApiRouter = (): express.Router => {
         return res.status(401).json({ message: "نام کاربری یا رمز عبور اشتباه است." });
       }
       await db.execute("UPDATE users_auth SET last_login = NOW() WHERE id = ?", [user.id]);
+      const permProfile = await loadUserPermissionProfile(
+        String(user.username),
+        Boolean(user.isAdmin),
+        Number(user.permission_level ?? 1)
+      );
       const token = signToken({
         id: Number(user.id),
         username: String(user.username),
         fullName: String(user.full_name || user.username),
-        isAdmin: Boolean(user.isAdmin),
-        permissionLevel: Number(user.permission_level || 1),
+        isAdmin: permProfile.isFullAccess,
+        permissionLevel: permProfile.userLevel,
       });
       res.json([
         {
@@ -659,8 +803,12 @@ export const createMysqlApiRouter = (): express.Router => {
           id: Number(user.id),
           username: String(user.username),
           full_name: String(user.full_name || ""),
-          isAdmin: Boolean(user.isAdmin),
-          permission_level: Number(user.permission_level || 1),
+          isAdmin: permProfile.isFullAccess ? 1 : 0,
+          permission_level: Number(user.permission_level ?? (permProfile.isFullAccess ? 0 : 1)),
+          roleId: permProfile.roleId,
+          roleTitle: permProfile.roleTitle,
+          userLevel: permProfile.userLevel,
+          permissions: permProfile.permissions,
         },
       ]);
     })
@@ -788,7 +936,7 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه کاربر الزامی است." });
-      await updateRowById("users_auth", "id", id, COLS.usersAuthEditable, req.body);
+      await updateRowById("users_auth", "id", id, COLS.usersAuthEditable, req.body, (req as any).session);
       res.json({ success: true, id });
     })
   );
@@ -814,7 +962,21 @@ export const createMysqlApiRouter = (): express.Router => {
         "SELECT id, username, full_name, permission_level, isAdmin, mobile, email, mbti, description, last_login, birth_date FROM users_auth WHERE id = ? LIMIT 1",
         [session.id]
       );
-      res.json(rows[0] || {});
+      const user = rows[0];
+      if (!user) return res.json({});
+      const permProfile = await loadUserPermissionProfile(
+        String(user.username),
+        isFullAccessUserRow(user),
+        Number(user.permission_level ?? 1)
+      );
+      res.json({
+        ...user,
+        isAdmin: permProfile.isFullAccess ? 1 : Number(user.isAdmin || 0),
+        roleId: permProfile.roleId,
+        roleTitle: permProfile.roleTitle,
+        userLevel: permProfile.userLevel,
+        permissions: permProfile.permissions,
+      });
     })
   );
 
@@ -824,7 +986,7 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const session: SessionPayload = (req as any).session;
       const safeCols = ["full_name", "mobile", "email", "mbti", "description", "birth_date"] as const;
-      await updateRowById("users_auth", "id", session.id, safeCols, req.body);
+      await updateRowById("users_auth", "id", session.id, safeCols, req.body, session);
       res.json({ success: true });
     })
   );
@@ -837,7 +999,7 @@ export const createMysqlApiRouter = (): express.Router => {
       const session = extractSession(req);
       const db = getPool();
       const fields =
-        session && (session.isAdmin || session.permissionLevel >= 5)
+        session && (session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 5)
           ? "*"
           : PUBLIC_SETTINGS_FIELDS.map((f) => `\`${f}\``).join(", ");
       const [rows] = await db.query<RowDataPacket[]>(`SELECT ${fields} FROM settings ORDER BY id ASC LIMIT 1`);
@@ -849,14 +1011,15 @@ export const createMysqlApiRouter = (): express.Router => {
     "/settings",
     requireAdmin,
     asyncHandler(async (req, res) => {
+      const session: SessionPayload = (req as any).session;
       const db = getPool();
       const [existing] = await db.query<RowDataPacket[]>("SELECT id FROM settings ORDER BY id ASC LIMIT 1");
       if (existing.length === 0) {
-        const { row } = await insertRow("settings", COLS.settings, req.body);
+        const { row } = await insertRow("settings", COLS.settings, req.body, session);
         return res.json({ success: true, row });
       }
       const id = parseIdParam(req) || existing[0].id;
-      await updateRowById("settings", "id", id, COLS.settings, req.body);
+      await updateRowById("settings", "id", id, COLS.settings, req.body, session);
       res.json({ success: true, id });
     })
   );
@@ -865,13 +1028,14 @@ export const createMysqlApiRouter = (): express.Router => {
     "/settings",
     requireAdmin,
     asyncHandler(async (req, res) => {
+      const session: SessionPayload = (req as any).session;
       const db = getPool();
       const [existing] = await db.query<RowDataPacket[]>("SELECT id FROM settings ORDER BY id ASC LIMIT 1");
       if (existing.length === 0) {
-        const { row } = await insertRow("settings", COLS.settings, req.body);
+        const { row } = await insertRow("settings", COLS.settings, req.body, session);
         return res.status(201).json({ success: true, row });
       }
-      await updateRowById("settings", "id", existing[0].id, COLS.settings, req.body);
+      await updateRowById("settings", "id", existing[0].id, COLS.settings, req.body, session);
       res.json({ success: true, id: existing[0].id });
     })
   );
@@ -891,7 +1055,7 @@ export const createMysqlApiRouter = (): express.Router => {
     "/cars",
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { row } = await insertRow("cars", COLS.cars, req.body);
+      const { row } = await insertRow("cars", COLS.cars, req.body, (req as any).session);
       res.status(201).json(row);
     })
   );
@@ -902,8 +1066,9 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه خودرو الزامی است." });
-      await updateRowById("cars", "id", id, COLS.cars, req.body);
-      res.json({ ...req.body, id });
+      const session: SessionPayload = (req as any).session;
+      await updateRowById("cars", "id", id, COLS.cars, req.body, session);
+      res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
     })
   );
 
@@ -950,7 +1115,7 @@ export const createMysqlApiRouter = (): express.Router => {
     "/conditions",
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { row } = await insertRow("conditions", COLS.conditions, req.body);
+      const { row } = await insertRow("conditions", COLS.conditions, req.body, (req as any).session);
       res.status(201).json(row);
     })
   );
@@ -961,8 +1126,9 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه شرایط فروش الزامی است." });
-      await updateRowById("conditions", "id", id, COLS.conditions, req.body);
-      res.json({ ...req.body, id });
+      const session: SessionPayload = (req as any).session;
+      await updateRowById("conditions", "id", id, COLS.conditions, req.body, session);
+      res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
     })
   );
 
@@ -1214,7 +1380,9 @@ export const createMysqlApiRouter = (): express.Router => {
     "/users",
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { row } = await insertRow("contacts", COLS.contacts, req.body);
+      const session: SessionPayload = (req as any).session;
+      const bodyWithEditor = { ...req.body, lastEditedBy: req.body?.lastEditedBy || session.fullName || session.username };
+      const { row } = await insertRow("contacts", COLS.contacts, bodyWithEditor, session);
       res.status(201).json(row);
     })
   );
@@ -1225,8 +1393,31 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه مخاطب الزامی است." });
-      await updateRowById("contacts", "id", id, COLS.contacts, req.body);
-      res.json({ ...req.body, id });
+      const session: SessionPayload = (req as any).session;
+      const bodyWithEditor = { ...req.body, lastEditedBy: session.fullName || session.username };
+      await updateRowById("contacts", "id", id, COLS.contacts, bodyWithEditor, session);
+      // Record audit log in contacts-log safely without failing primary save
+      try {
+        const db = getPool();
+        const logCols = await getTableColumns("contacts-log");
+        const num = String(req.body?.Number || "").trim();
+        const note = String(req.body?.LastAction || req.body?.leadStatus || "ویرایش اطلاعات مخاطب").trim();
+        if (logCols.has("number") && logCols.has("note")) {
+          await db.execute(
+            "INSERT INTO `contacts-log` (number, note, operator) VALUES (?, ?, ?)",
+            [num || String(id), note, session.fullName || session.username]
+          );
+        }
+      } catch {
+        // non-blocking audit log
+      }
+      res.json({
+        ...req.body,
+        id,
+        lastEditedBy: session.fullName || session.username,
+        updated_by: session.username,
+        updated_by_name: session.fullName,
+      });
     })
   );
 
@@ -1290,7 +1481,9 @@ export const createMysqlApiRouter = (): express.Router => {
     "/CustomerJournals",
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { row } = await insertRow("customerjournal", COLS.customerJournal, req.body);
+      const session: SessionPayload = (req as any).session;
+      const bodyWithAuthor = { ...req.body, author: req.body?.author || session.fullName || session.username };
+      const { row } = await insertRow("customerjournal", COLS.customerJournal, bodyWithAuthor, session);
       res.status(201).json(row);
     })
   );
@@ -1346,7 +1539,8 @@ export const createMysqlApiRouter = (): express.Router => {
       pathName,
       mutateGuard,
       asyncHandler(async (req, res) => {
-        const { row } = await insertRow(table, allowedCols, req.body);
+        const session: SessionPayload = (req as any).session;
+        const { row } = await insertRow(table, allowedCols, req.body, session);
         res.status(201).json(row);
       })
     );
@@ -1354,8 +1548,14 @@ export const createMysqlApiRouter = (): express.Router => {
     const putHandler = asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه رکورد الزامی است." });
-      await updateRowById(table, pkCol, id, allowedCols, req.body);
-      res.json({ ...req.body, [pkCol]: id });
+      const session: SessionPayload = (req as any).session;
+      await updateRowById(table, pkCol, id, allowedCols, req.body, session);
+      res.json({
+        ...req.body,
+        [pkCol]: id,
+        updated_by: session.username,
+        updated_by_name: session.fullName,
+      });
     });
 
     const delHandler = asyncHandler(async (req, res) => {
@@ -1439,7 +1639,7 @@ export const createMysqlApiRouter = (): express.Router => {
     "/timesheet",
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { row } = await insertRow("employee_timesheets", timesheetCols, req.body);
+      const { row } = await insertRow("employee_timesheets", timesheetCols, req.body, (req as any).session);
       res.status(201).json(row);
     })
   );
@@ -1450,7 +1650,7 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه کارکرد الزامی است." });
-      await updateRowById("employee_timesheets", "id", id, timesheetCols, req.body);
+      await updateRowById("employee_timesheets", "id", id, timesheetCols, req.body, (req as any).session);
       res.json({ ...req.body, id });
     })
   );
@@ -1480,7 +1680,7 @@ export const createMysqlApiRouter = (): express.Router => {
         minimum: factoryPrice,
         maximum: marketPrice,
         average: marketPrice,
-      });
+      }, (req as any).session);
       res.status(201).json({ ...row, car_model: modelName, factory_price: factoryPrice, market_price: marketPrice });
     })
   );
@@ -1498,7 +1698,7 @@ export const createMysqlApiRouter = (): express.Router => {
         minimum: factoryPrice,
         maximum: marketPrice,
         average: marketPrice,
-      });
+      }, (req as any).session);
       res.json({ ...req.body, id });
     })
   );
@@ -1520,7 +1720,7 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه یادداشت الزامی است." });
-      await updateRowById("customerjournal", "userId", id, COLS.customerJournal, req.body);
+      await updateRowById("customerjournal", "userId", id, COLS.customerJournal, req.body, (req as any).session);
       res.json({ ...req.body, id });
     })
   );
@@ -1652,12 +1852,64 @@ export const createMysqlApiRouter = (): express.Router => {
     })
   );
 
-  // Poll averages (graceful empty array when no poll table exists)
+  // Poll averages computed directly from MySQL crm_survey_submissions
   router.get(
     "/poll/avg",
     requireAuth,
     asyncHandler(async (_req, res) => {
-      res.json([]);
+      await ensureAppTables(getPool);
+      const db = getPool();
+      const [rows] = await db.query<RowDataPacket[]>(`
+        SELECT
+          COALESCE(template_kind, 'all') AS template_kind,
+          COUNT(*) AS total_responses,
+          ROUND(AVG(average_score), 2) AS avg_score
+        FROM crm_survey_submissions
+        WHERE average_score IS NOT NULL
+        GROUP BY template_kind
+      `);
+      res.json(rows);
+    })
+  );
+
+  // CRM locks endpoint (tracks active editors on leads)
+  router.get(
+    "/crm/locks",
+    requireAuth,
+    asyncHandler(async (_req, res) => {
+      const db = getPool();
+      const [rows] = await db.query<RowDataPacket[]>("SELECT * FROM crm_locks LIMIT 200");
+      res.json(rows);
+    })
+  );
+
+  router.post(
+    "/crm/locks",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const session: SessionPayload = (req as any).session;
+      const cols = await getTableColumns("crm_locks");
+      const allowed = Array.from(cols);
+      const payload = {
+        ...req.body,
+        username: req.body?.username || session.username,
+        locked_by: req.body?.locked_by || session.username,
+      };
+      const { row } = await insertRow("crm_locks", allowed, payload, session);
+      res.status(201).json(row);
+    })
+  );
+
+  // Save new call log entry to MySQL crm_call_logs with creator tracking
+  router.post(
+    "/callLogs",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const session: SessionPayload = (req as any).session;
+      const cols = await getTableColumns("crm_call_logs");
+      const allowed = Array.from(cols).filter((c) => c !== "id");
+      const { row } = await insertRow("crm_call_logs", allowed, req.body, session);
+      res.status(201).json(row);
     })
   );
 
@@ -1681,7 +1933,7 @@ export const createMysqlApiRouter = (): express.Router => {
       let inserted = 0;
       for (const item of items.slice(0, 2000)) {
         if (!item || typeof item !== "object") continue;
-        await insertRow("ZeroCarDelivery", COLS.zeroCarDelivery, item);
+        await insertRow("ZeroCarDelivery", COLS.zeroCarDelivery, item, (req as any).session);
         inserted++;
       }
       res.json({ success: true, inserted });

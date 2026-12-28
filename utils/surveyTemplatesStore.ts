@@ -1,4 +1,5 @@
 import type { SurveyTemplate, SurveyQuestionConfig } from '../types';
+import { syncCollectionToMysql } from '../services/mysqlAppStoreClient';
 
 const SURVEY_TEMPLATES_STORAGE_KEY = 'autolead_survey_templates_v1';
 export const SURVEY_TEMPLATES_UPDATED_EVENT = 'autolead_survey_templates_updated';
@@ -148,6 +149,7 @@ export const getSurveyTemplates = (): SurveyTemplate[] => {
 export const saveSurveyTemplates = (templates: SurveyTemplate[]): SurveyTemplate[] => {
     try {
         localStorage.setItem(SURVEY_TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+        syncCollectionToMysql('crm_survey_templates', templates);
         emitTemplatesUpdated();
     } catch (e) {
         console.error('Failed saving survey templates:', e);

@@ -542,6 +542,10 @@ export interface MyProfile {
     last_activity?: string | null;
     last_activity_action?: string | null;
     birth_date: string | null;
+    roleId?: string;
+    roleTitle?: string;
+    userLevel?: number;
+    permissions?: Permission[];
 }
 
 export interface StaffUser {

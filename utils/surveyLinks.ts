@@ -1,6 +1,7 @@
 import type { Car, User } from '../types';
 import { findKermanMotorProduct } from './kermanMotorResources';
 import { KERMAN_MOTOR_PRODUCTS } from '../data/kermanMotorCatalog';
+import { syncSingleItemToMysql } from '../services/mysqlAppStoreClient';
 
 export type SurveyLinkType = 'delivery';
 
@@ -367,6 +368,7 @@ export const markSurveyTokenSubmitted = (record: SubmittedSurveyRecord): void =>
         const map = readSubmittedMap();
         map[record.tid] = record;
         localStorage.setItem(SUBMITTED_STORAGE_KEY, JSON.stringify(map));
+        syncSingleItemToMysql('crm_survey_submissions', record);
     } catch {
         // Ignore storage quota errors
     }

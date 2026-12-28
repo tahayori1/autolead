@@ -1,4 +1,5 @@
 import type { CrmCallLog, StaffUser, TelephonyCallLog, User } from '../types';
+import { deleteSingleItemFromMysql, syncSingleItemToMysql } from '../services/mysqlAppStoreClient';
 
 export const RESPONDER_ALIASES_STORAGE_KEY = 'voip_responder_aliases_v1';
 export const ANSWERED_CALL_MIN_SECONDS = 5;
@@ -389,8 +390,10 @@ export const saveResponderAlias = (rawIdentifier: string, displayName: string): 
     if (!key) return current;
     if (!cleanName) {
         delete current[key];
+        deleteSingleItemFromMysql('crm_responder_aliases', key);
     } else {
         current[key] = cleanName;
+        syncSingleItemToMysql('crm_responder_aliases', { alias_key: key, display_name: cleanName });
     }
     try {
         if (typeof window !== 'undefined' && window.localStorage) {
