@@ -14,7 +14,7 @@ export PORT="${PORT:-3000}"
 export INTRANET_MODE="${INTRANET_MODE:-true}"
 export DATA_DIR="${DATA_DIR:-./data}"
 
-if [ ! -f "dist/server.cjs" ] || [ ! -f "dist/index.html" ] || [ "server.ts" -nt "dist/server.cjs" ] || [ "server/divarService.ts" -nt "dist/server.cjs" ]; then
+if [ ! -f "dist/server.cjs" ] || [ ! -f "dist/index.html" ] || [ "server.ts" -nt "dist/server.cjs" ] || [ "server/divarService.ts" -nt "dist/server.cjs" ] || [ "server/mysqlApi.ts" -nt "dist/server.cjs" ] || [ "server/mysqlAppStore.ts" -nt "dist/server.cjs" ]; then
   echo "Building AutoLead standalone bundle..."
   npm run build
 fi

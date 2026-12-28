@@ -847,20 +847,31 @@ export const ensureAuditColumnsOnTable = async (
   db: Pool,
   table: string
 ): Promise<string[]> => {
-  const [cols] = await db.execute<RowDataPacket[]>(
-    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
-    [table]
-  );
-  if (cols.length === 0) return [];
-  const existing = new Set(cols.map((c) => String(c.COLUMN_NAME).toLowerCase()));
-  const added: string[] = [];
-  for (const [colName, colDef] of AUDIT_COLS_SQL) {
-    if (!existing.has(colName.toLowerCase())) {
-      await db.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${colName}\` ${colDef}`);
-      added.push(colName);
+  try {
+    const [cols] = await db.execute<RowDataPacket[]>(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+      [table]
+    );
+    if (cols.length === 0) return [];
+    const existing = new Set(cols.map((c) => String(c.COLUMN_NAME).toLowerCase()));
+    const added: string[] = [];
+    for (const [colName, colDef] of AUDIT_COLS_SQL) {
+      if (!existing.has(colName.toLowerCase())) {
+        try {
+          await db.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${colName}\` ${colDef}`);
+          added.push(colName);
+        } catch (err: any) {
+          if (err?.code !== "ER_DUP_FIELDNAME") {
+            console.warn(`Audit column skip (${table}.${colName}):`, err?.code || err?.message);
+          }
+        }
+      }
     }
+    return added;
+  } catch (err: any) {
+    console.warn(`Audit inspection skip (${table}):`, err?.code || err?.message);
+    return [];
   }
-  return added;
 };
 
 export const ensureAppTables = async (
@@ -874,16 +885,24 @@ export const ensureAppTables = async (
   ensurePromise = (async () => {
     const db = getPool();
     const created: string[] = [];
+    let hadError = false;
     for (const spec of Object.values(APP_STORE_SPECS)) {
       if (!spec.createSql) continue;
-      await db.query(spec.createSql);
-      created.push(spec.table);
+      try {
+        await db.query(spec.createSql);
+        created.push(spec.table);
+      } catch (err: any) {
+        hadError = true;
+        console.warn(`App table ensure skip (${spec.table}):`, err?.code || err?.message);
+      }
     }
     // Ensure creator/editor tracking columns exist on every app-store table
     for (const tableName of UNIQUE_APP_STORE_TABLES) {
       await ensureAuditColumnsOnTable(db, tableName);
     }
-    tablesEnsured = true;
+    if (!hadError) {
+      tablesEnsured = true;
+    }
     return { created, total: UNIQUE_APP_STORE_TABLES.length };
   })().finally(() => {
     ensurePromise = null;

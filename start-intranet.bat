@@ -12,7 +12,7 @@ set NEED_BUILD=0
 if not exist "dist\server.cjs" set NEED_BUILD=1
 if not exist "dist\index.html" set NEED_BUILD=1
 if "%NEED_BUILD%"=="0" (
-  node -e "const fs=require('fs');const d=fs.statSync('dist/server.cjs').mtimeMs;const srcs=['server.ts','server/divarService.ts'].filter(f=>fs.existsSync(f));process.exit(srcs.some(f=>fs.statSync(f).mtimeMs>d)?1:0);"
+  node -e "const fs=require('fs');const d=fs.statSync('dist/server.cjs').mtimeMs;const srcs=['server.ts','server/divarService.ts','server/mysqlApi.ts','server/mysqlAppStore.ts'].filter(f=>fs.existsSync(f));process.exit(srcs.some(f=>fs.statSync(f).mtimeMs>d)?1:0);"
   if errorlevel 1 set NEED_BUILD=1
 )
 

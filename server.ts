@@ -3,6 +3,46 @@ import path from "path";
 import fs from "fs";
 import os from "os";
 import zlib from "node:zlib";
+
+// Load .env / .env.local automatically for standalone Node.js runs (never overwrites existing env vars)
+const loadDotEnvFiles = () => {
+  const candidates = [
+    path.resolve(process.cwd(), ".env"),
+    path.resolve(process.cwd(), ".env.local"),
+    ...(typeof __dirname !== "undefined" ? [path.resolve(__dirname, "..", ".env")] : []),
+  ];
+  const seen = new Set<string>();
+  for (const filePath of candidates) {
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const content = fs.readFileSync(filePath, "utf8");
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const normalized = line.startsWith("export ") ? line.slice(7).trim() : line;
+        const eqIdx = normalized.indexOf("=");
+        if (eqIdx <= 0) continue;
+        const key = normalized.slice(0, eqIdx).trim();
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+        if (process.env[key] !== undefined && String(process.env[key]).trim() !== "") continue;
+        let val = normalized.slice(eqIdx + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+          (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+        ) {
+          val = val.slice(1, -1);
+        }
+        process.env[key] = val;
+      }
+    } catch {
+      // Ignore unreadable env files
+    }
+  }
+};
+loadDotEnvFiles();
+
 import {
   getDivarCities,
   searchDivarListings,

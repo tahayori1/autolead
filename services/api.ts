@@ -395,7 +395,7 @@ export const login = async (username: string, password: string): Promise<{ token
         } catch (e) {
             errorData = { message: 'نام کاربری یا رمز عبور اشتباه است.' };
         }
-        throw new Error(errorData.message || `خطا در ورود: ${response.status}`);
+        throw new Error(errorData.message || errorData.error || `خطا در ورود: ${response.status}`);
     }
 };
 

@@ -147,75 +147,335 @@ const getCachedReport = async <T>(
 };
 
 let legacyAuditEnsured = false;
+let lastEnsureAttemptAt = 0;
+const ENSURE_RETRY_COOLDOWN_MS = 15_000;
+
 export const ensureAllMysqlTables = async () => {
-  const res = await ensureAppTables(getPool);
-  if (!legacyAuditEnsured) {
-    const db = getPool();
-    for (const t of LEGACY_AUDIT_TABLES) {
-      try {
-        await ensureAuditColumnsOnTable(db, t);
-        tableColumnsCache.delete(t);
-      } catch (err: any) {
-        console.warn(`Audit column skip (${t}):`, err?.code || err?.message);
-      }
-    }
-    await ensureReportIndexes(db);
-    legacyAuditEnsured = true;
+  const now = Date.now();
+  if (legacyAuditEnsured) {
+    return ensureAppTables(getPool);
   }
+  if (now - lastEnsureAttemptAt < ENSURE_RETRY_COOLDOWN_MS) {
+    return { created: [], total: 0 };
+  }
+  lastEnsureAttemptAt = now;
+  const res = await ensureAppTables(getPool);
+  const db = getPool();
+  for (const t of LEGACY_AUDIT_TABLES) {
+    try {
+      const actual = await resolveActualTableName(db, t);
+      await ensureAuditColumnsOnTable(db, actual);
+      tableColumnsCache.delete(t);
+      tableColumnsCache.delete(actual);
+    } catch (err: any) {
+      console.warn(`Audit column skip (${t}):`, err?.code || err?.message);
+    }
+  }
+  try {
+    await ensureReportIndexes(db);
+  } catch (err: any) {
+    console.warn("Report indexes skip:", err?.code || err?.message);
+  }
+  legacyAuditEnsured = true;
   return res;
 };
 
-// Ephemeral fallback signing key when SESSION_SECRET is unset (never hardcoded)
-const SESSION_SECRET =
-  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
+// Case-insensitive table name cache (fixes Linux MySQL lower_case_table_names=0 errors)
+let actualTableNamesCache: Map<string, string> | null = null;
+let actualTableNamesTs = 0;
+const TABLE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const resolveActualTableName = async (db: Pool, requested: string): Promise<string> => {
+  const now = Date.now();
+  if (!actualTableNamesCache || now - actualTableNamesTs > TABLE_CACHE_TTL_MS) {
+    try {
+      const [rows] = await db.query<RowDataPacket[]>("SHOW TABLES");
+      const map = new Map<string, string>();
+      for (const r of rows) {
+        const val = Object.values(r)[0];
+        if (val) {
+          const name = String(val);
+          map.set(name.toLowerCase(), name);
+        }
+      }
+      actualTableNamesCache = map;
+      actualTableNamesTs = now;
+    } catch {
+      return requested;
+    }
+  }
+  return actualTableNamesCache.get(requested.toLowerCase()) || requested;
+};
+
+// Lazy signing key so .env loaded in server.ts is always respected (never hardcoded)
+let ephemeralFallbackSecret = "";
+const getSessionSecret = (): string => {
+  const fromEnv = String(process.env.SESSION_SECRET || "").trim();
+  if (fromEnv) return fromEnv;
+  if (!ephemeralFallbackSecret) {
+    ephemeralFallbackSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralFallbackSecret;
+};
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 let pool: Pool | null = null;
 let poolKey = "";
 
-const getDbUri = (): string =>
-  String(process.env.DATABASE_URL || process.env.MYSQL_URL || "").trim();
+const stripWrappingQuotes = (val: string): string => {
+  const s = String(val || "").trim();
+  if (
+    (s.startsWith('"') && s.endsWith('"') && s.length >= 2) ||
+    (s.startsWith("'") && s.endsWith("'") && s.length >= 2)
+  ) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+};
 
-export const isMysqlConfigured = (): boolean => Boolean(getDbUri());
+const getDbUri = (): string => {
+  let raw = stripWrappingQuotes(
+    String(
+      process.env.DATABASE_URL ||
+        process.env.MYSQL_URL ||
+        process.env.MYSQL_CONNECTION_STRING ||
+        ""
+    )
+  );
+  if (/^(DATABASE_URL|MYSQL_URL)=/i.test(raw)) {
+    raw = stripWrappingQuotes(raw.replace(/^(DATABASE_URL|MYSQL_URL)=/i, ""));
+  }
+  if (/^mariadb:\/\//i.test(raw)) {
+    raw = raw.replace(/^mariadb:\/\//i, "mysql://");
+  }
+  return raw;
+};
+
+const getDiscreteMysqlConfig = (): {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+} | null => {
+  const host = stripWrappingQuotes(String(process.env.MYSQL_HOST || process.env.DB_HOST || ""));
+  const user = stripWrappingQuotes(String(process.env.MYSQL_USER || process.env.DB_USER || ""));
+  const database = stripWrappingQuotes(
+    String(process.env.MYSQL_DATABASE || process.env.DB_NAME || process.env.DB_DATABASE || "")
+  );
+  if (!host || !user || !database) return null;
+  const portRaw = Number(process.env.MYSQL_PORT || process.env.DB_PORT || 3306);
+  const password = stripWrappingQuotes(
+    String(process.env.MYSQL_PASSWORD ?? process.env.DB_PASSWORD ?? "")
+  );
+  return {
+    host,
+    port: Number.isFinite(portRaw) && portRaw > 0 ? Math.floor(portRaw) : 3306,
+    user,
+    password,
+    database,
+  };
+};
+
+const resolveSslSetting = (uri?: string): "enable" | "disable" | "auto" => {
+  const envSsl = String(process.env.MYSQL_SSL || process.env.DB_SSL || "").trim().toLowerCase();
+  if (envSsl === "false" || envSsl === "0" || envSsl === "disable" || envSsl === "disabled" || envSsl === "off") {
+    return "disable";
+  }
+  if (envSsl === "true" || envSsl === "1" || envSsl === "require" || envSsl === "required" || envSsl === "on") {
+    return "enable";
+  }
+  if (uri) {
+    if (/ssl(-mode)?=(false|0|disable|disabled)/i.test(uri)) return "disable";
+    if (/ssl(-mode)?=(true|1|require|required|verify_ca|verify_identity)/i.test(uri)) return "enable";
+  }
+  // Auto-enable TLS by default so MySQL 8/9 (caching_sha2_password) works securely with mysql2 v3.27+
+  return "auto";
+};
+
+const shouldAllowPublicKeyRetrieval = (uri?: string): boolean => {
+  const envFlag = String(
+    process.env.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL || process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL || ""
+  )
+    .trim()
+    .toLowerCase();
+  if (envFlag === "true" || envFlag === "1") return true;
+  if (envFlag === "false" || envFlag === "0") return false;
+  if (uri && /allowPublicKeyRetrieval=(true|1)/i.test(uri)) return true;
+  return false;
+};
+
+let autoSslDisabledForKey = "";
+
+export const isMysqlConfigured = (): boolean =>
+  Boolean(getDbUri() || getDiscreteMysqlConfig());
+
+const buildPool = (useSsl: boolean, uri: string, discrete: ReturnType<typeof getDiscreteMysqlConfig>): Pool => {
+  const allowPublicKeyRetrieval = !useSsl && shouldAllowPublicKeyRetrieval(uri);
+  const rejectUnauthorized =
+    String(process.env.MYSQL_SSL_REJECT_UNAUTHORIZED || "false").toLowerCase() === "true";
+  const serverPublicKey = String(process.env.MYSQL_SERVER_PUBLIC_KEY || "").trim() || undefined;
+
+  const commonOpts = {
+    connectionLimit: 15,
+    maxIdle: 10,
+    idleTimeout: 60000,
+    queueLimit: 0,
+    waitForConnections: true,
+    connectTimeout: 10000,
+    charset: "utf8mb4",
+    timezone: "Z",
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
+    ...(useSsl ? { ssl: { rejectUnauthorized } } : {}),
+    ...(allowPublicKeyRetrieval ? { allowPublicKeyRetrieval: true } : {}),
+    ...(serverPublicKey ? { serverPublicKey } : {}),
+  };
+
+  if (uri) {
+    // Strip ssl-mode / ssl query params so mysql2 applies our explicit ssl object cleanly
+    const cleanUri = uri
+      .replace(/([?&])ssl-mode=[^&]*&?/gi, "$1")
+      .replace(/([?&])ssl=[^&]*&?/gi, "$1")
+      .replace(/[?&]$/, "");
+    return mysql.createPool({
+      uri: cleanUri,
+      ...commonOpts,
+    });
+  }
+  return mysql.createPool({
+    host: discrete!.host,
+    port: discrete!.port,
+    user: discrete!.user,
+    password: discrete!.password,
+    database: discrete!.database,
+    ...commonOpts,
+  });
+};
 
 export const getPool = (): Pool => {
   const uri = getDbUri();
-  if (!uri) {
+  const discrete = !uri ? getDiscreteMysqlConfig() : null;
+  if (!uri && !discrete) {
     throw new Error("DATABASE_URL is not configured");
   }
-  if (!pool || poolKey !== uri) {
-    pool = mysql.createPool({
-      uri,
-      connectionLimit: 15,
-      maxIdle: 10,
-      idleTimeout: 60000,
-      queueLimit: 0,
-      waitForConnections: true,
-      connectTimeout: 10000,
-      charset: "utf8mb4",
-      timezone: "Z",
-      enableKeepAlive: true,
-      keepAliveInitialDelay: 10000,
-    });
-    poolKey = uri;
+
+  const key = uri ? `uri:${uri}` : `disc:${discrete!.host}:${discrete!.port}:${discrete!.user}:${discrete!.database}`;
+  if (!pool || poolKey !== key) {
+    const sslMode = resolveSslSetting(uri);
+    const useSsl =
+      sslMode === "enable" ||
+      (sslMode === "auto" && autoSslDisabledForKey !== key);
+    pool = buildPool(useSsl, uri, discrete);
+    poolKey = key;
+    actualTableNamesCache = null;
+    tableColumnsCache.clear();
   }
   return pool;
+};
+
+const classifyMysqlError = (err: any): { code: string; message: string } => {
+  const code = String(err?.code || err?.errno || "UNKNOWN");
+  if (code === "ERR_INVALID_URL" || code === "ER_PARSE_ERROR") {
+    return { code, message: "فرمت رشته اتصال دیتابیس (DATABASE_URL) نامعتبر است." };
+  }
+  if (code === "ER_ACCESS_DENIED_ERROR" || code === "1045") {
+    return { code: "ER_ACCESS_DENIED_ERROR", message: "نام کاربری یا رمز عبور دیتابیس اشتباه است." };
+  }
+  if (code === "ER_BAD_DB_ERROR" || code === "1049") {
+    return { code: "ER_BAD_DB_ERROR", message: "نام دیتابیس مشخص‌شده در سرور MySQL یافت نشد." };
+  }
+  if (code === "ECONNREFUSED") {
+    return { code, message: "اتصال به سرور MySQL رد شد (سرور در دسترس نیست یا پورت بسته است)." };
+  }
+  if (code === "ETIMEDOUT" || code === "EHOSTUNREACH" || code === "ENETUNREACH") {
+    return { code, message: "ارتباط شبکه با سرور MySQL دچار وقفه زمانی (Timeout) شد." };
+  }
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return { code, message: "نام دامنه یا آدرس سرور MySQL قابل شناسایی (DNS) نیست." };
+  }
+  if (code === "ER_CON_COUNT_ERROR" || code === "1040") {
+    return { code: "ER_CON_COUNT_ERROR", message: "تعداد اتصالات همزمان به سرور MySQL به سقف مجاز رسیده است." };
+  }
+  if (code === "PROTOCOL_CONNECTION_LOST" || code === "ECONNRESET") {
+    return { code, message: "ارتباط با سرور MySQL قطع شد." };
+  }
+  if (code === "ER_NO_SUCH_TABLE" || code === "1146") {
+    return { code: "ER_NO_SUCH_TABLE", message: "جدول موردنظر در دیتابیس یافت نشد." };
+  }
+  if (code === "ER_BAD_FIELD_ERROR" || code === "1054") {
+    return { code: "ER_BAD_FIELD_ERROR", message: "ستون موردنظر در ساختار جدول دیتابیس یافت نشد." };
+  }
+  if (code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED") {
+    return {
+      code,
+      message:
+        "سرور MySQL نیازمند اتصال امن (SSL/TLS) است یا باید کلید عمومی سرور برای احراز هویت تنظیم شود.",
+    };
+  }
+  if (code === "HANDSHAKE_NO_SSL_SUPPORT") {
+    return {
+      code,
+      message:
+        "سرور MySQL از SSL/TLS پشتیبانی نمی‌کند. مقدار MYSQL_SSL=false را در تنظیمات محیطی قرار دهید.",
+    };
+  }
+  if (code === "ER_NOT_SUPPORTED_AUTH_MODE" || code === "1251") {
+    return { code: "ER_NOT_SUPPORTED_AUTH_MODE", message: "روش احراز هویت سرور MySQL نیاز به به‌روزرسانی دارد." };
+  }
+  return { code, message: "خطا در برقراری ارتباط با دیتابیس MySQL." };
 };
 
 export const checkMysqlHealth = async (): Promise<{
   configured: boolean;
   connected: boolean;
   tablesCount?: number;
+  errorCode?: string;
+  errorMessage?: string;
 }> => {
   if (!isMysqlConfigured()) {
-    return { configured: false, connected: false };
+    return {
+      configured: false,
+      connected: false,
+      errorCode: "DATABASE_URL_MISSING",
+      errorMessage: "متغیر محیطی DATABASE_URL تنظیم نشده است.",
+    };
   }
   try {
     const db = getPool();
     const [rows] = await db.query<RowDataPacket[]>("SHOW TABLES");
     return { configured: true, connected: true, tablesCount: rows.length };
-  } catch {
-    return { configured: true, connected: false };
+  } catch (err: any) {
+    // Auto-fallback to non-SSL only if the server explicitly reports no SSL support and sslMode is auto
+    const uri = getDbUri();
+    if (err?.code === "HANDSHAKE_NO_SSL_SUPPORT" && resolveSslSetting(uri) === "auto" && poolKey) {
+      try {
+        autoSslDisabledForKey = poolKey;
+        const oldPool = pool;
+        pool = null;
+        if (oldPool) oldPool.end().catch(() => {});
+        const retryDb = getPool();
+        const [rows] = await retryDb.query<RowDataPacket[]>("SHOW TABLES");
+        return { configured: true, connected: true, tablesCount: rows.length };
+      } catch (retryErr: any) {
+        const retryInfo = classifyMysqlError(retryErr);
+        console.error("MySQL health check retry failed:", retryInfo.code);
+        return {
+          configured: true,
+          connected: false,
+          errorCode: retryInfo.code,
+          errorMessage: retryInfo.message,
+        };
+      }
+    }
+    const info = classifyMysqlError(err);
+    console.error("MySQL health check failed:", info.code);
+    return {
+      configured: true,
+      connected: false,
+      errorCode: info.code,
+      errorMessage: info.message,
+    };
   }
 };
 
@@ -244,7 +504,7 @@ const fromB64url = (input: string): string => {
 
 const signToken = (payload: Omit<SessionPayload, "exp">): string => {
   const body = b64url(JSON.stringify({ ...payload, exp: Date.now() + TOKEN_TTL_MS }));
-  const sig = b64url(crypto.createHmac("sha256", SESSION_SECRET).update(body).digest());
+  const sig = b64url(crypto.createHmac("sha256", getSessionSecret()).update(body).digest());
   return `${body}.${sig}`;
 };
 
@@ -253,7 +513,7 @@ const verifyToken = (token: string): SessionPayload | null => {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [body, sig] = parts;
-  const expected = b64url(crypto.createHmac("sha256", SESSION_SECRET).update(body).digest());
+  const expected = b64url(crypto.createHmac("sha256", getSessionSecret()).update(body).digest());
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -375,15 +635,23 @@ const loadUserPermissionProfile = async (
   permissions: Array<{ module: string; actions: string[] }>;
 }> => {
   const db = getPool();
-  const [rows] = await db.execute<RowDataPacket[]>(
-    "SELECT username, roleId, roleTitle, level, isRoleDefinition, permissions FROM permissions WHERE LOWER(username) = LOWER(?) LIMIT 10",
-    [username]
-  );
-  const record = rows.find((r) => !isRoleOrResetPermRow(r));
+  const fullByLegacy = isAdminFlag || legacyPermLevel === 0 || legacyPermLevel >= 10;
+  let record: RowDataPacket | undefined;
+  try {
+    const permTable = await resolveActualTableName(db, "permissions");
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT username, roleId, roleTitle, level, isRoleDefinition, permissions FROM \`${permTable}\` WHERE LOWER(username) = LOWER(?) LIMIT 10`,
+      [username]
+    );
+    record = rows.find((r) => !isRoleOrResetPermRow(r));
+  } catch (err: any) {
+    // Missing permissions table or partial columns must never block login with 500
+    console.warn("Permission profile fallback:", err?.code || err?.message);
+    record = undefined;
+  }
   const parsedLevel = record && record.level !== null && record.level !== undefined && record.level !== ""
     ? Number(record.level)
     : undefined;
-  const fullByLegacy = isAdminFlag || legacyPermLevel === 0 || legacyPermLevel >= 10;
   const userLevel =
     parsedLevel !== undefined && Number.isFinite(parsedLevel)
       ? parsedLevel
@@ -829,13 +1097,39 @@ const QUOTES_CACHE_TTL_MS = 3 * 60 * 1000;
 export const createMysqlApiRouter = (): express.Router => {
   const router = express.Router();
 
+  const CONNECTION_ERROR_CODES = new Set([
+    "ECONNREFUSED",
+    "ETIMEDOUT",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "PROTOCOL_CONNECTION_LOST",
+    "ECONNRESET",
+    "ER_ACCESS_DENIED_ERROR",
+    "ER_BAD_DB_ERROR",
+    "ER_CON_COUNT_ERROR",
+    "ERR_INVALID_URL",
+    "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED",
+    "HANDSHAKE_NO_SSL_SUPPORT",
+    "1040",
+    "1045",
+    "1049",
+  ]);
+
   const asyncHandler =
     (fn: (req: express.Request, res: express.Response) => Promise<any>) =>
     (req: express.Request, res: express.Response) => {
       Promise.resolve(fn(req, res)).catch((err: any) => {
-        console.error("MySQL API error:", err?.code || err?.message || "unknown");
+        const info = classifyMysqlError(err);
+        console.error("MySQL API error:", req.path, info.code);
         if (!res.headersSent) {
-          res.status(500).json({ error: "خطا در پردازش درخواست دیتابیس." });
+          const status = CONNECTION_ERROR_CODES.has(info.code) ? 503 : 500;
+          res.status(status).json({
+            error: info.message,
+            message: info.message,
+            code: info.code,
+          });
         }
       });
     };
@@ -874,18 +1168,24 @@ export const createMysqlApiRouter = (): express.Router => {
         return res.status(400).json({ message: "نام کاربری و رمز عبور الزامی است." });
       }
       const db = getPool();
+      const usersTable = await resolveActualTableName(db, "users_auth");
       const [rows] = await db.execute<RowDataPacket[]>(
-        "SELECT id, username, password, full_name, isAdmin, permission_level FROM users_auth WHERE username = ? LIMIT 1",
+        `SELECT id, username, password, full_name, isAdmin, permission_level FROM \`${usersTable}\` WHERE username = ? LIMIT 1`,
         [username]
       );
       const user = rows[0];
       if (!user || !verifySha256Match(password, String(user.password || ""))) {
         return res.status(401).json({ message: "نام کاربری یا رمز عبور اشتباه است." });
       }
-      await db.execute("UPDATE users_auth SET last_login = NOW() WHERE id = ?", [user.id]);
+      // Best-effort last_login update (never block login if column is missing on custom schemas)
+      try {
+        await db.execute(`UPDATE \`${usersTable}\` SET last_login = NOW() WHERE id = ?`, [user.id]);
+      } catch (err: any) {
+        console.warn("last_login update skipped:", err?.code || err?.message);
+      }
       const permProfile = await loadUserPermissionProfile(
         String(user.username),
-        Boolean(user.isAdmin),
+        isFullAccessUserRow(user),
         Number(user.permission_level ?? 1)
       );
       const token = signToken({
@@ -1758,6 +2058,7 @@ export const createMysqlApiRouter = (): express.Router => {
       requireAuth,
       asyncHandler(async (req, res) => {
         const db = getPool();
+        const actualTable = await resolveActualTableName(db, table);
         const params: any[] = [];
         let where = "";
         if (options?.filterParam) {
@@ -1768,10 +2069,32 @@ export const createMysqlApiRouter = (): express.Router => {
             params.push(val);
           }
         }
-        const [rows] = await db.execute<RowDataPacket[]>(
-          `SELECT * FROM \`${table}\` ${where} ORDER BY ${orderBy} LIMIT ${limit}`,
-          params
-        );
+        let rows: RowDataPacket[];
+        try {
+          const [r] = params.length
+            ? await db.execute<RowDataPacket[]>(
+                `SELECT * FROM \`${actualTable}\` ${where} ORDER BY ${orderBy} LIMIT ${limit}`,
+                params
+              )
+            : await db.query<RowDataPacket[]>(
+                `SELECT * FROM \`${actualTable}\` ${where} ORDER BY ${orderBy} LIMIT ${limit}`
+              );
+          rows = r;
+        } catch (err: any) {
+          if (err?.code === "ER_BAD_FIELD_ERROR") {
+            const [r] = params.length
+              ? await db.execute<RowDataPacket[]>(
+                  `SELECT * FROM \`${actualTable}\` ${where} LIMIT ${limit}`,
+                  params
+                )
+              : await db.query<RowDataPacket[]>(
+                  `SELECT * FROM \`${actualTable}\` ${where} LIMIT ${limit}`
+                );
+            rows = r;
+          } else {
+            throw err;
+          }
+        }
         if (options?.parseJsonFields?.length) {
           for (const row of rows) {
             for (const f of options.parseJsonFields) {
@@ -1787,8 +2110,10 @@ export const createMysqlApiRouter = (): express.Router => {
       pathName,
       mutateGuard,
       asyncHandler(async (req, res) => {
+        const db = getPool();
+        const actualTable = await resolveActualTableName(db, table);
         const session: SessionPayload = (req as any).session;
-        const { row } = await insertRow(table, allowedCols, req.body, session);
+        const { row } = await insertRow(actualTable, allowedCols, req.body, session);
         res.status(201).json(row);
       })
     );
@@ -1796,8 +2121,10 @@ export const createMysqlApiRouter = (): express.Router => {
     const putHandler = asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه رکورد الزامی است." });
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, table);
       const session: SessionPayload = (req as any).session;
-      await updateRowById(table, pkCol, id, allowedCols, req.body, session);
+      await updateRowById(actualTable, pkCol, id, allowedCols, req.body, session);
       res.json({
         ...req.body,
         [pkCol]: id,
@@ -1809,7 +2136,9 @@ export const createMysqlApiRouter = (): express.Router => {
     const delHandler = asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه رکورد الزامی است." });
-      await deleteRowById(table, pkCol, id);
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, table);
+      await deleteRowById(actualTable, pkCol, id);
       res.json({ success: true });
     });
 
