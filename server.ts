@@ -177,9 +177,20 @@ async function startServer() {
     process.env.AI_CHAT_WEBHOOK_URL || DEFAULT_AI_CHAT_WEBHOOK_URL
   );
   const enableProxy =
-    String(process.env.ENABLE_API_PROXY || "").toLowerCase() === "true";
+    String(process.env.ENABLE_API_PROXY ?? "true").toLowerCase() !== "false";
   const intranetMode =
     String(process.env.INTRANET_MODE || "").toLowerCase() === "true";
+
+  // Pre-parse allowed upstream origin and base path for safe server-side proxying
+  let allowedApiOrigin = "";
+  let allowedApiBasePath = "";
+  try {
+    const parsedBase = new URL(apiBaseUrl);
+    allowedApiOrigin = parsedBase.origin;
+    allowedApiBasePath = parsedBase.pathname.replace(/\/+$/, "");
+  } catch {
+    console.warn("Configured API_BASE_URL is not a valid URL.");
+  }
 
   // Persistent JSON file storage for standalone intranet runs
   const dataDir = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), "data"));
@@ -261,10 +272,8 @@ async function startServer() {
     next();
   });
 
-  // Dynamic Runtime Config (so the exact same dist/ works on any intranet without rebuild)
+  // Dynamic Runtime Config (keeps upstream endpoint URLs strictly server-side)
   const runtimeConfigPayload = () => ({
-    apiBaseUrl,
-    aiChatWebhookUrl,
     useServerProxy: enableProxy,
     intranetMode,
     instanceName: process.env.INSTANCE_NAME || "AutoLead",
@@ -280,21 +289,22 @@ async function startServer() {
     res.json(runtimeConfigPayload());
   });
 
-  // Health check for Docker / systemd / LAN monitoring
+  // Health check for Docker / systemd / LAN monitoring (never exposes upstream URLs)
   app.get("/api/health", (_req, res) => {
     res.json({
       status: "ok",
       mode: isProd ? "production" : "development",
       intranetMode,
       proxyEnabled: enableProxy,
-      apiBaseUrl,
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     });
   });
 
-  // Built-in Reverse Proxy for Intranet Workstations (solves CORS & isolates client machines)
+  // Built-in Reverse Proxy (keeps upstream endpoint hidden from clients & solves CORS)
   const forwardToUpstream = async (targetUrl: string, req: express.Request, res: express.Response) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
     try {
       const headers: Record<string, string> = {};
       if (req.headers.authorization) headers["Authorization"] = String(req.headers.authorization);
@@ -316,6 +326,7 @@ async function startServer() {
         method: req.method,
         headers,
         body,
+        signal: ctrl.signal,
       });
 
       res.status(upstreamResp.status);
@@ -324,18 +335,41 @@ async function startServer() {
       const buffer = Buffer.from(await upstreamResp.arrayBuffer());
       res.send(buffer);
     } catch (err: any) {
-      console.error("Proxy error:", targetUrl, err?.message || err);
+      console.error("Proxy request failed:", err?.name || err?.message || "unknown");
       res.status(502).json({
-        error: "خطا در ارتباط سرور داخلی با سرور API مقصد",
-        details: err?.message || String(err),
+        error: "خطا در ارتباط سرور داخلی با سرور مرکزی",
       });
+    } finally {
+      clearTimeout(timer);
     }
   };
 
   app.use("/api/proxy", (req, res) => {
-    const suffix = req.originalUrl.replace(/^\/api\/proxy/, "");
-    const targetUrl = `${apiBaseUrl}${suffix}`;
-    forwardToUpstream(targetUrl, req, res);
+    if (!allowedApiOrigin) {
+      return res.status(500).json({ error: "آدرس سرور مرکزی روی سرور تنظیم نشده است." });
+    }
+    const rawSuffix = req.originalUrl.replace(/^\/api\/proxy/, "");
+    // Ensure suffix starts with "/" or "?" or is empty to prevent authority manipulation
+    if (rawSuffix && !rawSuffix.startsWith("/") && !rawSuffix.startsWith("?")) {
+      return res.status(400).json({ error: "مسیر درخواست نامعتبر است." });
+    }
+    if (rawSuffix.startsWith("//") || rawSuffix.includes("..")) {
+      return res.status(400).json({ error: "مسیر درخواست نامعتبر است." });
+    }
+    const candidate = `${apiBaseUrl}${rawSuffix}`;
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(candidate);
+    } catch {
+      return res.status(400).json({ error: "آدرس مقصد نامعتبر است." });
+    }
+    if (
+      parsedTarget.origin !== allowedApiOrigin ||
+      !parsedTarget.pathname.startsWith(allowedApiBasePath)
+    ) {
+      return res.status(403).json({ error: "دسترسی به این مسیر مجاز نیست." });
+    }
+    forwardToUpstream(parsedTarget.toString(), req, res);
   });
 
   app.use("/api/proxy-ai-chat", (req, res) => {

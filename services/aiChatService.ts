@@ -178,7 +178,7 @@ export function updateOfflineMessage(sessionId: string, messageId: string, parti
 
 /**
  * Sends a chat message to the configured customer chatbot webhook:
- * URL: https://api.hoseinikhodro.com/webhook/chatbot-customer
+ * URL: /api/proxy-ai-chat
  * Method: POST
  * Items: user_id, message
  */

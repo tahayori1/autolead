@@ -7,20 +7,18 @@
  * 3. Server Reverse-Proxy mode (`/api/proxy/...` — avoids CORS & keeps clients off the internet)
  */
 
-export const DEFAULT_API_BASE_URL =
-    'https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1';
+export const DEFAULT_API_BASE_URL = '/api/proxy';
 
-export const DEFAULT_AI_CHAT_WEBHOOK_URL =
-    'https://api.hoseinikhodro.com/webhook/chatbot-customer';
+export const DEFAULT_AI_CHAT_WEBHOOK_URL = '/api/proxy-ai-chat';
 
 const RUNTIME_CONFIG_STORAGE_KEY = 'autolead_runtime_config_v1';
 
 export interface RuntimeConfig {
-    /** Full base URL of the backend API (no trailing slash) */
+    /** Base URL of the backend API (defaults to same-origin server proxy `/api/proxy`) */
     apiBaseUrl: string;
-    /** Full URL of the AI customer chat webhook */
+    /** URL of the AI customer chat endpoint (defaults to same-origin `/api/proxy-ai-chat`) */
     aiChatWebhookUrl: string;
-    /** Route API calls through the local standalone Node server (`/api/proxy`) */
+    /** Route API calls through the local server proxy (`/api/proxy`) so upstream URL stays hidden */
     useServerProxy: boolean;
     /** True when operating in standalone intranet / LAN mode */
     intranetMode: boolean;
@@ -35,6 +33,21 @@ declare global {
 }
 
 const stripTrailingSlash = (url: string): string => String(url || '').trim().replace(/\/+$/, '');
+
+const isLegacyExposedEndpoint = (url?: string): boolean => {
+    if (!url) return false;
+    const trimmed = String(url).trim();
+    if (!/^https?:\/\//i.test(trimmed)) return false;
+    try {
+        const parsed = new URL(trimmed);
+        if (typeof window !== 'undefined' && parsed.hostname === window.location.hostname) {
+            return false;
+        }
+        return parsed.pathname.toLowerCase().includes('/webhook/');
+    } catch {
+        return false;
+    }
+};
 
 export const isPrivateOrLocalHost = (hostname?: string): boolean => {
     const h = (hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')).toLowerCase();
@@ -77,7 +90,17 @@ export const getStoredRuntimeOverride = (): Partial<RuntimeConfig> => {
         const raw = localStorage.getItem(RUNTIME_CONFIG_STORAGE_KEY);
         if (!raw) return {};
         const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : {};
+        if (!parsed || typeof parsed !== 'object') return {};
+        const cleaned: Partial<RuntimeConfig> = { ...parsed };
+        // Drop any legacy cached direct upstream URLs so traffic stays routed through /api/proxy
+        if (isLegacyExposedEndpoint(cleaned.apiBaseUrl)) {
+            delete cleaned.apiBaseUrl;
+            cleaned.useServerProxy = true;
+        }
+        if (isLegacyExposedEndpoint(cleaned.aiChatWebhookUrl)) {
+            delete cleaned.aiChatWebhookUrl;
+        }
+        return cleaned;
     } catch {
         return {};
     }
@@ -88,26 +111,33 @@ export const getRuntimeConfig = (): RuntimeConfig => {
     const serverCfg = getServerInjectedConfig();
     const userOverride = getStoredRuntimeOverride();
 
+    const envApi = isLegacyExposedEndpoint(envObj.VITE_API_BASE_URL)
+        ? ''
+        : envObj.VITE_API_BASE_URL;
+    const envAi = isLegacyExposedEndpoint(envObj.VITE_AI_CHAT_WEBHOOK_URL)
+        ? ''
+        : envObj.VITE_AI_CHAT_WEBHOOK_URL;
+
     const apiBaseUrl = stripTrailingSlash(
         userOverride.apiBaseUrl ||
             serverCfg.apiBaseUrl ||
-            envObj.VITE_API_BASE_URL ||
+            envApi ||
             DEFAULT_API_BASE_URL
     );
 
     const aiChatWebhookUrl = stripTrailingSlash(
         userOverride.aiChatWebhookUrl ||
             serverCfg.aiChatWebhookUrl ||
-            envObj.VITE_AI_CHAT_WEBHOOK_URL ||
+            envAi ||
             DEFAULT_AI_CHAT_WEBHOOK_URL
     );
 
     const useServerProxy =
-        typeof userOverride.useServerProxy === 'boolean'
+        typeof userOverride.useServerProxy === 'boolean' && userOverride.apiBaseUrl
             ? userOverride.useServerProxy
             : typeof serverCfg.useServerProxy === 'boolean'
             ? serverCfg.useServerProxy
-            : String(envObj.VITE_USE_SERVER_PROXY || '').toLowerCase() === 'true';
+            : String(envObj.VITE_USE_SERVER_PROXY || 'true').toLowerCase() !== 'false';
 
     const intranetMode =
         typeof userOverride.intranetMode === 'boolean'
@@ -129,8 +159,22 @@ export const getRuntimeConfig = (): RuntimeConfig => {
 export const saveRuntimeConfig = (partial: Partial<RuntimeConfig>): RuntimeConfig => {
     const current = getStoredRuntimeOverride();
     const next: Partial<RuntimeConfig> = { ...current };
-    if (partial.apiBaseUrl !== undefined) next.apiBaseUrl = stripTrailingSlash(partial.apiBaseUrl);
-    if (partial.aiChatWebhookUrl !== undefined) next.aiChatWebhookUrl = stripTrailingSlash(partial.aiChatWebhookUrl);
+    if (partial.apiBaseUrl !== undefined) {
+        const val = stripTrailingSlash(partial.apiBaseUrl);
+        if (!val || val === DEFAULT_API_BASE_URL || isLegacyExposedEndpoint(val)) {
+            delete next.apiBaseUrl;
+        } else {
+            next.apiBaseUrl = val;
+        }
+    }
+    if (partial.aiChatWebhookUrl !== undefined) {
+        const val = stripTrailingSlash(partial.aiChatWebhookUrl);
+        if (!val || val === DEFAULT_AI_CHAT_WEBHOOK_URL || isLegacyExposedEndpoint(val)) {
+            delete next.aiChatWebhookUrl;
+        } else {
+            next.aiChatWebhookUrl = val;
+        }
+    }
     if (typeof partial.useServerProxy === 'boolean') next.useServerProxy = partial.useServerProxy;
     if (typeof partial.intranetMode === 'boolean') next.intranetMode = partial.intranetMode;
     if (partial.instanceName !== undefined) next.instanceName = partial.instanceName;
@@ -154,15 +198,22 @@ export const resetRuntimeConfig = (): RuntimeConfig => {
 
 /**
  * Returns the active API base URL.
- * When `useServerProxy` is enabled, routes calls through the local standalone Node server (`/api/proxy`)
- * so intranet clients never need outbound internet access or special CORS rules.
+ * Always defaults to same-origin server proxy (`/api/proxy`) so the upstream endpoint
+ * is never exposed in the browser Network tab or client bundle.
  */
 export const getApiBaseUrl = (): string => {
     const cfg = getRuntimeConfig();
-    if (cfg.useServerProxy && typeof window !== 'undefined') {
-        return `${window.location.origin}/api/proxy`;
+    if (
+        cfg.useServerProxy ||
+        !cfg.apiBaseUrl ||
+        cfg.apiBaseUrl.startsWith('/') ||
+        isLegacyExposedEndpoint(cfg.apiBaseUrl)
+    ) {
+        return typeof window !== 'undefined'
+            ? `${window.location.origin}/api/proxy`
+            : DEFAULT_API_BASE_URL;
     }
-    return cfg.apiBaseUrl || DEFAULT_API_BASE_URL;
+    return cfg.apiBaseUrl;
 };
 
 /**
@@ -176,10 +227,17 @@ export const buildApiUrl = (subPath: string): string => {
 
 export const getAiChatWebhookUrl = (): string => {
     const cfg = getRuntimeConfig();
-    if (cfg.useServerProxy && typeof window !== 'undefined') {
-        return `${window.location.origin}/api/proxy-ai-chat`;
+    if (
+        cfg.useServerProxy ||
+        !cfg.aiChatWebhookUrl ||
+        cfg.aiChatWebhookUrl.startsWith('/') ||
+        isLegacyExposedEndpoint(cfg.aiChatWebhookUrl)
+    ) {
+        return typeof window !== 'undefined'
+            ? `${window.location.origin}/api/proxy-ai-chat`
+            : DEFAULT_AI_CHAT_WEBHOOK_URL;
     }
-    return cfg.aiChatWebhookUrl || DEFAULT_AI_CHAT_WEBHOOK_URL;
+    return cfg.aiChatWebhookUrl;
 };
 
 export const isStandaloneIntranetMode = (): boolean => getRuntimeConfig().intranetMode;
@@ -209,11 +267,13 @@ export interface ConnectionTestResult {
     message: string;
 }
 
-export const testApiConnection = async (targetBaseUrl: string, useProxy = false): Promise<ConnectionTestResult> => {
+export const testApiConnection = async (targetBaseUrl: string, useProxy = true): Promise<ConnectionTestResult> => {
     const started = performance.now();
-    const url = useProxy
-        ? `${window.location.origin}/api/proxy/settings`
-        : `${stripTrailingSlash(targetBaseUrl)}/settings`;
+    const cleaned = stripTrailingSlash(targetBaseUrl);
+    const url =
+        useProxy || !cleaned || cleaned.startsWith('/') || isLegacyExposedEndpoint(cleaned)
+            ? `${window.location.origin}/api/proxy/settings`
+            : `${cleaned}/settings`;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);

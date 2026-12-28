@@ -619,7 +619,7 @@ const SettingsPage: React.FC = () => {
                                     تنظیمات اتصال سرور و حالت اینترانت مستقل
                                 </h3>
                                 <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-                                    آدرس پیش‌فرض <span className="font-mono dir-ltr inline-block">api.hoseinikhodro.com</span> در فضای اینترانت فعال است. در صورت نیاز می‌توانید آدرس سرور یا حالت پراکسی داخلی را اینجا تغییر دهید.
+                                    اتصال سرور مرکزی از طریق پراکسی امن داخلی (<span className="font-mono dir-ltr inline-block">/api/proxy</span>) فعال است و آدرس اصلی سرور در مرورگر نمایش داده نمی‌شود.
                                 </p>
                                 <IntranetServerConfigPanel />
                             </div>

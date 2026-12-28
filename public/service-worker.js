@@ -54,7 +54,6 @@ const isBypassedApiUrl = (urlStr) => {
 const isApiRequest = (url) => {
   const path = url.pathname.toLowerCase();
   if (path.startsWith('/api/')) return true;
-  if (url.hostname.toLowerCase().includes('hoseinikhodro.com')) return true;
   return false;
 };
 

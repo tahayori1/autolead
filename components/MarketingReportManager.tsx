@@ -603,7 +603,7 @@ export const MarketingReportManager: React.FC<MarketingReportManagerProps> = ({ 
     const sqlCreateQuery = `-- ======================================================================
 -- 📊 اسکریپت ساخت جدول گزارشات تبلیغات و بازاریابی (Advertisements Table)
 -- دیتابیس: MySQL 5.7+ / MySQL 8.0+ / MariaDB
--- آدرس اندپوینت: https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/advertisment
+-- آدرس اندپوینت: /api/proxy/advertisment
 -- متدها: GET / POST / PUT / DELETE
 -- ======================================================================
 

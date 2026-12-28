@@ -3878,7 +3878,7 @@ export const normalizeToTelephonyNumber = (phone: string): string => {
 
 /**
  * Fetches VoIP / PBX Call Logs for a specific customer phone number
- * Endpoint: https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1/callLogs?number=...
+ * Endpoint: /api/proxy/callLogs?number=...
  */
 export const getTelephonyCallLogs = async (phoneNumber: string): Promise<TelephonyCallLog[]> => {
     const normalized = normalizeToTelephonyNumber(phoneNumber);

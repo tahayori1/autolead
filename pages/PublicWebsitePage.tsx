@@ -21,6 +21,19 @@ import {
     sortByBrandPriority,
 } from '../utils/kermanMotorResources';
 import {
+    mergeSimilarCarPrices,
+    formatTomanCompact,
+    formatTomanFull,
+    getBrandPriorityRank,
+} from '../utils/carPriceMerger';
+import {
+    getEffectiveLiveSourcePrices,
+    getPriceSourcesSyncStatus,
+    mergeApiAndLiveSourcePrices,
+    syncLivePriceSources,
+    type SourceSyncStatus,
+} from '../utils/livePriceSources';
+import {
     ConditionStatus,
     type Car,
     type CarPrice,
@@ -35,6 +48,8 @@ import Spinner from '../components/Spinner';
 import {
     Boxes,
     Car as CarIcon,
+    ChevronDown,
+    ChevronUp,
     Clock,
     Database,
     ExternalLink,
@@ -179,7 +194,13 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [inventorySaleType, setInventorySaleType] = useState('all');
 
     const [priceSearch, setPriceSearch] = useState('');
-    const [priceSection, setPriceSection] = useState<'stats' | 'official' | 'sources'>('stats');
+    const [priceSection, setPriceSection] = useState<'board' | 'stats' | 'official' | 'sources'>('board');
+    const [priceBrandFilter, setPriceBrandFilter] = useState('all');
+    const [expandedBoardRowId, setExpandedBoardRowId] = useState<string | null>(null);
+    const [liveSyncTick, setLiveSyncTick] = useState(0);
+    const [syncingLivePrices, setSyncingLivePrices] = useState(false);
+    const [liveSyncNotice, setLiveSyncNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+    const [sourceSyncStatuses, setSourceSyncStatuses] = useState<SourceSyncStatus[]>(() => getPriceSourcesSyncStatus());
 
     const [catalogSearch, setCatalogSearch] = useState('');
     const [selectedBrand, setSelectedBrand] = useState('all');
@@ -341,6 +362,33 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         }
     };
 
+    const handleSyncLiveMarketPrices = async () => {
+        setSyncingLivePrices(true);
+        setLiveSyncNotice(null);
+        try {
+            const result = await syncLivePriceSources('all');
+            setSourceSyncStatuses(getPriceSourcesSyncStatus());
+            setLiveSyncTick((t) => t + 1);
+            if (result.total > 0) {
+                setLiveSyncNotice({
+                    text: `تابلو قیمت‌ها بروز شد (${result.total.toLocaleString('fa-IR')} نرخ زنده از مراجع بازار)`,
+                });
+            } else {
+                setLiveSyncNotice({
+                    text: 'نرخ جدیدی دریافت نشد؛ آخرین داده‌های ذخیره‌شده نمایش داده می‌شوند.',
+                    isError: true,
+                });
+            }
+        } catch (err: any) {
+            setLiveSyncNotice({
+                text: err?.message || 'امکان بروزرسانی زنده قیمت‌ها در این لحظه وجود ندارد.',
+                isError: true,
+            });
+        } finally {
+            setSyncingLivePrices(false);
+        }
+    };
+
     const dealershipName = dealership.dealership_name?.trim() || dealership.company_name?.trim() || 'نمایندگی خودرو';
     const contactPhones = useMemo(() => splitPhones(dealership.contact_phones), [dealership.contact_phones]);
     const mobileNumbers = useMemo(() => splitPhones(dealership.mobile_numbers), [dealership.mobile_numbers]);
@@ -355,7 +403,62 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             .filter(Boolean);
     }, [dealership.competitive_advantages]);
 
-    // Match helper: finds best price info for any car model name
+    // Unified AutoLead live price pipeline (identical to CarPricesPage)
+    const effectiveScrapedPrices = useMemo(() => {
+        void liveSyncTick;
+        return mergeApiAndLiveSourcePrices(scrapedPrices, getEffectiveLiveSourcePrices());
+    }, [scrapedPrices, liveSyncTick]);
+
+    const mergedMarketBoard = useMemo(
+        () => mergeSimilarCarPrices(effectiveScrapedPrices),
+        [effectiveScrapedPrices]
+    );
+
+    const findOfficialFactoryToman = useCallback(
+        (modelName: string, quotes?: Array<{ status?: string; priceToman: number }>): number => {
+            const target = normalizeFa(modelName);
+            if (target) {
+                const official =
+                    carPrices.find((p) => normalizeFa(p.car_model) === target) ||
+                    carPrices.find((p) => {
+                        const n = normalizeFa(p.car_model);
+                        return n && (n.includes(target) || target.includes(n));
+                    });
+                if (official?.factory_price && official.factory_price > 0) {
+                    return official.factory_price >= 1_000_000_000
+                        ? Math.round(official.factory_price / 10)
+                        : Math.round(official.factory_price);
+                }
+            }
+            const factoryQuote = quotes?.find((q) => q.status === 'کارخانه' && q.priceToman > 0);
+            return factoryQuote?.priceToman || 0;
+        },
+        [carPrices]
+    );
+
+    const boardBrands = useMemo(() => {
+        const set = new Set<string>();
+        mergedMarketBoard.forEach((g) => {
+            if (g.brand) set.add(g.brand);
+        });
+        return Array.from(set).sort((a, b) => {
+            const ra = getBrandPriorityRank(a);
+            const rb = getBrandPriorityRank(b);
+            if (ra !== rb) return ra - rb;
+            return a.localeCompare(b, 'fa');
+        });
+    }, [mergedMarketBoard]);
+
+    const lastLiveBoardSyncText = useMemo(() => {
+        const times = sourceSyncStatuses
+            .map((s) => s.lastSyncedAt)
+            .filter(Boolean)
+            .sort()
+            .reverse();
+        return times[0] || '';
+    }, [sourceSyncStatuses]);
+
+    // Match helper: finds best price info for any car model name (consults unified AutoLead board first)
     const getMatchedPriceInfo = useCallback(
         (modelName: string): {
             label: string | null;
@@ -377,11 +480,16 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                 });
             };
 
+            const boardMatch = findBest(mergedMarketBoard, (g) => g.displayName);
             const official = findBest(carPrices, (p) => p.car_model);
             const stat = findBest(priceStats, (s) => s.model_name);
-            const scraped = findBest(scrapedPrices, (s) => s.model_name);
+            const scraped = findBest(effectiveScrapedPrices, (s) => s.model_name);
 
-            const marketPriceLabel = official?.market_price
+            const boardRefToman = boardMatch ? boardMatch.medianToman || boardMatch.avgToman || boardMatch.minToman : 0;
+
+            const marketPriceLabel = boardRefToman > 0
+                ? formatTomanFull(boardRefToman)
+                : official?.market_price
                 ? formatCurrencyValue(official.market_price)
                 : stat?.average
                 ? formatTomanFromRial(stat.average)
@@ -389,12 +497,17 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                 ? formatTomanFromRial(scraped.price_rial)
                 : scraped?.price_text || null;
 
-            const factoryPriceLabel = official?.factory_price
+            const factoryToman = findOfficialFactoryToman(modelName, boardMatch?.allQuotes);
+            const factoryPriceLabel = factoryToman > 0
+                ? formatTomanFull(factoryToman)
+                : official?.factory_price
                 ? formatCurrencyValue(official.factory_price)
                 : null;
 
             const statsRangeLabel =
-                stat && stat.minimum > 0 && stat.maximum > 0
+                boardMatch && boardMatch.minToman > 0 && boardMatch.maxToman > 0
+                    ? `${formatTomanCompact(boardMatch.minToman)} تا ${formatTomanCompact(boardMatch.maxToman)}`
+                    : stat && stat.minimum > 0 && stat.maximum > 0
                     ? `${Math.round(stat.minimum / 10).toLocaleString('fa-IR')} تا ${Math.round(stat.maximum / 10).toLocaleString('fa-IR')} تومان`
                     : null;
 
@@ -405,7 +518,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                 statsRangeLabel,
             };
         },
-        [carPrices, priceStats, scrapedPrices]
+        [mergedMarketBoard, carPrices, priceStats, effectiveScrapedPrices, findOfficialFactoryToman]
     );
 
     const displayCars = useMemo(
@@ -535,6 +648,17 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         });
     }, [displayCars, catalogSearch, selectedBrand]);
 
+    const filteredMergedBoard = useMemo(() => {
+        const q = normalizeFa(priceSearch);
+        const terms = q ? q.split(' ').filter(Boolean) : [];
+        return mergedMarketBoard.filter((g) => {
+            if (priceBrandFilter !== 'all' && g.brand !== priceBrandFilter) return false;
+            if (terms.length === 0) return true;
+            const hay = normalizeFa(`${g.displayName} ${g.brand} ${g.searchTokens}`);
+            return terms.every((t) => hay.includes(t));
+        });
+    }, [mergedMarketBoard, priceSearch, priceBrandFilter]);
+
     const filteredStats = useMemo(() => {
         const q = normalizeFa(priceSearch);
         const list = q ? priceStats.filter((s) => normalizeFa(s.model_name).includes(q)) : priceStats;
@@ -552,10 +676,10 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const filteredScrapedPrices = useMemo(() => {
         const q = normalizeFa(priceSearch);
         const list = q
-            ? scrapedPrices.filter((p) => normalizeFa(`${p.model_name} ${p.source_name}`).includes(q))
-            : scrapedPrices;
+            ? effectiveScrapedPrices.filter((p) => normalizeFa(`${p.model_name} ${p.source_name}`).includes(q))
+            : effectiveScrapedPrices;
         return sortByBrandPriority(list, (p) => p.model_name);
-    }, [scrapedPrices, priceSearch]);
+    }, [effectiveScrapedPrices, priceSearch]);
 
     const navigateTab = (tab: PublicTab) => {
         setActiveTab(tab);
@@ -968,6 +1092,132 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                     </div>
                                 </section>
 
+                                {/* Live Market Price Board Preview (connected to AutoLead's CarPricesPage) */}
+                                <section className="space-y-4">
+                                    <div className="flex flex-wrap items-end justify-between gap-3">
+                                        <div>
+                                            <h2 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+                                                <TrendingUp className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+                                                تابلو قیمت روز بازار
+                                            </h2>
+                                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                                                متصل به بخش قیمت روز خودرو در اتولید
+                                                {lastLiveBoardSyncText ? ` • آخرین بروزرسانی: ${lastLiveBoardSyncText}` : ''}
+                                            </p>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleSyncLiveMarketPrices()}
+                                                disabled={syncingLivePrices}
+                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 transition disabled:opacity-60"
+                                            >
+                                                <RefreshCw className={`w-3.5 h-3.5 ${syncingLivePrices ? 'animate-spin' : ''}`} />
+                                                بروزرسانی زنده
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setPriceSection('board');
+                                                    navigateTab('prices');
+                                                }}
+                                                className="text-xs sm:text-sm font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                                            >
+                                                مشاهده کامل تابلو قیمت‌ها ←
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {liveSyncNotice && (
+                                        <div
+                                            className={`px-4 py-2.5 rounded-xl text-xs font-bold border ${
+                                                liveSyncNotice.isError
+                                                    ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300'
+                                                    : 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+                                            }`}
+                                        >
+                                            {liveSyncNotice.text}
+                                        </div>
+                                    )}
+
+                                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden shadow-xs">
+                                        <div className="overflow-x-auto">
+                                            <table className="w-full text-right text-xs sm:text-sm">
+                                                <thead className="bg-slate-100/90 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
+                                                    <tr>
+                                                        <th className="px-4 py-3 font-black">خودرو</th>
+                                                        <th className="px-3 py-3 font-black">برند</th>
+                                                        <th className="px-3 py-3 font-black">قیمت کارخانه</th>
+                                                        <th className="px-3 py-3 font-black">کف بازار</th>
+                                                        <th className="px-3 py-3 font-black">میانگین / مرجع</th>
+                                                        <th className="px-3 py-3 font-black">سقف بازار</th>
+                                                        <th className="px-3 py-3 font-black text-center">مراجع</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                                    {mergedMarketBoard.length > 0 ? (
+                                                        mergedMarketBoard.slice(0, 10).map((row) => {
+                                                            const factoryToman = findOfficialFactoryToman(row.displayName, row.allQuotes);
+                                                            const refToman = row.medianToman || row.avgToman || row.minToman;
+                                                            return (
+                                                                <tr
+                                                                    key={row.id}
+                                                                    className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                                                                >
+                                                                    <td className="px-4 py-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                                                        {row.displayName}
+                                                                    </td>
+                                                                    <td className="px-3 py-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                                                        {row.brand}
+                                                                    </td>
+                                                                    <td className="px-3 py-3 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
+                                                                        {factoryToman > 0 ? formatTomanFull(factoryToman) : '—'}
+                                                                    </td>
+                                                                    <td className="px-3 py-3 text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap">
+                                                                        {row.minToman > 0 ? formatTomanFull(row.minToman) : '—'}
+                                                                    </td>
+                                                                    <td className="px-3 py-3 text-sky-700 dark:text-sky-400 font-black whitespace-nowrap">
+                                                                        {refToman > 0 ? formatTomanFull(refToman) : '—'}
+                                                                    </td>
+                                                                    <td className="px-3 py-3 text-rose-700 dark:text-rose-400 font-semibold whitespace-nowrap">
+                                                                        {row.maxToman > 0 ? formatTomanFull(row.maxToman) : '—'}
+                                                                    </td>
+                                                                    <td className="px-3 py-3 text-center text-slate-500 dark:text-slate-400 font-semibold whitespace-nowrap">
+                                                                        {row.sourceCount.toLocaleString('fa-IR')}
+                                                                    </td>
+                                                                </tr>
+                                                            );
+                                                        })
+                                                    ) : (
+                                                        <tr>
+                                                            <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                                                                در حال دریافت اطلاعات تابلو قیمت روز بازار...
+                                                            </td>
+                                                        </tr>
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                        {mergedMarketBoard.length > 10 && (
+                                            <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between text-xs">
+                                                <span className="text-slate-500 dark:text-slate-400">
+                                                    نمایش ۱۰ مدل برتر از {mergedMarketBoard.length.toLocaleString('fa-IR')} خودروی فعال در تابلو قیمت
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setPriceSection('board');
+                                                        navigateTab('prices');
+                                                    }}
+                                                    className="font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                                                >
+                                                    مشاهده همه مدل‌ها ←
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                </section>
+
                                 {/* Inventory + Prices Section */}
                                 <section className="space-y-4">
                                     <div className="flex flex-wrap items-end justify-between gap-3">
@@ -1157,18 +1407,54 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                         {/* PRICES TAB */}
                         {activeTab === 'prices' && (
                             <div className="space-y-6">
-                                <div>
-                                    <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2">
-                                        <TrendingUp className="w-6 h-6 text-sky-600" />
-                                        قیمت روز خودروها
-                                    </h1>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                        بازه قیمت بازار، قیمت کارخانه و نرخ منابع معتبر بازار
-                                    </p>
+                                <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
+                                    <div>
+                                        <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2">
+                                            <TrendingUp className="w-6 h-6 text-sky-600" />
+                                            تابلو قیمت روز خودروها
+                                        </h1>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                                            همگام با بخش قیمت روز خودرو در اتولید (ترکیب {effectiveScrapedPrices.length.toLocaleString('fa-IR')} نرخ از مراجع بازار)
+                                            {lastLiveBoardSyncText ? ` • آخرین بروزرسانی: ${lastLiveBoardSyncText}` : ''}
+                                        </p>
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleSyncLiveMarketPrices()}
+                                        disabled={syncingLivePrices}
+                                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition shrink-0"
+                                    >
+                                        <RefreshCw className={`w-4 h-4 ${syncingLivePrices ? 'animate-spin' : ''}`} />
+                                        بروزرسانی زنده تابلو
+                                    </button>
                                 </div>
 
-                                <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+                                {liveSyncNotice && (
+                                    <div
+                                        className={`px-4 py-2.5 rounded-xl text-xs font-bold border ${
+                                            liveSyncNotice.isError
+                                                ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300'
+                                                : 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+                                        }`}
+                                    >
+                                        {liveSyncNotice.text}
+                                    </div>
+                                )}
+
+                                <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
                                     <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                                        <button
+                                            type="button"
+                                            onClick={() => setPriceSection('board')}
+                                            className={`px-3 py-2 rounded-xl text-xs font-bold shrink-0 transition ${
+                                                priceSection === 'board'
+                                                    ? 'bg-sky-600 text-white'
+                                                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                            }`}
+                                        >
+                                            تابلو قیمت روز ({mergedMarketBoard.length.toLocaleString('fa-IR')})
+                                        </button>
                                         <button
                                             type="button"
                                             onClick={() => setPriceSection('stats')}
@@ -1178,7 +1464,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                                             }`}
                                         >
-                                            میانگین و بازه ({priceStats.length})
+                                            میانگین و بازه ({priceStats.length.toLocaleString('fa-IR')})
                                         </button>
                                         <button
                                             type="button"
@@ -1189,7 +1475,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                                             }`}
                                         >
-                                            کارخانه و بازار ({carPrices.length})
+                                            کارخانه و بازار ({carPrices.length.toLocaleString('fa-IR')})
                                         </button>
                                         <button
                                             type="button"
@@ -1200,24 +1486,138 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                                             }`}
                                         >
-                                            منابع بازار ({scrapedPrices.length})
+                                            منابع بازار ({effectiveScrapedPrices.length.toLocaleString('fa-IR')})
                                         </button>
                                     </div>
 
-                                    <div className="relative sm:w-72">
-                                        <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                                        <input
-                                            type="text"
-                                            value={priceSearch}
-                                            onChange={(e) => setPriceSearch(e.target.value)}
-                                            placeholder="جستجوی نام خودرو..."
-                                            className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                        />
+                                    <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                                        {priceSection === 'board' && (
+                                            <select
+                                                value={priceBrandFilter}
+                                                onChange={(e) => setPriceBrandFilter(e.target.value)}
+                                                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                            >
+                                                <option value="all">همه برندها</option>
+                                                {boardBrands.map((b) => (
+                                                    <option key={b} value={b}>
+                                                        {b}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        )}
+                                        <div className="relative sm:w-64">
+                                            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                                            <input
+                                                type="text"
+                                                value={priceSearch}
+                                                onChange={(e) => setPriceSearch(e.target.value)}
+                                                placeholder="جستجوی نام خودرو یا برند..."
+                                                className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                            />
+                                        </div>
                                     </div>
                                 </div>
 
                                 <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
                                     <div className="overflow-x-auto">
+                                        {priceSection === 'board' && (
+                                            <table className="w-full text-right text-xs sm:text-sm">
+                                                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
+                                                    <tr>
+                                                        <th className="px-4 py-3 font-black">نام خودرو</th>
+                                                        <th className="px-3 py-3 font-black">برند</th>
+                                                        <th className="px-3 py-3 font-black">قیمت کارخانه</th>
+                                                        <th className="px-3 py-3 font-black">کف بازار</th>
+                                                        <th className="px-3 py-3 font-black">میانگین / مرجع بازار</th>
+                                                        <th className="px-3 py-3 font-black">سقف بازار</th>
+                                                        <th className="px-3 py-3 font-black text-center">مراجع</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                                    {filteredMergedBoard.length > 0 ? (
+                                                        filteredMergedBoard.map((row) => {
+                                                            const isExpanded = expandedBoardRowId === row.id;
+                                                            const factoryToman = findOfficialFactoryToman(row.displayName, row.allQuotes);
+                                                            const refToman = row.medianToman || row.avgToman || row.minToman;
+                                                            return (
+                                                                <React.Fragment key={row.id}>
+                                                                    <tr
+                                                                        onClick={() => setExpandedBoardRowId(isExpanded ? null : row.id)}
+                                                                        className="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
+                                                                    >
+                                                                        <td className="px-4 py-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                                                            <div className="flex items-center gap-1.5">
+                                                                                {isExpanded ? (
+                                                                                    <ChevronUp className="w-4 h-4 text-sky-600 shrink-0" />
+                                                                                ) : (
+                                                                                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                                                                                )}
+                                                                                <span>{row.displayName}</span>
+                                                                            </div>
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                                                            {row.brand}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
+                                                                            {factoryToman > 0 ? formatTomanFull(factoryToman) : '—'}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap">
+                                                                            {row.minToman > 0 ? formatTomanFull(row.minToman) : '—'}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-sky-700 dark:text-sky-400 font-black whitespace-nowrap">
+                                                                            {refToman > 0 ? formatTomanFull(refToman) : '—'}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-rose-700 dark:text-rose-400 font-semibold whitespace-nowrap">
+                                                                            {row.maxToman > 0 ? formatTomanFull(row.maxToman) : '—'}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-center text-slate-600 dark:text-slate-300 font-semibold whitespace-nowrap">
+                                                                            {row.sourceCount.toLocaleString('fa-IR')} منبع
+                                                                        </td>
+                                                                    </tr>
+                                                                    {isExpanded && (
+                                                                        <tr className="bg-slate-50/80 dark:bg-slate-800/40">
+                                                                            <td colSpan={7} className="px-4 py-3">
+                                                                                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-2">
+                                                                                    جزئیات نرخ ثبت‌شده در مراجع برای {row.displayName}:
+                                                                                </div>
+                                                                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                                                                    {row.allQuotes.map((q, idx) => (
+                                                                                        <div
+                                                                                            key={`${row.id}_${q.sourceName}_${idx}`}
+                                                                                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                                                                                        >
+                                                                                            <div className="min-w-0">
+                                                                                                <div className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                                                                                    {q.sourceName}
+                                                                                                    {q.year ? ` (${q.year})` : ''}
+                                                                                                </div>
+                                                                                                <div className="text-[10px] text-slate-400 truncate">
+                                                                                                    {q.status || 'بازار'}
+                                                                                                </div>
+                                                                                            </div>
+                                                                                            <div className="font-black text-sky-700 dark:text-sky-400 whitespace-nowrap">
+                                                                                                {formatTomanFull(q.priceToman)}
+                                                                                            </div>
+                                                                                        </div>
+                                                                                    ))}
+                                                                                </div>
+                                                                            </td>
+                                                                        </tr>
+                                                                    )}
+                                                                </React.Fragment>
+                                                            );
+                                                        })
+                                                    ) : (
+                                                        <tr>
+                                                            <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                                                                خودرویی مطابق جستجو یا فیلتر برند یافت نشد.
+                                                            </td>
+                                                        </tr>
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        )}
+
                                         {priceSection === 'stats' && (
                                             <table className="w-full text-right text-xs sm:text-sm">
                                                 <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
@@ -1292,7 +1692,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                                     {filteredScrapedPrices.length > 0 ? (
-                                                        filteredScrapedPrices.slice(0, 150).map((p) => (
+                                                        filteredScrapedPrices.slice(0, 200).map((p) => (
                                                             <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                                                                 <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{p.model_name}</td>
                                                                 <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{p.source_name}</td>
