@@ -6,6 +6,7 @@ import type {
     PublishedContent,
     WeeklyDigitalReport,
 } from '../types';
+import { syncCollectionToMysql } from '../services/mysqlAppStoreClient';
 
 const KEYS = {
     PLANS: 'autolead_marketing_annual_plans_v1',
@@ -14,6 +15,15 @@ const KEYS = {
     CHANNELS: 'autolead_marketing_ad_channels_v1',
     CONTENT: 'autolead_marketing_published_content_v1',
     WEEKLY: 'autolead_marketing_weekly_digital_reports_v1',
+};
+
+const KEY_TO_MYSQL_COLLECTION: Record<string, string> = {
+    [KEYS.PLANS]: 'marketing_annual_plans',
+    [KEYS.TARGETS]: 'marketing_sales_targets',
+    [KEYS.MARKETS]: 'marketing_target_markets',
+    [KEYS.CHANNELS]: 'marketing_ad_channels',
+    [KEYS.CONTENT]: 'marketing_published_content',
+    [KEYS.WEEKLY]: 'marketing_weekly_reports',
 };
 
 export const MARKETING_STRATEGY_EVENT = 'autolead_marketing_strategy_updated';
@@ -40,6 +50,10 @@ const readJson = <T>(key: string, fallback: T): T => {
 const writeJson = <T>(key: string, val: T): void => {
     try {
         localStorage.setItem(key, JSON.stringify(val));
+        const col = KEY_TO_MYSQL_COLLECTION[key];
+        if (col && Array.isArray(val)) {
+            syncCollectionToMysql(col, val);
+        }
         emitUpdate();
     } catch (e) {
         console.error('Failed saving marketing strategy data:', e);

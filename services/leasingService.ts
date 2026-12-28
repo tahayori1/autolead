@@ -14,6 +14,7 @@ import {
     numberToPersianWords,
     toPersianDigits
 } from './bankLetterValidation';
+import { deleteSingleItemFromMysql, syncSingleItemToMysql } from './mysqlAppStoreClient';
 
 const LEASING_CASES_STORAGE_KEY = 'autolead_leasing_cases_v1';
 
@@ -560,12 +561,14 @@ export function saveOrUpdateLeasingCase(item: LeasingCase): LeasingCase[] {
         ? existing.map((c, i) => (i === idx ? updatedItem : c))
         : [updatedItem, ...existing];
     localStorage.setItem(LEASING_CASES_STORAGE_KEY, JSON.stringify(next));
+    syncSingleItemToMysql('leasing_cases', updatedItem);
     return next;
 }
 
 export function deleteLeasingCase(id: string): LeasingCase[] {
     const next = getSavedLeasingCases().filter((c) => c.id !== id);
     localStorage.setItem(LEASING_CASES_STORAGE_KEY, JSON.stringify(next));
+    deleteSingleItemFromMysql('leasing_cases', id);
     return next;
 }
 

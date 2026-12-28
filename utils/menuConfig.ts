@@ -3,6 +3,7 @@
  * Allows full per-item and per-section visibility control.
  * Supports adding future menu items/groups seamlessly.
  */
+import { syncSingleItemToMysql } from '../services/mysqlAppStoreClient';
 
 export interface MenuItemDefinition {
     id: string;
@@ -197,6 +198,7 @@ export const saveHiddenMenuItems = (items: string[]): void => {
     try {
         const safeItems = items.filter(id => !MANDATORY_MENU_ITEMS.includes(id));
         localStorage.setItem('hiddenMenuItems', JSON.stringify(safeItems));
+        syncSingleItemToMysql('app_system_prefs', { pref_key: 'hiddenMenuItems', value: safeItems });
         window.dispatchEvent(new CustomEvent('menu-visibility-changed', { detail: safeItems }));
     } catch (e) {
         console.error('Error saving hiddenMenuItems to localStorage:', e);

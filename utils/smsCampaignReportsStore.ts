@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { SmsCampaignRecipientReport, SmsCampaignReport } from '../types';
+import { syncCollectionToMysql } from '../services/mysqlAppStoreClient';
 
 export const SMS_CAMPAIGNS_UPDATED_EVENT = 'sms_campaigns_updated_event';
 export const SMS_RECIPIENTS_UPDATED_EVENT = 'sms_recipients_updated_event';
@@ -245,6 +246,7 @@ export const getSmsCampaignReports = (): SmsCampaignReport[] => {
 export const saveSmsCampaignReports = (reports: SmsCampaignReport[]): void => {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(reports));
+        syncCollectionToMysql('sms_campaigns', reports);
         window.dispatchEvent(new Event(SMS_CAMPAIGNS_UPDATED_EVENT));
     } catch (e) {
         console.error('Failed to save SMS campaign reports', e);
@@ -447,6 +449,7 @@ export const getSmsRecipientReports = (campaignCode?: string): SmsCampaignRecipi
 export const saveSmsRecipientReports = (reports: SmsCampaignRecipientReport[]): void => {
     try {
         localStorage.setItem(RECIPIENTS_STORAGE_KEY, JSON.stringify(reports));
+        syncCollectionToMysql('sms_recipients', reports);
         window.dispatchEvent(new Event(SMS_RECIPIENTS_UPDATED_EVENT));
     } catch (e) {
         console.error('Failed to save SMS recipient reports', e);

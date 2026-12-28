@@ -7,6 +7,12 @@ import {
   searchDivarListings,
   getDivarPostDetail,
 } from "./server/divarService";
+import {
+  checkMysqlHealth,
+  createMysqlApiRouter,
+  ensureAllMysqlTables,
+  isMysqlConfigured,
+} from "./server/mysqlApi";
 
 const DEFAULT_API_BASE_URL =
   "https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1";
@@ -258,9 +264,13 @@ async function startServer() {
   // Allow generous JSON payloads for document/excel imports in LAN mode
   app.use(express.json({ limit: "25mb" }));
 
-  // Intranet-friendly CORS headers for multi-port / multi-hostname LAN setups
+  // Intranet-friendly CORS headers (no wildcard on authenticated API routes)
   app.use((req, res, next) => {
-    res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+    }
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
@@ -289,16 +299,25 @@ async function startServer() {
     res.json(runtimeConfigPayload());
   });
 
-  // Health check for Docker / systemd / LAN monitoring (never exposes upstream URLs)
-  app.get("/api/health", (_req, res) => {
+  // Health check for Docker / systemd / LAN monitoring (never exposes upstream URLs or DB credentials)
+  app.get("/api/health", async (_req, res) => {
+    const dbStatus = await checkMysqlHealth();
     res.json({
       status: "ok",
       mode: isProd ? "production" : "development",
       intranetMode,
       proxyEnabled: enableProxy,
+      dbMode: dbStatus.configured ? "mysql" : "proxy",
+      dbConnected: dbStatus.connected,
+      tablesCount: dbStatus.tablesCount ?? null,
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get("/api/db/status", async (_req, res) => {
+    const dbStatus = await checkMysqlHealth();
+    res.json(dbStatus);
   });
 
   // Built-in Reverse Proxy (keeps upstream endpoint hidden from clients & solves CORS)
@@ -344,9 +363,15 @@ async function startServer() {
     }
   };
 
-  app.use("/api/proxy", (req, res) => {
+  const mysqlRouter = createMysqlApiRouter();
+  app.use("/api/proxy", (req, res, next) => {
+    if (isMysqlConfigured()) {
+      return mysqlRouter(req, res, next);
+    }
     if (!allowedApiOrigin) {
-      return res.status(500).json({ error: "آدرس سرور مرکزی روی سرور تنظیم نشده است." });
+      return res.status(503).json({
+        error: "دیتابیس هنوز در متغیرهای محیطی (Secrets) تنظیم نشده است. لطفاً DATABASE_URL را اضافه کنید.",
+      });
     }
     const rawSuffix = req.originalUrl.replace(/^\/api\/proxy/, "");
     // Ensure suffix starts with "/" or "?" or is empty to prevent authority manipulation
@@ -1420,9 +1445,18 @@ ${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : 
     if (lanUrls.length > 0) {
       lanUrls.forEach((u) => console.log(`Intranet: ${u}`));
     }
-    console.log(`API:      ${apiBaseUrl}${enableProxy ? " (via /api/proxy)" : ""}`);
+    console.log(`Backend:  ${isMysqlConfigured() ? "Direct MySQL (DATABASE_URL)" : "Server Proxy"}`);
     console.log(`Data Dir: ${dataDir}`);
     console.log("=====================================================");
+    if (isMysqlConfigured()) {
+      ensureAllMysqlTables()
+        .then((res) => {
+          console.log(`MySQL App Tables Ready: ${res.total} tables verified.`);
+        })
+        .catch((err) => {
+          console.error("MySQL App Tables initialization error:", err?.code || err?.message);
+        });
+    }
   });
 
   const handleShutdown = () => {

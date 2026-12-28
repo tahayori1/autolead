@@ -9,6 +9,7 @@ import {
     KaranehShareConfig,
     CommissionPayoutAdjustmentItem
 } from '../types';
+import { syncCollectionToMysql, syncSingleItemToMysql } from './mysqlAppStoreClient';
 
 export const DEFAULT_KARANEH_SHARES: KaranehShareConfig[] = [
     { id: 'kr-1', recipientName: 'خانم زارع', mode: 'PERCENT', percent: 0.25 },
@@ -1429,7 +1430,9 @@ export function getCommissionSettings(): CommissionSettings {
 export function saveCommissionSettings(settings: CommissionSettings): void {
     try {
         if (typeof localStorage === 'undefined') return;
-        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify({ ...settings, settingsVersion: 2 }));
+        const payload = { ...settings, settingsVersion: 2 };
+        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(payload));
+        syncSingleItemToMysql('commission_settings', { ...payload, id: 'default' });
     } catch (e) {
         console.error('Failed to save commission settings', e);
     }
@@ -1461,6 +1464,7 @@ export function saveCommissionDeals(deals: CommissionDeal[]): void {
     try {
         if (typeof localStorage === 'undefined') return;
         localStorage.setItem(STORAGE_KEY_DEALS, JSON.stringify(deals));
+        syncCollectionToMysql('commission_deals', deals);
     } catch (e) {
         console.error('Failed to save commission deals', e);
     }
@@ -1486,6 +1490,7 @@ export function saveCommissionPeriods(periods: CommissionPeriod[]): void {
     try {
         if (typeof localStorage === 'undefined') return;
         localStorage.setItem(STORAGE_KEY_PERIODS, JSON.stringify(periods));
+        syncCollectionToMysql('commission_periods', periods);
     } catch (e) {
         console.error('Failed to save commission periods', e);
     }
@@ -1511,6 +1516,7 @@ export function saveCarYardItems(items: CarYardItem[]): void {
     try {
         if (typeof localStorage === 'undefined') return;
         localStorage.setItem(STORAGE_KEY_YARD, JSON.stringify(items));
+        syncCollectionToMysql('commission_car_yard', items);
     } catch (e) {
         console.error('Failed to save car yard items', e);
     }

@@ -3,6 +3,7 @@ import type {
     DocumentPrintDesignSettings,
     PrintDesignVariant
 } from '../types/printDesign';
+import { syncSingleItemToMysql } from './mysqlAppStoreClient';
 
 const STORAGE_KEY_PREFIX = 'hk_print_design_settings_v2_';
 
@@ -282,6 +283,7 @@ export const savePrintDesign = (
 ): void => {
     try {
         localStorage.setItem(`${STORAGE_KEY_PREFIX}${variant}`, JSON.stringify(settings));
+        syncSingleItemToMysql('print_design_settings', { ...settings, variant });
     } catch {
         // ignore storage quota errors
     }

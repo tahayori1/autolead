@@ -1,6 +1,7 @@
 import type { BankLetter, SavedBankAccount } from '../types/bankLetter';
 import { formatCurrencyWithCommas, numberToPersianWords, toPersianDigits, validateIranianSheba } from './bankLetterValidation';
 import { getApiBaseUrl } from '../utils/runtimeConfig';
+import { syncCollectionToMysql } from './mysqlAppStoreClient';
 
 const BANK_LETTERS_STORAGE_KEY = 'autolead_bank_letters_v1';
 const SAVED_ACCOUNTS_STORAGE_KEY = 'autolead_saved_bank_accounts_v1';
@@ -136,6 +137,7 @@ export function getSavedBankAccounts(): SavedBankAccount[] {
 export function saveSavedBankAccounts(accounts: SavedBankAccount[]): void {
     try {
         localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
+        syncCollectionToMysql('saved_bank_accounts', accounts);
     } catch (e) {
         console.warn('Error saving bank accounts to localStorage:', e);
     }
@@ -203,6 +205,7 @@ export function getSavedBankLetters(): BankLetter[] {
 export function saveStoredBankLetters(letters: BankLetter[]): void {
     try {
         localStorage.setItem(BANK_LETTERS_STORAGE_KEY, JSON.stringify(letters));
+        syncCollectionToMysql('bank_letters', letters);
     } catch (e) {
         console.warn('Error saving bank letters to localStorage:', e);
     }

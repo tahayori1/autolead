@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { getHiddenMenuItems, MANDATORY_MENU_ITEMS } from './utils/menuConfig';
+import { hydrateAllAppStoresFromMysql, resetMysqlHydrationState } from './services/mysqlAppStoreClient';
 
 import { Wallet, Clock, Sparkles, Layers, Phone, Info, Boxes, RefreshCw, FileText, Megaphone, Landmark, Bot, Store, Car, FileSpreadsheet, Compass, MessageSquare, Globe, Network, ClipboardCheck } from 'lucide-react';
 import HomePage from './pages/HomePage';
@@ -252,6 +253,9 @@ const App: React.FC = () => {
                 })
                 .catch(err => console.error("Failed to load profile", err));
 
+            // Hydrate all section stores from MySQL (SMS, GSC, Marketing Strategy, Commission, Org Chart, Activities, Tickets, Prefs, Leasing, Documents/Contracts)
+            void hydrateAllAppStoresFromMysql();
+
             // 1. Send initial pulse on app open / auth
             sendLiveHeartbeatPulse('ورود به داشبورد و باز کردن سامانه');
 
@@ -291,6 +295,7 @@ const App: React.FC = () => {
             };
         } else {
             setCurrentUser(null);
+            resetMysqlHydrationState();
         }
     }, [isAuthenticated]);
     

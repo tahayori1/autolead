@@ -35,6 +35,7 @@ import {
     exportPreContractToWord,
     exportRemittanceApprovalToWord
 } from './wordExportService';
+import { deleteSingleItemFromMysql, syncSingleItemToMysql } from './mysqlAppStoreClient';
 
 const DOSSIER_STORAGE_KEY = 'autolead_document_dossiers_v1';
 
@@ -230,6 +231,7 @@ export function saveOrUpdateDocumentDossier(dossier: DocumentDossier): DocumentD
 
     try {
         localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(updated));
+        syncSingleItemToMysql('document_dossiers', toSave);
     } catch (e) {
         console.warn('Error saving document dossiers to localStorage:', e);
     }
@@ -240,6 +242,7 @@ export function deleteDocumentDossier(id: string): DocumentDossier[] {
     const updated = getSavedDocumentDossiers().filter((d) => d.id !== id);
     try {
         localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(updated));
+        deleteSingleItemFromMysql('document_dossiers', id);
     } catch (e) {
         console.warn('Error deleting document dossier:', e);
     }

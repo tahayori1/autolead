@@ -5,6 +5,7 @@ import type {
     GscMetricRow,
     GscReportUpload,
 } from '../types';
+import { syncCollectionToMysql } from '../services/mysqlAppStoreClient';
 
 export const GSC_REPORTS_UPDATED_EVENT = 'gsc_reports_updated_event';
 const STORAGE_KEY = 'autolead_gsc_reports_v1';
@@ -87,6 +88,7 @@ export const getGscReports = (): GscReportUpload[] => {
 export const saveGscReports = (reports: GscReportUpload[]): void => {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(reports));
+        syncCollectionToMysql('gsc_reports', reports);
         window.dispatchEvent(new Event(GSC_REPORTS_UPDATED_EVENT));
     } catch (e) {
         console.error('Failed to save GSC reports', e);
@@ -117,6 +119,7 @@ export const deleteGscReport = (id: string): void => {
 export const clearAllGscReports = (): void => {
     try {
         localStorage.removeItem(STORAGE_KEY);
+        syncCollectionToMysql('gsc_reports', [], true);
         window.dispatchEvent(new Event(GSC_REPORTS_UPDATED_EVENT));
     } catch (e) {
         console.error('Failed to clear GSC reports', e);

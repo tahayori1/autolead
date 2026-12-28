@@ -5,6 +5,7 @@ import type {
     StaffUser,
 } from '../types';
 import { parseFlexibleDateMs, toEnglishDigits } from './customerCallAnalytics';
+import { deleteSingleItemFromMysql, syncSingleItemToMysql } from '../services/mysqlAppStoreClient';
 
 const TICKETS_STORAGE_KEY = 'autolead_crm_requests_complaints_v1';
 export const CRM_TICKETS_UPDATED_EVENT = 'autolead_crm_tickets_updated';
@@ -46,6 +47,7 @@ export const saveCustomerTicket = (ticket: CustomerRequestComplaint): CustomerRe
     const next = idx >= 0 ? list.map((t) => (t.id === ticket.id ? ticket : t)) : [ticket, ...list];
     try {
         localStorage.setItem(TICKETS_STORAGE_KEY, JSON.stringify(next));
+        syncSingleItemToMysql('customer_requests_tickets', ticket);
         emitTicketsUpdated();
     } catch (e) {
         console.error('Failed saving customer ticket:', e);
@@ -57,6 +59,7 @@ export const deleteCustomerTicket = (id: string): CustomerRequestComplaint[] => 
     const next = getCustomerTickets().filter((t) => t.id !== id);
     try {
         localStorage.setItem(TICKETS_STORAGE_KEY, JSON.stringify(next));
+        deleteSingleItemFromMysql('customer_requests_tickets', id);
         emitTicketsUpdated();
     } catch (e) {
         console.error('Failed deleting customer ticket:', e);

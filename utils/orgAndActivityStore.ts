@@ -1,4 +1,5 @@
 import { db } from '../services/db';
+import { syncCollectionToMysql } from '../services/mysqlAppStoreClient';
 import type {
     ActivityLogEntry,
     ActivityProject,
@@ -512,6 +513,7 @@ export const loadOrgNodes = async (): Promise<OrgChartNode[]> => {
 
 export const saveAllOrgNodes = async (nodes: OrgChartNode[]): Promise<void> => {
     writeLs(LS_KEYS.ORG_NODES, nodes);
+    syncCollectionToMysql('org_chart_nodes', nodes);
     try {
         await db.orgNodes.clear();
         if (nodes.length > 0) {
@@ -990,6 +992,7 @@ export const loadActivityProjects = async (): Promise<ActivityProject[]> => {
 
 export const saveAllActivityProjects = async (projects: ActivityProject[]): Promise<void> => {
     writeLs(LS_KEYS.PROJECTS, projects);
+    syncCollectionToMysql('activity_projects', projects);
     try {
         await db.activityProjects.clear();
         if (projects.length > 0) await db.activityProjects.bulkPut(projects);
@@ -1018,6 +1021,7 @@ export const loadActivityTasks = async (): Promise<ActivityTask[]> => {
 
 export const saveAllActivityTasks = async (tasks: ActivityTask[]): Promise<void> => {
     writeLs(LS_KEYS.TASKS, tasks);
+    syncCollectionToMysql('activity_tasks', tasks);
     try {
         await db.activityTasks.clear();
         if (tasks.length > 0) await db.activityTasks.bulkPut(tasks);
@@ -1046,6 +1050,7 @@ export const loadActivityLogs = async (): Promise<ActivityLogEntry[]> => {
 
 export const saveAllActivityLogs = async (logs: ActivityLogEntry[]): Promise<void> => {
     writeLs(LS_KEYS.LOGS, logs);
+    syncCollectionToMysql('activity_logs', logs);
     try {
         await db.activityLogs.clear();
         if (logs.length > 0) await db.activityLogs.bulkPut(logs);

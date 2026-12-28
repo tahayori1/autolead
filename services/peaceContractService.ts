@@ -5,6 +5,7 @@ import {
     toPersianDigits 
 } from './bankLetterValidation';
 import { getApiBaseUrl } from '../utils/runtimeConfig';
+import { syncCollectionToMysql } from './mysqlAppStoreClient';
 
 const API_BASE_URL = getApiBaseUrl();
 const PEACE_CONTRACTS_STORAGE_KEY = 'autolead_car_peace_contracts_v1';
@@ -76,6 +77,7 @@ export function getSavedPeaceContracts(): CarPeaceContract[] {
 export function saveStoredPeaceContracts(contracts: CarPeaceContract[]): void {
     try {
         localStorage.setItem(PEACE_CONTRACTS_STORAGE_KEY, JSON.stringify(contracts));
+        syncCollectionToMysql('car_peace_contracts', contracts);
     } catch (e) {
         console.warn('Error saving peace contracts to storage:', e);
     }
