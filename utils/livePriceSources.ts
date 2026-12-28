@@ -111,8 +111,23 @@ const saveStoredBuckets = (map: StoredPricesMap): void => {
     }
 };
 
+let snapshotBySourceCache: Map<string, ScrapedCarPrice[]> | null = null;
+
+const getSnapshotBySource = (): Map<string, ScrapedCarPrice[]> => {
+    if (snapshotBySourceCache) return snapshotBySourceCache;
+    const map = new Map<string, ScrapedCarPrice[]>();
+    for (const p of LIVE_PRICE_SOURCES_SNAPSHOT) {
+        const list = map.get(p.source_name);
+        if (list) list.push(p);
+        else map.set(p.source_name, [p]);
+    }
+    snapshotBySourceCache = map;
+    return map;
+};
+
 export const getEffectiveLiveSourcePrices = (): ScrapedCarPrice[] => {
     const buckets = loadStoredBuckets();
+    const snapshotBySource = getSnapshotBySource();
     const out: ScrapedCarPrice[] = [];
 
     for (const meta of PRICE_SOURCES_REGISTRY) {
@@ -120,11 +135,8 @@ export const getEffectiveLiveSourcePrices = (): ScrapedCarPrice[] => {
         if (stored && Array.isArray(stored.items) && stored.items.length > 0) {
             out.push(...stored.items);
         } else {
-            out.push(
-                ...LIVE_PRICE_SOURCES_SNAPSHOT.filter(
-                    (p) => p.source_name === meta.sourceName
-                )
-            );
+            const fallback = snapshotBySource.get(meta.sourceName);
+            if (fallback) out.push(...fallback);
         }
     }
 

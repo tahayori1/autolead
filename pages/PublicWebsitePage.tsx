@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
     getCarCatalogWithCacheInfo,
     getPublicCarPrices,
@@ -194,8 +194,10 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [inventorySaleType, setInventorySaleType] = useState('all');
 
     const [priceSearch, setPriceSearch] = useState('');
+    const deferredPriceSearch = useDeferredValue(priceSearch);
     const [priceSection, setPriceSection] = useState<'board' | 'stats' | 'official' | 'sources'>('board');
     const [priceBrandFilter, setPriceBrandFilter] = useState('all');
+    const [priceVisibleLimit, setPriceVisibleLimit] = useState(40);
     const [expandedBoardRowId, setExpandedBoardRowId] = useState<string | null>(null);
     const [liveSyncTick, setLiveSyncTick] = useState(0);
     const [syncingLivePrices, setSyncingLivePrices] = useState(false);
@@ -206,6 +208,10 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [selectedBrand, setSelectedBrand] = useState('all');
     const [selectedCarModal, setSelectedCarModal] = useState<Car | null>(null);
     const catalogDeepLinkHandledRef = useRef(false);
+
+    useEffect(() => {
+        setPriceVisibleLimit(40);
+    }, [deferredPriceSearch, priceBrandFilter, priceSection]);
 
     const loadAllData = useCallback(async (isInitial = false) => {
         if (isInitial) {
@@ -414,27 +420,65 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         [effectiveScrapedPrices]
     );
 
-    const findOfficialFactoryToman = useCallback(
-        (modelName: string, quotes?: Array<{ status?: string; priceToman: number }>): number => {
-            const target = normalizeFa(modelName);
-            if (target) {
-                const official =
-                    carPrices.find((p) => normalizeFa(p.car_model) === target) ||
-                    carPrices.find((p) => {
-                        const n = normalizeFa(p.car_model);
-                        return n && (n.includes(target) || target.includes(n));
-                    });
-                if (official?.factory_price && official.factory_price > 0) {
-                    return official.factory_price >= 1_000_000_000
-                        ? Math.round(official.factory_price / 10)
-                        : Math.round(official.factory_price);
-                }
-            }
-            const factoryQuote = quotes?.find((q) => q.status === 'کارخانه' && q.priceToman > 0);
-            return factoryQuote?.priceToman || 0;
-        },
-        [carPrices]
+    // Pre-normalized indexes so row/card lookups never re-run regex normalizeFa() on every render
+    const officialPriceIndex = useMemo(() => {
+        const list = carPrices.map((item) => ({
+            item,
+            norm: normalizeFa(item.car_model),
+            factoryToman:
+                item.factory_price && item.factory_price > 0
+                    ? item.factory_price >= 1_000_000_000
+                        ? Math.round(item.factory_price / 10)
+                        : Math.round(item.factory_price)
+                    : 0,
+        }));
+        const exact = new Map<string, (typeof list)[number]>();
+        for (const entry of list) {
+            if (entry.norm && !exact.has(entry.norm)) exact.set(entry.norm, entry);
+        }
+        return { list, exact };
+    }, [carPrices]);
+
+    const priceStatsIndex = useMemo(() => {
+        const list = priceStats.map((item) => ({ item, norm: normalizeFa(item.model_name) }));
+        const exact = new Map<string, CarPriceStats>();
+        for (const entry of list) {
+            if (entry.norm && !exact.has(entry.norm)) exact.set(entry.norm, entry.item);
+        }
+        return { list, exact };
+    }, [priceStats]);
+
+    const boardSearchIndex = useMemo(
+        () =>
+            mergedMarketBoard.map((g) => ({
+                group: g,
+                normName: normalizeFa(g.displayName),
+                // searchTokens is already normalized by carPriceMerger; append normalized displayName/brand once
+                haystack: `${normalizeFa(g.displayName)} ${normalizeFa(g.brand)} ${g.searchTokens}`,
+                factoryToman: (() => {
+                    const norm = normalizeFa(g.displayName);
+                    if (norm) {
+                        const hit =
+                            officialPriceIndex.exact.get(norm) ||
+                            officialPriceIndex.list.find(
+                                (e) => e.norm && (e.norm.includes(norm) || norm.includes(e.norm))
+                            );
+                        if (hit && hit.factoryToman > 0) return hit.factoryToman;
+                    }
+                    const factoryQuote = g.allQuotes.find((q) => q.status === 'کارخانه' && q.priceToman > 0);
+                    return factoryQuote?.priceToman || 0;
+                })(),
+            })),
+        [mergedMarketBoard, officialPriceIndex]
     );
+
+    const boardFactoryById = useMemo(() => {
+        const map = new Map<string, number>();
+        for (const entry of boardSearchIndex) {
+            map.set(entry.group.id, entry.factoryToman);
+        }
+        return map;
+    }, [boardSearchIndex]);
 
     const boardBrands = useMemo(() => {
         const set = new Set<string>();
@@ -458,32 +502,54 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         return times[0] || '';
     }, [sourceSyncStatuses]);
 
-    // Match helper: finds best price info for any car model name (consults unified AutoLead board first)
-    const getMatchedPriceInfo = useCallback(
-        (modelName: string): {
-            label: string | null;
-            marketPriceLabel: string | null;
-            factoryPriceLabel: string | null;
-            statsRangeLabel: string | null;
-        } => {
+    // Pre-cached price info resolver (O(1) per card after first lookup)
+    const getMatchedPriceInfo = useMemo(() => {
+        const cache = new Map<
+            string,
+            {
+                label: string | null;
+                marketPriceLabel: string | null;
+                factoryPriceLabel: string | null;
+                statsRangeLabel: string | null;
+            }
+        >();
+        const boardExact = new Map<string, (typeof boardSearchIndex)[number]>();
+        for (const entry of boardSearchIndex) {
+            if (entry.normName && !boardExact.has(entry.normName)) {
+                boardExact.set(entry.normName, entry);
+            }
+        }
+
+        return (modelName: string) => {
+            const cached = cache.get(modelName);
+            if (cached) return cached;
+
             const target = normalizeFa(modelName);
             if (!target) {
-                return { label: null, marketPriceLabel: null, factoryPriceLabel: null, statsRangeLabel: null };
+                const empty = { label: null, marketPriceLabel: null, factoryPriceLabel: null, statsRangeLabel: null };
+                cache.set(modelName, empty);
+                return empty;
             }
 
-            const findBest = <T,>(items: T[], getName: (item: T) => string): T | undefined => {
-                const exact = items.find((item) => normalizeFa(getName(item)) === target);
-                if (exact) return exact;
-                return items.find((item) => {
-                    const n = normalizeFa(getName(item));
-                    return n && (n.includes(target) || target.includes(n));
-                });
-            };
+            const boardEntry =
+                boardExact.get(target) ||
+                boardSearchIndex.find(
+                    (e) => e.normName && (e.normName.includes(target) || target.includes(e.normName))
+                );
+            const boardMatch = boardEntry?.group;
 
-            const boardMatch = findBest(mergedMarketBoard, (g) => g.displayName);
-            const official = findBest(carPrices, (p) => p.car_model);
-            const stat = findBest(priceStats, (s) => s.model_name);
-            const scraped = findBest(effectiveScrapedPrices, (s) => s.model_name);
+            const officialEntry =
+                officialPriceIndex.exact.get(target) ||
+                officialPriceIndex.list.find(
+                    (e) => e.norm && (e.norm.includes(target) || target.includes(e.norm))
+                );
+            const official = officialEntry?.item;
+
+            const stat =
+                priceStatsIndex.exact.get(target) ||
+                priceStatsIndex.list.find(
+                    (e) => e.norm && (e.norm.includes(target) || target.includes(e.norm))
+                )?.item;
 
             const boardRefToman = boardMatch ? boardMatch.medianToman || boardMatch.avgToman || boardMatch.minToman : 0;
 
@@ -493,11 +559,9 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                 ? formatCurrencyValue(official.market_price)
                 : stat?.average
                 ? formatTomanFromRial(stat.average)
-                : scraped?.price_rial
-                ? formatTomanFromRial(scraped.price_rial)
-                : scraped?.price_text || null;
+                : null;
 
-            const factoryToman = findOfficialFactoryToman(modelName, boardMatch?.allQuotes);
+            const factoryToman = boardEntry?.factoryToman || officialEntry?.factoryToman || 0;
             const factoryPriceLabel = factoryToman > 0
                 ? formatTomanFull(factoryToman)
                 : official?.factory_price
@@ -511,15 +575,16 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                     ? `${Math.round(stat.minimum / 10).toLocaleString('fa-IR')} تا ${Math.round(stat.maximum / 10).toLocaleString('fa-IR')} تومان`
                     : null;
 
-            return {
+            const result = {
                 label: marketPriceLabel || factoryPriceLabel,
                 marketPriceLabel,
                 factoryPriceLabel,
                 statsRangeLabel,
             };
-        },
-        [mergedMarketBoard, carPrices, priceStats, effectiveScrapedPrices, findOfficialFactoryToman]
-    );
+            cache.set(modelName, result);
+            return result;
+        };
+    }, [boardSearchIndex, officialPriceIndex, priceStatsIndex]);
 
     const displayCars = useMemo(
         () =>
@@ -649,37 +714,42 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     }, [displayCars, catalogSearch, selectedBrand]);
 
     const filteredMergedBoard = useMemo(() => {
-        const q = normalizeFa(priceSearch);
+        if (activeTab !== 'prices' || priceSection !== 'board') return [];
+        const q = normalizeFa(deferredPriceSearch);
         const terms = q ? q.split(' ').filter(Boolean) : [];
-        return mergedMarketBoard.filter((g) => {
-            if (priceBrandFilter !== 'all' && g.brand !== priceBrandFilter) return false;
-            if (terms.length === 0) return true;
-            const hay = normalizeFa(`${g.displayName} ${g.brand} ${g.searchTokens}`);
-            return terms.every((t) => hay.includes(t));
-        });
-    }, [mergedMarketBoard, priceSearch, priceBrandFilter]);
+        return boardSearchIndex
+            .filter(({ group: g, haystack }) => {
+                if (priceBrandFilter !== 'all' && g.brand !== priceBrandFilter) return false;
+                if (terms.length === 0) return true;
+                return terms.every((t) => haystack.includes(t));
+            })
+            .map((e) => e.group);
+    }, [activeTab, priceSection, boardSearchIndex, deferredPriceSearch, priceBrandFilter]);
 
     const filteredStats = useMemo(() => {
-        const q = normalizeFa(priceSearch);
+        if (activeTab !== 'prices' || priceSection !== 'stats') return [];
+        const q = normalizeFa(deferredPriceSearch);
         const list = q ? priceStats.filter((s) => normalizeFa(s.model_name).includes(q)) : priceStats;
         return sortByBrandPriority(list, (s) => s.model_name);
-    }, [priceStats, priceSearch]);
+    }, [activeTab, priceSection, priceStats, deferredPriceSearch]);
 
     const filteredOfficialPrices = useMemo(() => {
-        const q = normalizeFa(priceSearch);
+        if (activeTab !== 'prices' || priceSection !== 'official') return [];
+        const q = normalizeFa(deferredPriceSearch);
         const list = q
             ? carPrices.filter((p) => normalizeFa(`${p.car_model} ${p.price_date}`).includes(q))
             : carPrices;
         return sortByBrandPriority(list, (p) => p.car_model);
-    }, [carPrices, priceSearch]);
+    }, [activeTab, priceSection, carPrices, deferredPriceSearch]);
 
     const filteredScrapedPrices = useMemo(() => {
-        const q = normalizeFa(priceSearch);
+        if (activeTab !== 'prices' || priceSection !== 'sources') return [];
+        const q = normalizeFa(deferredPriceSearch);
         const list = q
             ? effectiveScrapedPrices.filter((p) => normalizeFa(`${p.model_name} ${p.source_name}`).includes(q))
             : effectiveScrapedPrices;
         return sortByBrandPriority(list, (p) => p.model_name);
-    }, [effectiveScrapedPrices, priceSearch]);
+    }, [activeTab, priceSection, effectiveScrapedPrices, deferredPriceSearch]);
 
     const navigateTab = (tab: PublicTab) => {
         setActiveTab(tab);
@@ -1157,7 +1227,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                                     {mergedMarketBoard.length > 0 ? (
                                                         mergedMarketBoard.slice(0, 10).map((row) => {
-                                                            const factoryToman = findOfficialFactoryToman(row.displayName, row.allQuotes);
+                                                            const factoryToman = boardFactoryById.get(row.id) || 0;
                                                             const refToman = row.medianToman || row.avgToman || row.minToman;
                                                             return (
                                                                 <tr
@@ -1535,9 +1605,9 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                                     {filteredMergedBoard.length > 0 ? (
-                                                        filteredMergedBoard.map((row) => {
+                                                        filteredMergedBoard.slice(0, priceVisibleLimit).map((row) => {
                                                             const isExpanded = expandedBoardRowId === row.id;
-                                                            const factoryToman = findOfficialFactoryToman(row.displayName, row.allQuotes);
+                                                            const factoryToman = boardFactoryById.get(row.id) || 0;
                                                             const refToman = row.medianToman || row.avgToman || row.minToman;
                                                             return (
                                                                 <React.Fragment key={row.id}>
@@ -1630,7 +1700,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                                     {filteredStats.length > 0 ? (
-                                                        filteredStats.map((s) => (
+                                                        filteredStats.slice(0, priceVisibleLimit).map((s) => (
                                                             <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                                                                 <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{s.model_name}</td>
                                                                 <td className="px-4 py-3 text-emerald-700 dark:text-emerald-400 font-semibold">{formatTomanFromRial(s.minimum)}</td>
@@ -1661,7 +1731,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                                     {filteredOfficialPrices.length > 0 ? (
-                                                        filteredOfficialPrices.map((p) => (
+                                                        filteredOfficialPrices.slice(0, priceVisibleLimit).map((p) => (
                                                             <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                                                                 <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{p.car_model}</td>
                                                                 <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{p.price_date || '—'}</td>
@@ -1692,7 +1762,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                                     {filteredScrapedPrices.length > 0 ? (
-                                                        filteredScrapedPrices.slice(0, 200).map((p) => (
+                                                        filteredScrapedPrices.slice(0, priceVisibleLimit).map((p) => (
                                                             <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                                                                 <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{p.model_name}</td>
                                                                 <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{p.source_name}</td>
@@ -1713,6 +1783,32 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                             </table>
                                         )}
                                     </div>
+                                    {(() => {
+                                        const totalActive =
+                                            priceSection === 'board'
+                                                ? filteredMergedBoard.length
+                                                : priceSection === 'stats'
+                                                ? filteredStats.length
+                                                : priceSection === 'official'
+                                                ? filteredOfficialPrices.length
+                                                : filteredScrapedPrices.length;
+                                        if (totalActive <= priceVisibleLimit) return null;
+                                        const remaining = totalActive - priceVisibleLimit;
+                                        return (
+                                            <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                                <span className="text-slate-500 dark:text-slate-400">
+                                                    نمایش {priceVisibleLimit.toLocaleString('fa-IR')} مورد از {totalActive.toLocaleString('fa-IR')} ردیف
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPriceVisibleLimit((prev) => prev + 40)}
+                                                    className="px-4 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold transition"
+                                                >
+                                                    نمایش {Math.min(40, remaining).toLocaleString('fa-IR')} مورد بیشتر
+                                                </button>
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
                             </div>
                         )}
