@@ -2204,7 +2204,7 @@ export const submitPublicSurveyJournal = async (payload: {
     };
 
     const response = await fetchWithTimeout(
-        JOURNALS_URL,
+        `${API_BASE_URL}/public/survey`,
         {
             method: 'POST',
             headers,
@@ -2740,12 +2740,12 @@ export const getCarPriceStats = async (): Promise<CarPriceStats[]> => {
         return [];
     }
     return data.map((item: any, index: number) => ({
-        id: index, // Synthetic ID for React keys
+        id: item.id ?? index,
         model_name: item.model_name,
-        minimum: item.min_price || 0,
-        maximum: item.max_price || 0,
-        average: parseFloat(item.avg_price) || 0,
-        computed_at: new Date().toISOString(), // This is in the type but not the API
+        minimum: Number(item.min_price ?? item.minimum ?? 0),
+        maximum: Number(item.max_price ?? item.maximum ?? 0),
+        average: Number(parseFloat(item.avg_price ?? item.average ?? 0)) || 0,
+        computed_at: item.computed_at || new Date().toISOString(),
     }));
 };
 

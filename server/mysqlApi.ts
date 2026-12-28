@@ -69,6 +69,7 @@ const REPORT_INDEX_SPECS: ReadonlyArray<{ table: string; indexName: string; colu
   { table: "crm_meetings", indexName: "idx_meetings_cust", column: "customer_id" },
   { table: "crm_meetings", indexName: "idx_meetings_date", column: "meeting_date" },
   { table: "CarOrders", indexName: "idx_carorders_status", column: "status" },
+  { table: "price_quotes", indexName: "idx_pricequotes_captured", column: "captured_at" },
 ];
 
 const ensureReportIndexes = async (db: Pool): Promise<string[]> => {
@@ -1247,21 +1248,69 @@ export const createMysqlApiRouter = (): express.Router => {
       return cachedLatestQuotes.rows;
     }
     const db = getPool();
-    // Read latest batch per source efficiently instead of scanning all 211k rows
-    const [rows] = await db.query<RowDataPacket[]>(`
+    // Fast PK range scan over recent quotes instead of full 211k-row scan
+    const [maxRows] = await db.query<RowDataPacket[]>("SELECT MAX(id) AS max_id FROM price_quotes");
+    const maxId = Number(maxRows[0]?.max_id || 0);
+    const minScanId = Math.max(1, maxId - 45000);
+    const [rows] = await db.execute<RowDataPacket[]>(`
       SELECT q.id, q.source_name, q.model_name, q.price_text, q.price_rial, q.status, q.captured_at
       FROM price_quotes q
       INNER JOIN (
         SELECT source_name, model_name, MAX(id) AS max_id
         FROM price_quotes
-        WHERE captured_at >= DATE_SUB(NOW(), INTERVAL 90 DAY)
+        WHERE id >= ?
         GROUP BY source_name, model_name
         LIMIT 3000
       ) latest ON q.id = latest.max_id
       ORDER BY q.captured_at DESC
-    `);
+    `, [minScanId]);
     cachedLatestQuotes = { ts: Date.now(), rows };
     return rows;
+  };
+
+  const buildPriceStatsFromQuotes = async (): Promise<Array<{
+    id: number;
+    model_name: string;
+    minimum: number;
+    maximum: number;
+    average: number;
+    min_price: number;
+    max_price: number;
+    avg_price: number;
+    computed_at: string;
+  }>> => {
+    const quotes = await fetchLatestPriceQuotes();
+    const byModel = new Map<string, { vals: number[]; latestAt: string }>();
+    for (const q of quotes) {
+      const val = Number(q.price_rial || 0);
+      const model = String(q.model_name || "").trim();
+      if (!model || val <= 0) continue;
+      const capAt = q.captured_at ? new Date(q.captured_at).toISOString() : new Date().toISOString();
+      const entry = byModel.get(model);
+      if (entry) {
+        entry.vals.push(val);
+        if (capAt > entry.latestAt) entry.latestAt = capAt;
+      } else {
+        byModel.set(model, { vals: [val], latestAt: capAt });
+      }
+    }
+    let idx = 1;
+    return Array.from(byModel.entries()).map(([model_name, { vals, latestAt }]) => {
+      const minimum = Math.min(...vals);
+      const maximum = Math.max(...vals);
+      const average = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+      return {
+        id: idx++,
+        model_name,
+        minimum,
+        maximum,
+        average,
+        min_price: minimum,
+        max_price: maximum,
+        avg_price: average,
+        computed_at: latestAt,
+      };
+    });
   };
 
   router.get(
@@ -1275,12 +1324,22 @@ export const createMysqlApiRouter = (): express.Router => {
   router.get(
     "/prices",
     asyncHandler(async (_req, res) => {
-      // Return empty or synthesized official prices from price_stats_snapshot if available
       const db = getPool();
       const [rows] = await db.query<RowDataPacket[]>(
         "SELECT id, model_name AS car_model, minimum AS factory_price, average AS market_price, computed_at AS price_date FROM price_stats_snapshot ORDER BY id DESC LIMIT 500"
       );
-      res.json(rows);
+      if (rows.length > 0) return res.json(rows);
+      // Fallback: synthesize official/market board rows from latest live MySQL quotes
+      const stats = await buildPriceStatsFromQuotes();
+      res.json(
+        stats.map((s) => ({
+          id: s.id,
+          car_model: s.model_name,
+          factory_price: s.minimum,
+          market_price: s.average,
+          price_date: s.computed_at,
+        }))
+      );
     })
   );
 
@@ -1291,26 +1350,17 @@ export const createMysqlApiRouter = (): express.Router => {
       const [snap] = await db.query<RowDataPacket[]>(
         "SELECT id, model_name, minimum, maximum, average, computed_at FROM price_stats_snapshot ORDER BY id DESC LIMIT 500"
       );
-      if (snap.length > 0) return res.json(snap);
-      // Compute compact stats from cached latest quotes when snapshot table is empty
-      const quotes = await fetchLatestPriceQuotes();
-      const byModel = new Map<string, number[]>();
-      for (const q of quotes) {
-        const val = Number(q.price_rial || 0);
-        const model = String(q.model_name || "").trim();
-        if (!model || val <= 0) continue;
-        const arr = byModel.get(model);
-        if (arr) arr.push(val);
-        else byModel.set(model, [val]);
+      if (snap.length > 0) {
+        return res.json(
+          snap.map((r) => ({
+            ...r,
+            min_price: Number(r.minimum || 0),
+            max_price: Number(r.maximum || 0),
+            avg_price: Number(r.average || 0),
+          }))
+        );
       }
-      let idx = 1;
-      const computed = Array.from(byModel.entries()).map(([model_name, vals]) => ({
-        id: idx++,
-        model_name,
-        minimum: Math.min(...vals),
-        maximum: Math.max(...vals),
-        average: Math.round(vals.reduce((a, b) => a + b, 0) / vals.length),
-      }));
+      const computed = await buildPriceStatsFromQuotes();
       res.json(computed);
     })
   );
@@ -2233,6 +2283,66 @@ export const createMysqlApiRouter = (): express.Router => {
       const cols = await getTableColumns("crm_call_logs");
       const allowed = Array.from(cols).filter((c) => c !== "id");
       const { row } = await insertRow("crm_call_logs", allowed, req.body, session);
+      res.status(201).json(row);
+    })
+  );
+
+  // Public survey submission endpoint (strictly validated & rate-limited; keeps general /CustomerJournals authenticated)
+  const publicSurveyHits = new Map<string, { count: number; resetAt: number }>();
+  router.post(
+    "/public/survey",
+    asyncHandler(async (req, res) => {
+      const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "anon").split(",")[0].trim();
+      const now = Date.now();
+      const hit = publicSurveyHits.get(ip);
+      if (hit && hit.resetAt > now) {
+        if (hit.count >= 15) {
+          return res.status(429).json({ message: "تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد تلاش کنید." });
+        }
+        hit.count += 1;
+      } else {
+        publicSurveyHits.set(ip, { count: 1, resetAt: now + 60_000 });
+      }
+
+      const tokenId = String(req.body?.surveyTokenId || "").trim().slice(0, 120);
+      const content = String(req.body?.content || "").trim().slice(0, 4000);
+      const author = String(req.body?.author || "نظرسنجی آنلاین مشتری").trim().slice(0, 100);
+      const userIdRaw = Number(req.body?.userId);
+      const userId = Number.isFinite(userIdRaw) && userIdRaw > 0 ? Math.round(userIdRaw) : null;
+      const customerPhone = String(req.body?.customerNumber || req.body?.number || "").trim().slice(0, 32);
+
+      if (!tokenId || !content) {
+        return res.status(400).json({ message: "اطلاعات نظرسنجی ناقص است." });
+      }
+
+      const { row } = await insertRow("customerjournal", COLS.customerJournal, {
+        userId,
+        content,
+        author,
+      });
+
+      // Also persist structured record in crm_survey_submissions
+      const avgMatch = content.match(/میانگین امتیاز:\s*([\d.]+)/);
+      const avgScore = avgMatch ? Number(avgMatch[1]) : null;
+      const db = getPool();
+      try {
+        await db.execute(
+          `INSERT INTO crm_survey_submissions (id, customer_phone, template_kind, average_score, payload_json, created_by, created_by_name, updated_by, updated_by_name)
+           VALUES (?, ?, 'delivery', ?, ?, 'public_survey', ?, 'public_survey', ?)
+           ON DUPLICATE KEY UPDATE average_score = VALUES(average_score), payload_json = VALUES(payload_json), updated_by = 'public_survey'`,
+          [
+            tokenId,
+            customerPhone || null,
+            avgScore !== null && Number.isFinite(avgScore) ? avgScore : null,
+            JSON.stringify({ tid: tokenId, userId, customerPhone, content, averageScore: avgScore, submittedAtIso: new Date().toISOString() }),
+            author,
+            author,
+          ]
+        );
+      } catch {
+        // non-blocking secondary sync
+      }
+
       res.status(201).json(row);
     })
   );
