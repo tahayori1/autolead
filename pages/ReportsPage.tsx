@@ -1,7 +1,11 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
-    getAllCustomerJournals,
+    getAllSurveyJournals,
+    getReportsOverview,
+    getVoipSummary,
+    getUnansweredCallsReport,
+    getMeetingsSummary,
     getTelephonyCallLogs,
     getTelephonyCallLogsBatch,
     getLeadHistory,
@@ -11,6 +15,10 @@ import {
     sendBaleMessage,
     createCustomerJournal,
     updateUser,
+    type ServerReportsOverview,
+    type ServerVoipSummary,
+    type ServerUnansweredCallsReport,
+    type ServerMeetingsSummary,
 } from '../services/api';
 import type { CachedReportsCrmSnapshot } from '../services/db';
 import type {
@@ -173,6 +181,12 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
     const [voipDateFrom, setVoipDateFrom] = useState<string>('');
     const [voipDateTo, setVoipDateTo] = useState<string>('');
     const [isRefreshingJournals, setIsRefreshingJournals] = useState<boolean>(false);
+
+    // Fast server-side aggregated report snapshots across entire MySQL database
+    const [serverOverview, setServerOverview] = useState<ServerReportsOverview | null>(null);
+    const [serverVoipSummary, setServerVoipSummary] = useState<ServerVoipSummary | null>(null);
+    const [serverUnanswered, setServerUnanswered] = useState<ServerUnansweredCallsReport | null>(null);
+    const [serverMeetingsSummary, setServerMeetingsSummary] = useState<ServerMeetingsSummary | null>(null);
 
     // Lead Detail Modal state for opening customer files from VoIP analytics / Call Logs / Surveys / Complaints
     const [isDetailModalOpen, setIsDetailModalOpen] = useState<boolean>(false);
@@ -535,9 +549,28 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    const loadServerAggregates = useCallback(async (forceRefresh = false) => {
+        const ov = await getReportsOverview(forceRefresh).catch(() => null);
+        if (ov) setServerOverview(ov);
+        const mtg = await getMeetingsSummary({ forceRefresh }).catch(() => null);
+        if (mtg) setServerMeetingsSummary(mtg);
+        const voip = await getVoipSummary({ forceRefresh }).catch(() => null);
+        if (voip) setServerVoipSummary(voip);
+        const missed = await getUnansweredCallsReport({ forceRefresh, limit: 250 }).catch(() => null);
+        if (missed) setServerUnanswered(missed);
+    }, []);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            void loadServerAggregates(false);
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [loadServerAggregates]);
+
     useEffect(() => {
         const handleRefresh = () => {
             runIncrementalSync({ forceFull: false, silent: true });
+            loadServerAggregates(true);
         };
         const handleTicketsUpdated = () => setTicketsRevision((v) => v + 1);
         const handleChannelsUpdated = () => setChannelsRevision((v) => v + 1);
@@ -549,7 +582,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
             window.removeEventListener(CRM_TICKETS_UPDATED_EVENT, handleTicketsUpdated);
             window.removeEventListener(MARKETING_STRATEGY_EVENT, handleChannelsUpdated);
         };
-    }, [runIncrementalSync]);
+    }, [runIncrementalSync, loadServerAggregates]);
 
     const handleTimeRangeChange = (range: TimeRange) => {
         setTimeRange(range);
@@ -997,14 +1030,14 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
     const handleRefreshJournals = useCallback(async () => {
         setIsRefreshingJournals(true);
         try {
-            const journals = await getAllCustomerJournals();
-            setCustomerJournals(journals);
+            const res = await getAllSurveyJournals(true);
+            setCustomerJournals(res.surveys);
             if (crmSnapshotRef.current) {
-                const updatedSnap = { ...crmSnapshotRef.current, customerJournals: journals, updatedAtMs: Date.now() };
+                const updatedSnap = { ...crmSnapshotRef.current, customerJournals: res.surveys, updatedAtMs: Date.now() };
                 crmSnapshotRef.current = updatedSnap;
                 saveReportsCrmSnapshot(updatedSnap);
             }
-            showToast('نتایج نظرسنجی‌ها بروزرسانی شد', 'success');
+            showToast(`${res.totalSurveys.toLocaleString('fa-IR')} نظرسنجی از کل دیتابیس بروزرسانی شد`, 'success');
         } catch {
             showToast('خطا در بروزرسانی نظرسنجی‌ها', 'error');
         } finally {
@@ -1745,6 +1778,37 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
 
             {/* Dedicated VoIP Customer Call Analytics Tab (Moved from CRM) */}
             {activeSubTab === 'voipAnalytics' && (
+                <div className="space-y-4">
+                    {serverVoipSummary && (
+                        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 bg-white dark:bg-slate-800 p-4 rounded-[24px] border border-slate-100 dark:border-slate-700 shadow-sm">
+                            <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30">
+                                <p className="text-[10px] font-bold text-slate-500">کل رکوردهای VoIP دیتابیس</p>
+                                <p className="text-lg font-black font-mono text-sky-700 dark:text-sky-300">{serverVoipSummary.totals.totalLegs.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30">
+                                <p className="text-[10px] font-bold text-slate-500">پاسخ داده شده</p>
+                                <p className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300">{serverVoipSummary.totals.answeredCalls.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30">
+                                <p className="text-[10px] font-bold text-slate-500">بی‌پاسخ</p>
+                                <p className="text-lg font-black font-mono text-rose-700 dark:text-rose-300">{serverVoipSummary.totals.unansweredCalls.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30">
+                                <p className="text-[10px] font-bold text-slate-500">مجموع مکالمه</p>
+                                <p className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-300">{Math.round(serverVoipSummary.totals.totalTalkSeconds / 3600).toLocaleString('fa-IR')} ساعت</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30">
+                                <p className="text-[10px] font-bold text-slate-500">میانگین انتظار</p>
+                                <p className="text-lg font-black font-mono text-amber-700 dark:text-amber-300">{serverVoipSummary.totals.avgWaitSeconds.toLocaleString('fa-IR')} ثانیه</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/50">
+                                <p className="text-[10px] font-bold text-slate-500">ورودی / خروجی</p>
+                                <p className="text-sm font-black font-mono text-slate-700 dark:text-slate-200">
+                                    {serverVoipSummary.totals.inboundCalls.toLocaleString('fa-IR')} / {serverVoipSummary.totals.outboundCalls.toLocaleString('fa-IR')}
+                                </p>
+                            </div>
+                        </div>
+                    )}
                 <CustomerCallAnalyticsPanel
                     users={voipTableUsers}
                     allFilteredUsers={voipScopeUsers}
@@ -1771,6 +1835,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                     onAliasesChanged={() => setAliasRevision((v) => v + 1)}
                     initialViewMode="responders"
                 />
+                </div>
             )}
 
             {/* Global Date Filters Card (shown for general KPIs, analytics, meetings, callLogs) */}
@@ -2508,11 +2573,45 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                         </div>
                     </div>
 
+                    {/* Authoritative Full-DB Summary Cards */}
+                    {serverOverview && (
+                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 bg-gradient-to-l from-indigo-50/70 to-sky-50/50 dark:from-slate-800 dark:to-slate-800/90 p-4 rounded-[24px] border border-indigo-100 dark:border-slate-700">
+                            <div>
+                                <p className="text-[10px] font-bold text-slate-500">کل سرنخ‌های دیتابیس</p>
+                                <p className="text-lg font-black font-mono text-slate-800 dark:text-white">{serverOverview.totals.contacts.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div>
+                                <p className="text-[10px] font-bold text-slate-500">کل تماس‌های ثبت‌شده</p>
+                                <p className="text-lg font-black font-mono text-sky-700 dark:text-sky-300">{serverOverview.totals.callLogs.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div>
+                                <p className="text-[10px] font-bold text-slate-500">تماس پاسخ / بی‌پاسخ</p>
+                                <p className="text-sm font-black font-mono text-emerald-700 dark:text-emerald-300">
+                                    {serverOverview.totals.answeredCalls.toLocaleString('fa-IR')} / <span className="text-rose-600 dark:text-rose-400">{serverOverview.totals.unansweredCalls.toLocaleString('fa-IR')}</span>
+                                </p>
+                            </div>
+                            <div>
+                                <p className="text-[10px] font-bold text-slate-500">کل ملاقات‌ها</p>
+                                <p className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-300">{serverOverview.totals.meetings.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div>
+                                <p className="text-[10px] font-bold text-slate-500">کل سفارش‌ها</p>
+                                <p className="text-lg font-black font-mono text-amber-700 dark:text-amber-300">{serverOverview.totals.orders.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div>
+                                <p className="text-[10px] font-bold text-slate-500">کل نظرسنجی‌های دیتابیس</p>
+                                <p className="text-lg font-black font-mono text-purple-700 dark:text-purple-300">
+                                    {((serverOverview.totals.surveyJournalCount || 0) + serverOverview.totals.surveyResponses).toLocaleString('fa-IR')}
+                                </p>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Summary Cards */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         <StatCard 
                             title={stats.isFiltered ? 'تعداد در بازه انتخابی' : 'کل مشتریان (سرنخ‌ها)'}
-                            value={stats.totalUsers.toLocaleString('fa-IR')}
+                            value={(!stats.isFiltered && serverOverview ? serverOverview.totals.contacts : stats.totalUsers).toLocaleString('fa-IR')}
                             icon={Users}
                             color="bg-blue-500"
                             delay={0.1}
@@ -2810,33 +2909,57 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
             )}
 
             {/* Meetings Tab */}
-            {activeSubTab === 'meetings' && (
+            {activeSubTab === 'meetings' && (() => {
+                const useServerMeetings = !reportsDateRange && Boolean(serverMeetingsSummary);
+                const stageMap = new globalThis.Map<string, number>();
+                if (useServerMeetings && serverMeetingsSummary) {
+                    serverMeetingsSummary.byStage.forEach((s) => stageMap.set(s.label, s.count));
+                } else {
+                    dateFilteredMeetings.forEach((m) => {
+                        const k = m.stage || 'نامشخص';
+                        stageMap.set(k, (stageMap.get(k) || 0) + 1);
+                    });
+                }
+                const totalMeetingsCount = useServerMeetings && serverMeetingsSummary
+                    ? serverMeetingsSummary.total
+                    : dateFilteredMeetings.length;
+                const heldCount = stageMap.get('برگزار شد') || 0;
+                const scheduledCount = stageMap.get('تعیین وقت') || 0;
+                const cancelledCount = stageMap.get('برگزار نشد') || 0;
+                const invitedCount = stageMap.get('دعوت') || 0;
+                const meetingPieData = [
+                    { name: 'دعوت اولیه', value: invitedCount },
+                    { name: 'تعیین وقت', value: scheduledCount },
+                    { name: 'برگزار شد', value: heldCount },
+                    { name: 'برگزار نشد', value: cancelledCount },
+                ].filter((item) => item.value > 0);
+                return (
                 <div className="space-y-6">
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                         <StatCard 
                             title="کل ملاقات‌ها" 
-                            value={dateFilteredMeetings.length.toLocaleString('fa-IR')} 
+                            value={totalMeetingsCount.toLocaleString('fa-IR')} 
                             icon={Users} 
                             color="text-indigo-500" 
                             delay={0.1} 
                         />
                         <StatCard 
                             title="برگزار شده" 
-                            value={dateFilteredMeetings.filter(m => m.stage === 'برگزار شد').length.toLocaleString('fa-IR')} 
+                            value={heldCount.toLocaleString('fa-IR')} 
                             icon={CheckCircle2} 
                             color="text-emerald-500" 
                             delay={0.2} 
                         />
                         <StatCard 
                             title="تعیین وقت" 
-                            value={dateFilteredMeetings.filter(m => m.stage === 'تعیین وقت').length.toLocaleString('fa-IR')} 
+                            value={scheduledCount.toLocaleString('fa-IR')} 
                             icon={Calendar} 
                             color="text-amber-500" 
                             delay={0.3} 
                         />
                         <StatCard 
                             title="برگزار نشد / لغو" 
-                            value={dateFilteredMeetings.filter(m => m.stage === 'برگزار نشد').length.toLocaleString('fa-IR')} 
+                            value={cancelledCount.toLocaleString('fa-IR')} 
                             icon={Activity} 
                             color="text-rose-500" 
                             delay={0.4} 
@@ -2852,12 +2975,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                             <ResponsiveContainer width="100%" height="100%">
                                 <PieChart>
                                     <Pie
-                                        data={[
-                                            { name: 'دعوت اولیه', value: dateFilteredMeetings.filter(m => m.stage === 'دعوت').length },
-                                            { name: 'تعیین وقت', value: dateFilteredMeetings.filter(m => m.stage === 'تعیین وقت').length },
-                                            { name: 'برگزار شد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار شد').length },
-                                            { name: 'برگزار نشد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار نشد').length }
-                                        ].filter(item => item.value > 0)}
+                                        data={meetingPieData}
                                         cx="50%"
                                         cy="50%"
                                         labelLine={false}
@@ -2866,12 +2984,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                                         fill="#8884d8"
                                         dataKey="value"
                                     >
-                                        {[
-                                            { name: 'دعوت اولیه', value: dateFilteredMeetings.filter(m => m.stage === 'دعوت').length },
-                                            { name: 'تعیین وقت', value: dateFilteredMeetings.filter(m => m.stage === 'تعیین وقت').length },
-                                            { name: 'برگزار شد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار شد').length },
-                                            { name: 'برگزار نشد', value: dateFilteredMeetings.filter(m => m.stage === 'برگزار نشد').length }
-                                        ].filter(item => item.value > 0).map((entry, index) => (
+                                        {meetingPieData.map((_entry, index) => (
                                             <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                                         ))}
                                     </Pie>
@@ -2881,7 +2994,8 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                         </div>
                     </div>
                 </div>
-            )}
+                );
+            })()}
 
             {/* Call Logs Tab */}
             {activeSubTab === 'callLogs' && (
@@ -3310,6 +3424,37 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
 
             {/* Dedicated Unanswered / Missed Calls Analytics Tab */}
             {activeSubTab === 'missedCalls' && (
+                <div className="space-y-4">
+                    {serverUnanswered && (
+                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 bg-white dark:bg-slate-800 p-4 rounded-[24px] border border-rose-100 dark:border-slate-700 shadow-sm">
+                            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/50">
+                                <p className="text-[10px] font-bold text-slate-500">کل تماس‌های دیتابیس</p>
+                                <p className="text-lg font-black font-mono text-slate-800 dark:text-white">{serverUnanswered.totals.totalCalls.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30">
+                                <p className="text-[10px] font-bold text-rose-600">کل بی‌پاسخ‌ها</p>
+                                <p className="text-lg font-black font-mono text-rose-700 dark:text-rose-300">{serverUnanswered.totals.unanswered.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30">
+                                <p className="text-[10px] font-bold text-amber-600">ورودی بی‌پاسخ</p>
+                                <p className="text-lg font-black font-mono text-amber-700 dark:text-amber-300">{serverUnanswered.totals.inboundUnanswered.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30">
+                                <p className="text-[10px] font-bold text-sky-600">خروجی بی‌پاسخ</p>
+                                <p className="text-lg font-black font-mono text-sky-700 dark:text-sky-300">{serverUnanswered.totals.outboundUnanswered.toLocaleString('fa-IR')}</p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30">
+                                <p className="text-[10px] font-bold text-emerald-600">ساعات کاری / غیرکاری</p>
+                                <p className="text-sm font-black font-mono text-emerald-700 dark:text-emerald-300">
+                                    {serverUnanswered.totals.workingHoursUnanswered.toLocaleString('fa-IR')} / {serverUnanswered.totals.offHoursUnanswered.toLocaleString('fa-IR')}
+                                </p>
+                            </div>
+                            <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30">
+                                <p className="text-[10px] font-bold text-indigo-600">میانگین انتظار</p>
+                                <p className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-300">{serverUnanswered.totals.avgWaitSec.toLocaleString('fa-IR')} ثانیه</p>
+                            </div>
+                        </div>
+                    )}
                 <UnansweredCallsReportPanel
                     normalizedCallLogs={normalizedCallLogs}
                     users={users}
@@ -3323,6 +3468,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                     onViewCustomerDetails={handleViewCustomerDetails}
                     onShowToast={showToast}
                 />
+                </div>
             )}
 
             {/* Comprehensive Customer Survey Report Tab (Moved from CRM) */}

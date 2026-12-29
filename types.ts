@@ -1248,6 +1248,10 @@ export interface CallScoreItem {
     successful_calls_8_weeks: number;
     successful_calls_12_weeks: number;
     successful_calls_24_weeks: number;
+    total_successful_all_time?: number;
+    total_calls_all_time?: number;
+    total_talk_seconds?: number;
+    last_call_at?: string | null;
 }
 
 // --- 7.4 Marketing & Product Introduction Strategy Types ---

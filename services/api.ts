@@ -2077,7 +2077,7 @@ export const getCustomerJournals = async (userNumberOrId: number | string): Prom
 
     let targetUrl = '';
     if (isNumericId) {
-        targetUrl = `${JOURNALS_URL}?id=${encodeURIComponent(normalizedDigits)}`;
+        targetUrl = `${JOURNALS_URL}?userId=${encodeURIComponent(normalizedDigits)}`;
     } else {
         const queryNumber = normalizedDigits || rawValue;
         targetUrl = `${JOURNALS_URL}?number=${encodeURIComponent(queryNumber)}`;
@@ -2228,6 +2228,43 @@ export const getAllCustomerJournals = async (): Promise<CustomerJournal[]> => {
     if (data && Array.isArray(data.items)) return data.items;
     if (data && typeof data === 'object' && (data.content || data.id)) return [data as CustomerJournal];
     return [];
+};
+
+export interface AllSurveysResult {
+    generatedAt: string;
+    totalSurveys: number;
+    totalJournalSurveys: number;
+    submissionSurveysCount: number;
+    surveys: CustomerJournal[];
+}
+
+export const getAllSurveyJournals = async (forceRefresh = false): Promise<AllSurveysResult> => {
+    const url = `${API_BASE_URL}/surveys/all${forceRefresh ? '?refresh=1' : ''}`;
+    try {
+        const response = forceRefresh
+            ? await fetchWithTimeout(url, { headers: getAuthHeaders() }, 45000)
+            : await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 45000);
+        const data = await handleResponse(response);
+        if (data && Array.isArray(data.surveys)) {
+            return {
+                generatedAt: data.generatedAt || new Date().toISOString(),
+                totalSurveys: Number(data.totalSurveys ?? data.surveys.length),
+                totalJournalSurveys: Number(data.totalJournalSurveys ?? 0),
+                submissionSurveysCount: Number(data.submissionSurveysCount ?? 0),
+                surveys: data.surveys as CustomerJournal[],
+            };
+        }
+    } catch (e) {
+        console.warn('Fast /surveys/all endpoint fallback to CustomerJournals:', e);
+    }
+    const fallback = await getAllCustomerJournals();
+    return {
+        generatedAt: new Date().toISOString(),
+        totalSurveys: fallback.length,
+        totalJournalSurveys: fallback.length,
+        submissionSurveysCount: 0,
+        surveys: fallback,
+    };
 };
 
 const collectCarImageUrls = (cars: Car[]): string[] => {
@@ -3818,11 +3855,17 @@ export const deleteMessageTemplate = async (id: string): Promise<void> => {
 };
 
 // --- CRM Call Logs Server Endpoints ---
-export const getCallLogs = async (operatorNumber?: string): Promise<CrmCallLog[]> => {
+export const getCallLogs = async (operatorNumber?: string, customerNumber?: string): Promise<CrmCallLog[]> => {
     try {
-        const url = operatorNumber 
-            ? `${API_BASE_URL}/callLogs?operator=${encodeURIComponent(operatorNumber)}`
-            : `${API_BASE_URL}/callLogs`;
+        const params = new URLSearchParams();
+        if (operatorNumber && operatorNumber !== 'ALL') {
+            params.set('operator', operatorNumber);
+        }
+        if (customerNumber && customerNumber.trim()) {
+            params.set('number', customerNumber.trim());
+        }
+        const qs = params.toString();
+        const url = qs ? `${API_BASE_URL}/callLogs?${qs}` : `${API_BASE_URL}/callLogs`;
         const response = await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 30000);
         const data = await handleResponse(response);
         let rawList: any[] = [];
@@ -3969,12 +4012,14 @@ export interface ServerReportsOverview {
     generatedAt: string;
     totals: {
         contacts: number;
+        todayRegistrations?: number;
         callLogs: number;
         answeredCalls: number;
         unansweredCalls: number;
         meetings: number;
         orders: number;
         journals: number;
+        surveyJournalCount?: number;
         surveyResponses: number;
         surveyAvgScore: number;
     };
@@ -3982,14 +4027,146 @@ export interface ServerReportsOverview {
     byProvince: Array<{ label: string; count: number }>;
     byReference: Array<{ label: string; count: number }>;
     byCarModel: Array<{ label: string; count: number }>;
+    meetingsByStage?: Array<{ label: string; count: number }>;
+    ordersByStatus?: Array<{ label: string; count: number }>;
+    dailyRegistrations?: Array<{ date: string; count: number }>;
 }
 
 export const getReportsOverview = async (forceRefresh = false): Promise<ServerReportsOverview | null> => {
     try {
         const url = `${API_BASE_URL}/reports/overview${forceRefresh ? '?refresh=1' : ''}`;
-        const response = await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 20000);
+        const response = forceRefresh
+            ? await fetchWithTimeout(url, { headers: getAuthHeaders() }, 25000)
+            : await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 25000);
         const data = await handleResponse(response);
         return data && data.totals ? (data as ServerReportsOverview) : null;
+    } catch {
+        return null;
+    }
+};
+
+export interface ServerVoipSummary {
+    generatedAt: string;
+    totals: {
+        totalLegs: number;
+        totalCalls: number;
+        answeredCalls: number;
+        unansweredCalls: number;
+        inboundCalls: number;
+        outboundCalls: number;
+        totalTalkSeconds: number;
+        avgTalkSeconds: number;
+        avgWaitSeconds: number;
+        workingHoursCalls: number;
+        offHoursCalls: number;
+        latestCallAt: string | null;
+    };
+    byResponder: Array<{
+        agent: string;
+        totalCalls: number;
+        answeredCount: number;
+        unansweredCount: number;
+        inboundCount: number;
+        outboundCount: number;
+        totalTalkSeconds: number;
+        avgTalkSeconds: number;
+        avgWaitSeconds: number;
+        lastCallAt: string | null;
+    }>;
+    hourly: Array<{ hour: number; total: number; answered: number; unanswered: number; inbound: number; outbound: number }>;
+    dailyTrend: Array<{ date: string; total: number; answered: number; unanswered: number; inbound: number; outbound: number }>;
+    topCustomers: Array<{
+        phone: string;
+        totalAttempts: number;
+        answeredCount: number;
+        unansweredCount: number;
+        totalTalkSeconds: number;
+        lastCallAt: string | null;
+    }>;
+}
+
+export const getVoipSummary = async (
+    options?: { dateFrom?: string; dateTo?: string; forceRefresh?: boolean }
+): Promise<ServerVoipSummary | null> => {
+    try {
+        const params = new URLSearchParams();
+        if (options?.dateFrom) params.set('dateFrom', options.dateFrom);
+        if (options?.dateTo) params.set('dateTo', options.dateTo);
+        if (options?.forceRefresh) params.set('refresh', '1');
+        const qs = params.toString();
+        const url = `${API_BASE_URL}/reports/voip-summary${qs ? `?${qs}` : ''}`;
+        const response = options?.forceRefresh
+            ? await fetchWithTimeout(url, { headers: getAuthHeaders() }, 35000)
+            : await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 35000);
+        const data = await handleResponse(response);
+        return data && data.totals ? (data as ServerVoipSummary) : null;
+    } catch {
+        return null;
+    }
+};
+
+export interface ServerUnansweredCallsReport {
+    generatedAt: string;
+    totals: {
+        totalCalls: number;
+        answered: number;
+        unanswered: number;
+        inboundUnanswered: number;
+        outboundUnanswered: number;
+        workingHoursUnanswered: number;
+        offHoursUnanswered: number;
+        beforeWorkUnanswered: number;
+        afterWorkUnanswered: number;
+        avgWaitSec: number;
+    };
+    hourly: Array<{ hour: number; total: number; inbound: number; outbound: number }>;
+    topPhones: Array<{ phone: string; unansweredCount: number; avgWaitSec: number; lastCallAt: string | null }>;
+    recentCalls: any[];
+}
+
+export const getUnansweredCallsReport = async (
+    options?: { dateFrom?: string; dateTo?: string; limit?: number; forceRefresh?: boolean }
+): Promise<ServerUnansweredCallsReport | null> => {
+    try {
+        const params = new URLSearchParams();
+        if (options?.dateFrom) params.set('dateFrom', options.dateFrom);
+        if (options?.dateTo) params.set('dateTo', options.dateTo);
+        if (options?.limit) params.set('limit', String(options.limit));
+        if (options?.forceRefresh) params.set('refresh', '1');
+        const qs = params.toString();
+        const url = `${API_BASE_URL}/reports/unanswered-calls${qs ? `?${qs}` : ''}`;
+        const response = options?.forceRefresh
+            ? await fetchWithTimeout(url, { headers: getAuthHeaders() }, 35000)
+            : await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 35000);
+        const data = await handleResponse(response);
+        return data && data.totals ? (data as ServerUnansweredCallsReport) : null;
+    } catch {
+        return null;
+    }
+};
+
+export interface ServerMeetingsSummary {
+    generatedAt: string;
+    total: number;
+    byStage: Array<{ label: string; count: number }>;
+    byAgent: Array<{ label: string; count: number }>;
+}
+
+export const getMeetingsSummary = async (
+    options?: { dateFrom?: string; dateTo?: string; forceRefresh?: boolean }
+): Promise<ServerMeetingsSummary | null> => {
+    try {
+        const params = new URLSearchParams();
+        if (options?.dateFrom) params.set('dateFrom', options.dateFrom);
+        if (options?.dateTo) params.set('dateTo', options.dateTo);
+        if (options?.forceRefresh) params.set('refresh', '1');
+        const qs = params.toString();
+        const url = `${API_BASE_URL}/reports/meetings-summary${qs ? `?${qs}` : ''}`;
+        const response = options?.forceRefresh
+            ? await fetchWithTimeout(url, { headers: getAuthHeaders() }, 25000)
+            : await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 25000);
+        const data = await handleResponse(response);
+        return data && typeof data.total === 'number' ? (data as ServerMeetingsSummary) : null;
     } catch {
         return null;
     }
@@ -4698,10 +4875,11 @@ export * from './timesheetService';
 // --- Operator Call Scores API ---
 export const CALL_SCORE_API_URL = `${API_BASE_URL}/call_score`;
 
-export const getCallScores = async (): Promise<CallScoreItem[]> => {
-    const response = await fetchGetWithOfflineCache(CALL_SCORE_API_URL, {
-        headers: getAuthHeaders(),
-    });
+export const getCallScores = async (forceRefresh = false): Promise<CallScoreItem[]> => {
+    const url = forceRefresh ? `${CALL_SCORE_API_URL}?refresh=1` : CALL_SCORE_API_URL;
+    const response = forceRefresh
+        ? await fetchWithTimeout(url, { headers: getAuthHeaders() }, 45000)
+        : await fetchGetWithOfflineCache(url, { headers: getAuthHeaders() }, 45000);
     const data = await handleResponse(response);
     return Array.isArray(data) ? data : [];
 };

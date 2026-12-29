@@ -2,7 +2,7 @@ import { db, type CachedReportsCrmSnapshot, type CachedVoipPhoneEntry } from '..
 import {
     adCampaignsService,
     carOrdersService,
-    getAllCustomerJournals,
+    getAllSurveyJournals,
     getCallLogs,
     getCars,
     getConditions,
@@ -392,7 +392,7 @@ export const syncReportsCrmIncremental = async (
         carOrdersService.getAll(),
         getCallLogs().catch(() => [] as CrmCallLog[]),
         getCrmMeetings().catch(() => [] as CrmMeeting[]),
-        getAllCustomerJournals().catch(() => [] as CustomerJournal[]),
+        getAllSurveyJournals(forceFull).then((r) => r.surveys).catch(() => [] as CustomerJournal[]),
         needStaticTables ? getCars() : Promise.resolve(existing!.cars),
         needStaticTables ? getConditions().catch(() => []) : Promise.resolve(existing!.conditions),
         needStaticTables ? getStaffUsers().catch(() => []) : Promise.resolve(existing!.staffUsers),

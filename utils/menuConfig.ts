@@ -3,7 +3,11 @@
  * Allows full per-item and per-section visibility control.
  * Supports adding future menu items/groups seamlessly.
  */
-import { syncSingleItemToMysql } from '../services/mysqlAppStoreClient';
+import {
+    fetchAppSystemPrefFromMysql,
+    saveAppSystemPrefToMysql,
+    syncSingleItemToMysql,
+} from '../services/mysqlAppStoreClient';
 
 export interface MenuItemDefinition {
     id: string;
@@ -203,6 +207,43 @@ export const saveHiddenMenuItems = (items: string[]): void => {
     } catch (e) {
         console.error('Error saving hiddenMenuItems to localStorage:', e);
     }
+};
+
+/**
+ * Loads hidden menu items from MySQL (app_system_prefs) and updates local cache & UI.
+ */
+export const loadHiddenMenuItemsFromDb = async (): Promise<string[]> => {
+    const dbItems = await fetchAppSystemPrefFromMysql<string[]>('hiddenMenuItems');
+    if (Array.isArray(dbItems)) {
+        const safeItems = dbItems
+            .filter((id): id is string => typeof id === 'string')
+            .filter(id => !MANDATORY_MENU_ITEMS.includes(id));
+        try {
+            localStorage.setItem('hiddenMenuItems', JSON.stringify(safeItems));
+        } catch {
+            // ignore storage errors
+        }
+        window.dispatchEvent(new CustomEvent('menu-visibility-changed', { detail: safeItems }));
+        return safeItems;
+    }
+    return getHiddenMenuItems();
+};
+
+/**
+ * Saves hidden menu items directly to MySQL and updates local cache & live sidebar only on success.
+ */
+export const saveHiddenMenuItemsToDb = async (items: string[]): Promise<string[]> => {
+    const safeItems = Array.from(
+        new Set(items.filter((id): id is string => typeof id === 'string' && !MANDATORY_MENU_ITEMS.includes(id)))
+    );
+    await saveAppSystemPrefToMysql('hiddenMenuItems', safeItems);
+    try {
+        localStorage.setItem('hiddenMenuItems', JSON.stringify(safeItems));
+    } catch {
+        // ignore storage errors
+    }
+    window.dispatchEvent(new CustomEvent('menu-visibility-changed', { detail: safeItems }));
+    return safeItems;
 };
 
 /**

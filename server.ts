@@ -55,10 +55,8 @@ import {
   isMysqlConfigured,
 } from "./server/mysqlApi";
 
-const DEFAULT_API_BASE_URL =
-  "https://api.hoseinikhodro.com/webhook/54f76090-189b-47d7-964e-f871c4d6513b/api/v1";
-const DEFAULT_AI_CHAT_WEBHOOK_URL =
-  "https://api.hoseinikhodro.com/webhook/chatbot-customer";
+const DEFAULT_API_BASE_URL = "";
+const DEFAULT_AI_CHAT_WEBHOOK_URL = "";
 
 interface ServerCallLog {
   id: string;
@@ -228,15 +226,21 @@ async function startServer() {
   const intranetMode =
     String(process.env.INTRANET_MODE || "").toLowerCase() === "true";
 
-  // Pre-parse allowed upstream origin and base path for safe server-side proxying
+  // Pre-parse allowed upstream origin and base path only when explicitly configured
   let allowedApiOrigin = "";
   let allowedApiBasePath = "";
-  try {
-    const parsedBase = new URL(apiBaseUrl);
-    allowedApiOrigin = parsedBase.origin;
-    allowedApiBasePath = parsedBase.pathname.replace(/\/+$/, "");
-  } catch {
-    console.warn("Configured API_BASE_URL is not a valid URL.");
+  if (apiBaseUrl) {
+    try {
+      const parsedBase = new URL(apiBaseUrl);
+      if (parsedBase.protocol === "http:" || parsedBase.protocol === "https:") {
+        allowedApiOrigin = parsedBase.origin;
+        allowedApiBasePath = parsedBase.pathname.replace(/\/+$/, "");
+      } else {
+        console.warn("Configured API_BASE_URL must use http or https protocol.");
+      }
+    } catch {
+      console.warn("Configured API_BASE_URL is not a valid URL.");
+    }
   }
 
   // Persistent JSON file storage for standalone intranet runs
@@ -460,6 +464,23 @@ async function startServer() {
   });
 
   app.use("/api/proxy-ai-chat", (req, res) => {
+    if (!aiChatWebhookUrl) {
+      return res.status(503).json({
+        error: "سرویس چت هوشمند هنوز به سرور مقصد (AI_CHAT_WEBHOOK_URL) متصل نشده است.",
+      });
+    }
+    try {
+      const parsedAi = new URL(aiChatWebhookUrl);
+      if (parsedAi.protocol !== "http:" && parsedAi.protocol !== "https:") {
+        return res.status(503).json({
+          error: "آدرس AI_CHAT_WEBHOOK_URL نامعتبر است.",
+        });
+      }
+    } catch {
+      return res.status(503).json({
+        error: "آدرس AI_CHAT_WEBHOOK_URL نامعتبر است.",
+      });
+    }
     forwardToUpstream(aiChatWebhookUrl, req, res);
   });
 

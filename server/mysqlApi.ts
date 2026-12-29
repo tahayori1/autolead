@@ -53,6 +53,101 @@ const getTableColumns = async (table: string): Promise<Set<string>> => {
   return set;
 };
 
+const tableColumnTypesCache = new Map<string, Map<string, string>>();
+
+const getTableColumnTypes = async (table: string): Promise<Map<string, string>> => {
+  const cached = tableColumnTypesCache.get(table);
+  if (cached) return cached;
+  const db = getPool();
+  const [cols] = await db.execute<RowDataPacket[]>(
+    `SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+    [table]
+  );
+  const map = new Map<string, string>();
+  for (const c of cols) {
+    map.set(String(c.COLUMN_NAME), String(c.DATA_TYPE || "").toLowerCase());
+  }
+  tableColumnTypesCache.set(table, map);
+  return map;
+};
+
+const findColumnCI = (cols: Set<string>, candidates: readonly string[]): string | undefined => {
+  const lowerMap = new Map<string, string>();
+  for (const c of cols) lowerMap.set(c.toLowerCase(), c);
+  for (const cand of candidates) {
+    const found = lowerMap.get(cand.toLowerCase());
+    if (found) return found;
+  }
+  return undefined;
+};
+
+const buildSqlTimestampExpr = (colName: string, dataType?: string): string => {
+  const q = `\`${colName}\``;
+  const dt = (dataType || "").toLowerCase();
+  if (dt === "datetime" || dt === "timestamp" || dt === "date") {
+    return q;
+  }
+  if (dt === "int" || dt === "bigint" || dt === "decimal" || dt === "double" || dt === "float") {
+    return `CASE WHEN ${q} > 99999999999 THEN FROM_UNIXTIME(${q} / 1000) WHEN ${q} > 0 THEN FROM_UNIXTIME(${q}) ELSE NULL END`;
+  }
+  return `CASE
+    WHEN ${q} REGEXP '^[0-9]{13}$' THEN FROM_UNIXTIME(CAST(${q} AS UNSIGNED) / 1000)
+    WHEN ${q} REGEXP '^[0-9]{10}$' THEN FROM_UNIXTIME(CAST(${q} AS UNSIGNED))
+    ELSE COALESCE(
+      STR_TO_DATE(SUBSTRING(REPLACE(REPLACE(${q}, 'T', ' '), '/', '-'), 1, 19), '%Y-%m-%d %H:%i:%s'),
+      STR_TO_DATE(SUBSTRING(REPLACE(${q}, '/', '-'), 1, 10), '%Y-%m-%d')
+    )
+  END`;
+};
+
+const buildSqlNumberExpr = (colName: string, dataType?: string): string => {
+  const q = `\`${colName}\``;
+  const dt = (dataType || "").toLowerCase();
+  if (["int", "bigint", "smallint", "tinyint", "mediumint", "decimal", "float", "double"].includes(dt)) {
+    return `COALESCE(${q}, 0)`;
+  }
+  return `COALESCE(CAST(NULLIF(TRIM(${q}), '') AS DECIMAL(12,2)), 0)`;
+};
+
+const buildPhoneLookupVariants = (rawDigits: string): string[] => {
+  const digits = String(rawDigits || "").replace(/\D/g, "");
+  if (!digits) return [];
+  const p10 = digits.length >= 10 ? digits.slice(-10) : digits;
+  if (p10.length < 10) return [digits];
+  return Array.from(
+    new Set([p10, `0${p10}`, `98${p10}`, `+98${p10}`, `0098${p10}`])
+  );
+};
+
+const parseIsoDateBound = (raw: unknown, isEnd: boolean): string | null => {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const norm = s.replace(/\//g, "-").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(norm)) return null;
+  return isEnd ? `${norm} 23:59:59` : `${norm} 00:00:00`;
+};
+
+const SURVEY_SQL_WHERE = (contentCol: string): string => {
+  const c = `\`${contentCol}\``;
+  return `(
+    ${c} LIKE '%نظرسنجی%'
+    OR ${c} LIKE '%رضایت‌سنجی%'
+    OR ${c} LIKE '%رضایت سنجی%'
+    OR LOWER(${c}) LIKE '%survey%'
+    OR LOWER(${c}) LIKE '%csi%'
+    OR (
+      ${c} LIKE '%امتیاز%'
+      AND (
+        ${c} LIKE '%تحویل%'
+        OR ${c} LIKE '%نمایندگی%'
+        OR ${c} LIKE '%پرسنل%'
+        OR ${c} LIKE '%ثبت‌نام%'
+        OR ${c} LIKE '%خرید%'
+      )
+    )
+  )`;
+};
+
 const REPORT_INDEX_SPECS: ReadonlyArray<{ table: string; indexName: string; column: string }> = [
   { table: "contacts", indexName: "idx_contacts_leadstatus", column: "leadStatus" },
   { table: "contacts", indexName: "idx_contacts_province", column: "Province" },
@@ -60,14 +155,20 @@ const REPORT_INDEX_SPECS: ReadonlyArray<{ table: string; indexName: string; colu
   { table: "contacts", indexName: "idx_contacts_crmperson", column: "crmPerson" },
   { table: "contacts", indexName: "idx_contacts_regtime", column: "RegisterTime" },
   { table: "contacts", indexName: "idx_contacts_number", column: "Number" },
+  { table: "contacts", indexName: "idx_contacts_carmodel", column: "CarModel" },
   { table: "crm_call_logs", indexName: "idx_calllogs_dest", column: "destination" },
   { table: "crm_call_logs", indexName: "idx_calllogs_operator", column: "operator" },
+  { table: "crm_call_logs", indexName: "idx_calllogs_direction", column: "direction" },
+  { table: "crm_call_logs", indexName: "idx_calllogs_cid", column: "cid" },
+  { table: "crm_call_logs", indexName: "idx_calllogs_duration", column: "callDuration" },
   { table: "crm_call_logs", indexName: "idx_calllogs_calltime", column: "callTime" },
   { table: "crm_call_logs", indexName: "idx_calllogs_created", column: "created_at" },
   { table: "customerjournal", indexName: "idx_journal_userid", column: "userId" },
   { table: "customerjournal", indexName: "idx_journal_created", column: "createdAt" },
   { table: "crm_meetings", indexName: "idx_meetings_cust", column: "customer_id" },
   { table: "crm_meetings", indexName: "idx_meetings_date", column: "meeting_date" },
+  { table: "crm_meetings", indexName: "idx_meetings_stage", column: "meeting_stage" },
+  { table: "crm_meetings", indexName: "idx_meetings_agent", column: "agent_name" },
   { table: "CarOrders", indexName: "idx_carorders_status", column: "status" },
   { table: "price_quotes", indexName: "idx_pricequotes_captured", column: "captured_at" },
 ];
@@ -126,8 +227,63 @@ const ensureReportIndexes = async (db: Pool): Promise<string[]> => {
   return added;
 };
 
-// Lightweight short-TTL in-memory cache for expensive aggregate reports
+// Lightweight short-TTL in-memory cache with in-flight deduplication and stale-while-error fallback
 const reportMemoryCache = new Map<string, { expiresAt: number; value: any }>();
+const reportInFlight = new Map<string, Promise<any>>();
+
+const invalidateReportCachePrefix = (prefix: string) => {
+  for (const k of Array.from(reportMemoryCache.keys())) {
+    if (k.startsWith(prefix)) reportMemoryCache.delete(k);
+  }
+};
+
+const runSettledSequential = async (
+  tasks: Array<() => Promise<[RowDataPacket[], any]>>
+): Promise<Array<PromiseSettledResult<[RowDataPacket[], any]>>> => {
+  const results: Array<PromiseSettledResult<[RowDataPacket[], any]>> = [];
+  for (const task of tasks) {
+    try {
+      const value = await task();
+      results.push({ status: "fulfilled", value });
+    } catch (reason) {
+      results.push({ status: "rejected", reason });
+    }
+  }
+  return results;
+};
+
+const TRANSIENT_MYSQL_CODES = new Set([
+  "PROTOCOL_CONNECTION_LOST",
+  "ECONNRESET",
+  "EPIPE",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ER_CON_COUNT_ERROR",
+  "PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR",
+  "PROTOCOL_ENQUEUE_AFTER_QUIT",
+  "1040",
+  "2006",
+  "2013",
+]);
+
+const isTransientConnectionError = (err: any): boolean => {
+  const code = String(err?.code || err?.errno || "");
+  if (TRANSIENT_MYSQL_CODES.has(code)) return true;
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    msg.includes("connection lost") ||
+    msg.includes("closed state") ||
+    msg.includes("econnreset") ||
+    msg.includes("econnrefused") ||
+    msg.includes("etimedout") ||
+    msg.includes("too many connections")
+  );
+};
+
+const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const getCachedReport = async <T>(
   key: string,
   ttlMs: number,
@@ -135,15 +291,31 @@ const getCachedReport = async <T>(
   loader: () => Promise<T>
 ): Promise<T> => {
   const now = Date.now();
-  if (!bypass) {
-    const hit = reportMemoryCache.get(key);
-    if (hit && hit.expiresAt > now) {
-      return hit.value as T;
-    }
+  const existing = reportMemoryCache.get(key);
+  if (!bypass && existing && existing.expiresAt > now) {
+    return existing.value as T;
   }
-  const value = await loader();
-  reportMemoryCache.set(key, { expiresAt: now + ttlMs, value });
-  return value;
+  const inFlight = reportInFlight.get(key);
+  if (inFlight && !bypass) {
+    return inFlight as Promise<T>;
+  }
+  const promise = (async () => {
+    try {
+      const value = await loader();
+      reportMemoryCache.set(key, { expiresAt: Date.now() + ttlMs, value });
+      return value;
+    } catch (err) {
+      // Stale-while-error fallback: serve last known good snapshot on transient MySQL disconnects
+      if (existing && isTransientConnectionError(err)) {
+        return existing.value as T;
+      }
+      throw err;
+    } finally {
+      reportInFlight.delete(key);
+    }
+  })();
+  reportInFlight.set(key, promise);
+  return promise;
 };
 
 let legacyAuditEnsured = false;
@@ -159,6 +331,9 @@ export const ensureAllMysqlTables = async () => {
     return { created: [], total: 0 };
   }
   lastEnsureAttemptAt = now;
+  await runWithAuthFallback(async (db) => {
+    await db.query("SELECT 1");
+  });
   const res = await ensureAppTables(getPool);
   const db = getPool();
   for (const t of LEGACY_AUDIT_TABLES) {
@@ -172,12 +347,177 @@ export const ensureAllMysqlTables = async () => {
     }
   }
   try {
+    await ensureSettingsSchema(db);
+  } catch (err: any) {
+    console.warn("Settings schema ensure skip:", err?.code || err?.message);
+  }
+  try {
     await ensureReportIndexes(db);
   } catch (err: any) {
     console.warn("Report indexes skip:", err?.code || err?.message);
   }
   legacyAuditEnsured = true;
   return res;
+};
+
+const SETTINGS_COLUMN_DEFS: ReadonlyArray<[string, string]> = [
+  ["dealership_name", "VARCHAR(255) NULL"],
+  ["company_name", "VARCHAR(255) NULL"],
+  ["logo_url", "TEXT NULL"],
+  ["activity_area", "VARCHAR(255) NULL"],
+  ["address", "TEXT NULL"],
+  ["working_hours", "TEXT NULL"],
+  ["google_maps_url", "TEXT NULL"],
+  ["neshan_maps_url", "TEXT NULL"],
+  ["contact_phones", "TEXT NULL"],
+  ["mobile_numbers", "TEXT NULL"],
+  ["instagram_url", "TEXT NULL"],
+  ["youtube_url", "TEXT NULL"],
+  ["telegram_channel_url", "TEXT NULL"],
+  ["whatsapp_channel_url", "TEXT NULL"],
+  ["threads_url", "TEXT NULL"],
+  ["competitive_advantages", "TEXT NULL"],
+  ["description", "TEXT NULL"],
+  ["whatsappApiKey", "TEXT NULL"],
+  ["smsApiKey", "TEXT NULL"],
+  ["didarApiKey", "TEXT NULL"],
+  ["establishment_year", "INT NULL"],
+];
+
+const SETTINGS_URL_FIELDS = new Set([
+  "logo_url",
+  "google_maps_url",
+  "neshan_maps_url",
+  "instagram_url",
+  "youtube_url",
+  "telegram_channel_url",
+  "whatsapp_channel_url",
+  "threads_url",
+]);
+
+let settingsSchemaEnsured = false;
+let settingsSchemaPromise: Promise<void> | null = null;
+
+const ensureSettingsSchema = async (db: Pool): Promise<void> => {
+  if (settingsSchemaEnsured) return;
+  if (settingsSchemaPromise) return settingsSchemaPromise;
+  settingsSchemaPromise = (async () => {
+    try {
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS \`settings\` (
+          \`id\` INT NOT NULL AUTO_INCREMENT,
+          \`dealership_name\` VARCHAR(255) NULL,
+          \`company_name\` VARCHAR(255) NULL,
+          \`logo_url\` TEXT NULL,
+          \`activity_area\` VARCHAR(255) NULL,
+          \`address\` TEXT NULL,
+          \`working_hours\` TEXT NULL,
+          \`google_maps_url\` TEXT NULL,
+          \`neshan_maps_url\` TEXT NULL,
+          \`contact_phones\` TEXT NULL,
+          \`mobile_numbers\` TEXT NULL,
+          \`instagram_url\` TEXT NULL,
+          \`youtube_url\` TEXT NULL,
+          \`telegram_channel_url\` TEXT NULL,
+          \`whatsapp_channel_url\` TEXT NULL,
+          \`threads_url\` TEXT NULL,
+          \`competitive_advantages\` TEXT NULL,
+          \`description\` TEXT NULL,
+          \`whatsappApiKey\` TEXT NULL,
+          \`smsApiKey\` TEXT NULL,
+          \`didarApiKey\` TEXT NULL,
+          \`establishment_year\` INT NULL,
+          \`updatedAt\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          PRIMARY KEY (\`id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    } catch (err: any) {
+      console.warn("Settings table create skip:", err?.code || err?.message);
+    }
+
+    const actualTable = await resolveActualTableName(db, "settings");
+    try {
+      const [cols] = await db.execute<RowDataPacket[]>(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+        [actualTable]
+      );
+      if (cols.length > 0) {
+        const existingLower = new Set(cols.map((c) => String(c.COLUMN_NAME).toLowerCase()));
+        let addedAny = false;
+        for (const [colName, colDef] of SETTINGS_COLUMN_DEFS) {
+          if (!existingLower.has(colName.toLowerCase())) {
+            try {
+              await db.query(`ALTER TABLE \`${actualTable}\` ADD COLUMN \`${colName}\` ${colDef}`);
+              addedAny = true;
+            } catch (err: any) {
+              if (err?.code !== "ER_DUP_FIELDNAME") {
+                console.warn(`Settings column add skip (${colName}):`, err?.code || err?.message);
+              }
+            }
+          }
+        }
+        if (addedAny) {
+          tableColumnsCache.delete("settings");
+          tableColumnsCache.delete(actualTable);
+        }
+        settingsSchemaEnsured = true;
+      }
+    } catch (err: any) {
+      console.warn("Settings schema inspection skip:", err?.code || err?.message);
+    }
+  })().finally(() => {
+    settingsSchemaPromise = null;
+  });
+  return settingsSchemaPromise;
+};
+
+const sanitizeSettingsPayload = (
+  body: Record<string, any> | undefined | null,
+  actualCols: Set<string>
+): { ok: boolean; payload: Record<string, any>; allowedCols: string[]; message?: string } => {
+  const input = body && typeof body === "object" ? { ...body } : {};
+  const actualLower = new Map<string, string>();
+  for (const col of actualCols) {
+    actualLower.set(col.toLowerCase(), col);
+  }
+  const allowedCols: string[] = [];
+  const payload: Record<string, any> = {};
+  for (const col of COLS.settings) {
+    const actualCol = actualLower.get(col.toLowerCase());
+    if (!actualCol) continue;
+    allowedCols.push(actualCol);
+    if (!Object.prototype.hasOwnProperty.call(input, col) || input[col] === undefined) {
+      continue;
+    }
+    const rawVal = input[col];
+    if (col === "establishment_year") {
+      if (rawVal === null || String(rawVal).trim() === "") {
+        payload[actualCol] = null;
+      } else {
+        const num = Number(rawVal);
+        if (!Number.isFinite(num) || num < 1200 || num > 2500) {
+          return { ok: false, payload: {}, allowedCols: [], message: "سال تاسیس باید عددی معتبر باشد." };
+        }
+        payload[actualCol] = Math.round(num);
+      }
+      continue;
+    }
+    if (SETTINGS_URL_FIELDS.has(col) && rawVal !== null && String(rawVal).trim() !== "") {
+      const strUrl = String(rawVal).trim();
+      try {
+        const parsed = new URL(strUrl);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { ok: false, payload: {}, allowedCols: [], message: `آدرس واردشده برای فیلد «${col}» باید با http:// یا https:// شروع شود.` };
+        }
+        payload[actualCol] = strUrl;
+      } catch {
+        return { ok: false, payload: {}, allowedCols: [], message: `آدرس واردشده برای فیلد «${col}» نامعتبر است.` };
+      }
+      continue;
+    }
+    payload[actualCol] = rawVal === null ? null : String(rawVal);
+  }
+  return { ok: true, payload, allowedCols };
 };
 
 // Case-insensitive table name cache (fixes Linux MySQL lower_case_table_names=0 errors)
@@ -277,23 +617,16 @@ const getDiscreteMysqlConfig = (): {
   };
 };
 
-const resolveSslSetting = (uri?: string): "enable" | "disable" | "auto" => {
+type PoolAuthMode = "tls" | "plain-apkr";
+
+const getExplicitSslEnv = (): "enable" | "disable" | null => {
   const envSsl = String(process.env.MYSQL_SSL || process.env.DB_SSL || "").trim().toLowerCase();
-  if (envSsl === "false" || envSsl === "0" || envSsl === "disable" || envSsl === "disabled" || envSsl === "off") {
-    return "disable";
-  }
-  if (envSsl === "true" || envSsl === "1" || envSsl === "require" || envSsl === "required" || envSsl === "on") {
-    return "enable";
-  }
-  if (uri) {
-    if (/ssl(-mode)?=(false|0|disable|disabled)/i.test(uri)) return "disable";
-    if (/ssl(-mode)?=(true|1|require|required|verify_ca|verify_identity)/i.test(uri)) return "enable";
-  }
-  // Auto-enable TLS by default so MySQL 8/9 (caching_sha2_password) works securely with mysql2 v3.27+
-  return "auto";
+  if (["false", "0", "disable", "disabled", "off"].includes(envSsl)) return "disable";
+  if (["true", "1", "require", "required", "on"].includes(envSsl)) return "enable";
+  return null;
 };
 
-const shouldAllowPublicKeyRetrieval = (uri?: string): boolean => {
+const getExplicitPublicKeyRetrievalEnv = (): boolean | null => {
   const envFlag = String(
     process.env.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL || process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL || ""
   )
@@ -301,45 +634,108 @@ const shouldAllowPublicKeyRetrieval = (uri?: string): boolean => {
     .toLowerCase();
   if (envFlag === "true" || envFlag === "1") return true;
   if (envFlag === "false" || envFlag === "0") return false;
-  if (uri && /allowPublicKeyRetrieval=(true|1)/i.test(uri)) return true;
-  return false;
+  return null;
 };
 
-let autoSslDisabledForKey = "";
+const isAuthOrSslRetryableError = (err: any): boolean => {
+  const code = String(err?.code || err?.errno || "");
+  if (code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED" || code === "HANDSHAKE_NO_SSL_SUPPORT") {
+    return true;
+  }
+  if (code.startsWith("ERR_SSL_") || code === "ER_SSL_CONNECTION_ERROR") {
+    return true;
+  }
+  const msg = String(err?.message || "");
+  return /PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED|does not support SSL|server public key/i.test(msg);
+};
+
+// Tracks active auth mode per connection key so TLS-first is preserved and fallback is sticky
+const activeAuthModeByKey = new Map<string, PoolAuthMode>();
+
+const getCurrentPoolKey = (): string => {
+  const uri = getDbUri();
+  if (uri) return `uri:${uri}`;
+  const d = getDiscreteMysqlConfig();
+  return d ? `disc:${d.host}:${d.port}:${d.user}:${d.database}` : "";
+};
+
+const getPreferredInitialMode = (key: string): PoolAuthMode => {
+  const cached = activeAuthModeByKey.get(key);
+  if (cached) return cached;
+  // Always prefer encrypted TLS first unless explicitly disabled via MYSQL_SSL=false
+  if (getExplicitSslEnv() === "disable") return "plain-apkr";
+  return "tls";
+};
 
 export const isMysqlConfigured = (): boolean =>
   Boolean(getDbUri() || getDiscreteMysqlConfig());
 
-const buildPool = (useSsl: boolean, uri: string, discrete: ReturnType<typeof getDiscreteMysqlConfig>): Pool => {
-  const allowPublicKeyRetrieval = !useSsl && shouldAllowPublicKeyRetrieval(uri);
+const parseSafeUriOptions = (uri: string): Record<string, any> => {
+  try {
+    const parsed = new URL(uri);
+    const out: Record<string, any> = {
+      host: decodeURIComponent(
+        parsed.hostname.startsWith("[") ? parsed.hostname.slice(1, -1) : parsed.hostname
+      ),
+      port: parsed.port ? parseInt(parsed.port, 10) : 3306,
+      database: decodeURIComponent(parsed.pathname.replace(/^\/+/, "")),
+      user: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+    };
+    // Preserve only non-conflicting safe params; never let ?ssl=false or ?ssl-mode=DISABLED break auth
+    for (const [k, v] of parsed.searchParams) {
+      if (/^(ssl|ssl-mode|sslmode|allowpublickeyretrieval|serverpublickey)$/i.test(k)) continue;
+      if (k in out) continue;
+      out[k] = v;
+    }
+    return out;
+  } catch {
+    const cleanUri = uri
+      .replace(/([?&])(ssl-mode|sslmode|ssl|allowPublicKeyRetrieval)=[^&]*&?/gi, "$1")
+      .replace(/\?&/, "?")
+      .replace(/[?&]$/, "");
+    return { uri: cleanUri };
+  }
+};
+
+const buildPool = (
+  mode: PoolAuthMode,
+  uri: string,
+  discrete: ReturnType<typeof getDiscreteMysqlConfig>
+): Pool => {
   const rejectUnauthorized =
     String(process.env.MYSQL_SSL_REJECT_UNAUTHORIZED || "false").toLowerCase() === "true";
   const serverPublicKey = String(process.env.MYSQL_SERVER_PUBLIC_KEY || "").trim() || undefined;
+  const explicitApkr = getExplicitPublicKeyRetrievalEnv();
+  const useSsl = mode === "tls";
+  // When TLS is unavailable/disabled, allow RSA public-key retrieval automatically unless explicitly forbidden
+  const allowPublicKeyRetrieval =
+    !useSsl && !serverPublicKey && explicitApkr !== false;
+
+  const rawPoolSize = Number(process.env.MYSQL_POOL_SIZE || 5);
+  const connectionLimit = Number.isFinite(rawPoolSize)
+    ? Math.max(2, Math.min(15, Math.floor(rawPoolSize)))
+    : 5;
 
   const commonOpts = {
-    connectionLimit: 15,
-    maxIdle: 10,
-    idleTimeout: 60000,
-    queueLimit: 0,
+    connectionLimit,
+    maxIdle: Math.min(3, connectionLimit),
+    idleTimeout: 20000,
+    queueLimit: 200,
     waitForConnections: true,
-    connectTimeout: 10000,
+    connectTimeout: 15000,
     charset: "utf8mb4",
     timezone: "Z",
     enableKeepAlive: true,
-    keepAliveInitialDelay: 10000,
-    ...(useSsl ? { ssl: { rejectUnauthorized } } : {}),
-    ...(allowPublicKeyRetrieval ? { allowPublicKeyRetrieval: true } : {}),
+    keepAliveInitialDelay: 5000,
+    ssl: useSsl ? { rejectUnauthorized } : undefined,
+    allowPublicKeyRetrieval,
     ...(serverPublicKey ? { serverPublicKey } : {}),
   };
 
   if (uri) {
-    // Strip ssl-mode / ssl query params so mysql2 applies our explicit ssl object cleanly
-    const cleanUri = uri
-      .replace(/([?&])ssl-mode=[^&]*&?/gi, "$1")
-      .replace(/([?&])ssl=[^&]*&?/gi, "$1")
-      .replace(/[?&]$/, "");
     return mysql.createPool({
-      uri: cleanUri,
+      ...parseSafeUriOptions(uri),
       ...commonOpts,
     });
   }
@@ -353,6 +749,34 @@ const buildPool = (useSsl: boolean, uri: string, discrete: ReturnType<typeof get
   });
 };
 
+const rotatePoolAuthMode = (err: any): boolean => {
+  const key = poolKey || getCurrentPoolKey();
+  if (!key) return false;
+  const current = activeAuthModeByKey.get(key) || getPreferredInitialMode(key);
+  const code = String(err?.code || err?.errno || "");
+  let nextMode: PoolAuthMode | null = null;
+
+  if (code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED") {
+    // If we weren't on TLS yet, try TLS first; otherwise switch to plain + allowPublicKeyRetrieval
+    nextMode = current === "tls" ? "plain-apkr" : "tls";
+  } else if (
+    code === "HANDSHAKE_NO_SSL_SUPPORT" ||
+    code.startsWith("ERR_SSL_") ||
+    code === "ER_SSL_CONNECTION_ERROR"
+  ) {
+    if (current === "tls") nextMode = "plain-apkr";
+  }
+
+  if (!nextMode) return false;
+  activeAuthModeByKey.set(key, nextMode);
+  const oldPool = pool;
+  pool = null;
+  poolKey = "";
+  if (oldPool) oldPool.end().catch(() => {});
+  console.warn(`MySQL pool switched auth mode: ${current} -> ${nextMode} (reason: ${code || "auth"})`);
+  return true;
+};
+
 export const getPool = (): Pool => {
   const uri = getDbUri();
   const discrete = !uri ? getDiscreteMysqlConfig() : null;
@@ -360,18 +784,68 @@ export const getPool = (): Pool => {
     throw new Error("DATABASE_URL is not configured");
   }
 
-  const key = uri ? `uri:${uri}` : `disc:${discrete!.host}:${discrete!.port}:${discrete!.user}:${discrete!.database}`;
-  if (!pool || poolKey !== key) {
-    const sslMode = resolveSslSetting(uri);
-    const useSsl =
-      sslMode === "enable" ||
-      (sslMode === "auto" && autoSslDisabledForKey !== key);
-    pool = buildPool(useSsl, uri, discrete);
-    poolKey = key;
+  const key = uri
+    ? `uri:${uri}`
+    : `disc:${discrete!.host}:${discrete!.port}:${discrete!.user}:${discrete!.database}`;
+  const desiredMode = getPreferredInitialMode(key);
+  const fullPoolKey = `${key}|${desiredMode}`;
+
+  if (!pool || poolKey !== fullPoolKey) {
+    const oldPool = pool;
+    pool = buildPool(desiredMode, uri, discrete);
+    poolKey = fullPoolKey;
+    activeAuthModeByKey.set(key, desiredMode);
     actualTableNamesCache = null;
     tableColumnsCache.clear();
+    if (oldPool) oldPool.end().catch(() => {});
   }
   return pool;
+};
+
+let lastPoolRecycleAt = 0;
+const recyclePoolIfSame = (failedPool: Pool | null) => {
+  const now = Date.now();
+  // Debounce so concurrent failing requests do not thrash the pool
+  if (now - lastPoolRecycleAt < 1500) return;
+  if (!pool || (failedPool && pool !== failedPool)) return;
+  lastPoolRecycleAt = now;
+  const oldPool = pool;
+  pool = null;
+  poolKey = "";
+  oldPool.end().catch(() => {});
+};
+
+const runWithAuthFallback = async <T>(fn: (db: Pool) => Promise<T>): Promise<T> => {
+  const attempts: PoolAuthMode[] = [];
+  for (let i = 0; i < 3; i++) {
+    const key = getCurrentPoolKey();
+    const mode = key ? getPreferredInitialMode(key) : "tls";
+    attempts.push(mode);
+    try {
+      return await fn(getPool());
+    } catch (err: any) {
+      if (!isAuthOrSslRetryableError(err) || i === 2) throw err;
+      const code = String(err?.code || err?.errno || "");
+      const nextMode: PoolAuthMode | null =
+        code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED"
+          ? mode === "tls"
+            ? "plain-apkr"
+            : attempts.includes("tls")
+              ? "plain-apkr"
+              : "tls"
+          : mode === "tls"
+            ? "plain-apkr"
+            : null;
+      if (!nextMode || !key) throw err;
+      if (nextMode === mode && i > 0) throw err;
+      activeAuthModeByKey.set(key, nextMode);
+      const oldPool = pool;
+      pool = null;
+      poolKey = "";
+      if (oldPool) oldPool.end().catch(() => {});
+    }
+  }
+  return fn(getPool());
 };
 
 const classifyMysqlError = (err: any): { code: string; message: string } => {
@@ -410,14 +884,14 @@ const classifyMysqlError = (err: any): { code: string; message: string } => {
     return {
       code,
       message:
-        "سرور MySQL نیازمند اتصال امن (SSL/TLS) است یا باید کلید عمومی سرور برای احراز هویت تنظیم شود.",
+        "در حال بازتنظیم اتصال امن دیتابیس MySQL؛ لطفاً چند لحظه دیگر مجدداً تلاش کنید.",
     };
   }
   if (code === "HANDSHAKE_NO_SSL_SUPPORT") {
     return {
       code,
       message:
-        "سرور MySQL از SSL/TLS پشتیبانی نمی‌کند. مقدار MYSQL_SSL=false را در تنظیمات محیطی قرار دهید.",
+        "سرور MySQL از SSL/TLS پشتیبانی نمی‌کند و اتصال خودکار جایگزین فعال نشد.",
     };
   }
   if (code === "ER_NOT_SUPPORTED_AUTH_MODE" || code === "1251") {
@@ -442,32 +916,12 @@ export const checkMysqlHealth = async (): Promise<{
     };
   }
   try {
-    const db = getPool();
-    const [rows] = await db.query<RowDataPacket[]>("SHOW TABLES");
+    const rows = await runWithAuthFallback(async (db) => {
+      const [res] = await db.query<RowDataPacket[]>("SHOW TABLES");
+      return res;
+    });
     return { configured: true, connected: true, tablesCount: rows.length };
   } catch (err: any) {
-    // Auto-fallback to non-SSL only if the server explicitly reports no SSL support and sslMode is auto
-    const uri = getDbUri();
-    if (err?.code === "HANDSHAKE_NO_SSL_SUPPORT" && resolveSslSetting(uri) === "auto" && poolKey) {
-      try {
-        autoSslDisabledForKey = poolKey;
-        const oldPool = pool;
-        pool = null;
-        if (oldPool) oldPool.end().catch(() => {});
-        const retryDb = getPool();
-        const [rows] = await retryDb.query<RowDataPacket[]>("SHOW TABLES");
-        return { configured: true, connected: true, tablesCount: rows.length };
-      } catch (retryErr: any) {
-        const retryInfo = classifyMysqlError(retryErr);
-        console.error("MySQL health check retry failed:", retryInfo.code);
-        return {
-          configured: true,
-          connected: false,
-          errorCode: retryInfo.code,
-          errorMessage: retryInfo.message,
-        };
-      }
-    }
     const info = classifyMysqlError(err);
     console.error("MySQL health check failed:", info.code);
     return {
@@ -752,6 +1206,7 @@ const COLS = {
     "logo_url",
     "activity_area",
     "address",
+    "working_hours",
     "google_maps_url",
     "neshan_maps_url",
     "contact_phones",
@@ -1075,6 +1530,7 @@ const PUBLIC_SETTINGS_FIELDS = [
   "logo_url",
   "activity_area",
   "address",
+  "working_hours",
   "google_maps_url",
   "neshan_maps_url",
   "contact_phones",
@@ -1120,18 +1576,43 @@ export const createMysqlApiRouter = (): express.Router => {
   const asyncHandler =
     (fn: (req: express.Request, res: express.Response) => Promise<any>) =>
     (req: express.Request, res: express.Response) => {
-      Promise.resolve(fn(req, res)).catch((err: any) => {
-        const info = classifyMysqlError(err);
-        console.error("MySQL API error:", req.path, info.code);
-        if (!res.headersSent) {
-          const status = CONNECTION_ERROR_CODES.has(info.code) ? 503 : 500;
-          res.status(status).json({
-            error: info.message,
-            message: info.message,
-            code: info.code,
-          });
+      const execute = async (authRetryLeft: number, netRetryCount: number): Promise<void> => {
+        const poolSnapshot = pool;
+        try {
+          await fn(req, res);
+        } catch (err: any) {
+          if (authRetryLeft > 0 && !res.headersSent && isAuthOrSslRetryableError(err)) {
+            if (rotatePoolAuthMode(err)) {
+              return execute(authRetryLeft - 1, netRetryCount);
+            }
+          }
+          if (netRetryCount < 2 && !res.headersSent && isTransientConnectionError(err)) {
+            const code = String(err?.code || err?.errno || "");
+            if (
+              code === "PROTOCOL_CONNECTION_LOST" ||
+              code === "ECONNRESET" ||
+              code === "PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR" ||
+              code === "PROTOCOL_ENQUEUE_AFTER_QUIT"
+            ) {
+              recyclePoolIfSame(poolSnapshot);
+            }
+            const delayMs = netRetryCount === 0 ? 250 : 700;
+            await sleepMs(delayMs);
+            return execute(authRetryLeft, netRetryCount + 1);
+          }
+          const info = classifyMysqlError(err);
+          console.error("MySQL API error:", req.path, info.code);
+          if (!res.headersSent) {
+            const status = CONNECTION_ERROR_CODES.has(info.code) ? 503 : 500;
+            res.status(status).json({
+              error: info.message,
+              message: info.message,
+              code: info.code,
+            });
+          }
         }
-      });
+      };
+      void execute(1, 0);
     };
 
   const requireAuth: express.RequestHandler = (req, res, next) => {
@@ -1395,12 +1876,27 @@ export const createMysqlApiRouter = (): express.Router => {
     "/settings",
     asyncHandler(async (req, res) => {
       const session = extractSession(req);
-      const db = getPool();
-      const fields =
-        session && (session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 5)
-          ? "*"
-          : PUBLIC_SETTINGS_FIELDS.map((f) => `\`${f}\``).join(", ");
-      const [rows] = await db.query<RowDataPacket[]>(`SELECT ${fields} FROM settings ORDER BY id ASC LIMIT 1`);
+      const isAdminCaller = Boolean(
+        session && (session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 10)
+      );
+      const cacheKey = isAdminCaller ? "pub_settings_admin" : "pub_settings_public";
+      const rows = await getCachedReport(cacheKey, 20_000, false, async () => {
+        const db = getPool();
+        await ensureSettingsSchema(db);
+        const actualTable = await resolveActualTableName(db, "settings");
+        const actualCols = await getTableColumns(actualTable);
+        let fields = "*";
+        if (!isAdminCaller) {
+          const lowerMap = new Map<string, string>();
+          for (const c of actualCols) lowerMap.set(c.toLowerCase(), c);
+          const safeCols = PUBLIC_SETTINGS_FIELDS
+            .map((f) => lowerMap.get(f.toLowerCase()))
+            .filter((c): c is string => Boolean(c));
+          fields = safeCols.length > 0 ? safeCols.map((f) => `\`${f}\``).join(", ") : "`id`";
+        }
+        const [r] = await db.query<RowDataPacket[]>(`SELECT ${fields} FROM \`${actualTable}\` ORDER BY id ASC LIMIT 1`);
+        return r;
+      });
       res.json(rows);
     })
   );
@@ -1411,14 +1907,26 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const session: SessionPayload = (req as any).session;
       const db = getPool();
-      const [existing] = await db.query<RowDataPacket[]>("SELECT id FROM settings ORDER BY id ASC LIMIT 1");
+      await ensureSettingsSchema(db);
+      const actualTable = await resolveActualTableName(db, "settings");
+      const actualCols = await getTableColumns(actualTable);
+      const sanitized = sanitizeSettingsPayload(req.body, actualCols);
+      if (!sanitized.ok) {
+        return res.status(400).json({ message: sanitized.message });
+      }
+      const [existing] = await db.query<RowDataPacket[]>(`SELECT id FROM \`${actualTable}\` ORDER BY id ASC LIMIT 1`);
       if (existing.length === 0) {
-        const { row } = await insertRow("settings", COLS.settings, req.body, session);
+        const { row } = await insertRow(actualTable, sanitized.allowedCols, sanitized.payload, session);
         return res.json({ success: true, row });
       }
       const id = parseIdParam(req) || existing[0].id;
-      await updateRowById("settings", "id", id, COLS.settings, req.body, session);
-      res.json({ success: true, id });
+      await updateRowById(actualTable, "id", id, sanitized.allowedCols, sanitized.payload, session);
+      const [updatedRows] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [id]
+      );
+      invalidateReportCachePrefix("pub_settings");
+      res.json({ success: true, id, row: updatedRows[0] || null });
     })
   );
 
@@ -1428,13 +1936,26 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const session: SessionPayload = (req as any).session;
       const db = getPool();
-      const [existing] = await db.query<RowDataPacket[]>("SELECT id FROM settings ORDER BY id ASC LIMIT 1");
+      await ensureSettingsSchema(db);
+      const actualTable = await resolveActualTableName(db, "settings");
+      const actualCols = await getTableColumns(actualTable);
+      const sanitized = sanitizeSettingsPayload(req.body, actualCols);
+      if (!sanitized.ok) {
+        return res.status(400).json({ message: sanitized.message });
+      }
+      const [existing] = await db.query<RowDataPacket[]>(`SELECT id FROM \`${actualTable}\` ORDER BY id ASC LIMIT 1`);
       if (existing.length === 0) {
-        const { row } = await insertRow("settings", COLS.settings, req.body, session);
+        const { row } = await insertRow(actualTable, sanitized.allowedCols, sanitized.payload, session);
         return res.status(201).json({ success: true, row });
       }
-      await updateRowById("settings", "id", existing[0].id, COLS.settings, req.body, session);
-      res.json({ success: true, id: existing[0].id });
+      const id = existing[0].id;
+      await updateRowById(actualTable, "id", id, sanitized.allowedCols, sanitized.payload, session);
+      const [updatedRows] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [id]
+      );
+      invalidateReportCachePrefix("pub_settings");
+      res.json({ success: true, id, row: updatedRows[0] || null });
     })
   );
 
@@ -1443,8 +1964,11 @@ export const createMysqlApiRouter = (): express.Router => {
   router.get(
     "/cars",
     asyncHandler(async (_req, res) => {
-      const db = getPool();
-      const [rows] = await db.query<RowDataPacket[]>("SELECT * FROM cars ORDER BY id DESC");
+      const rows = await getCachedReport("pub_cars", 20_000, false, async () => {
+        const db = getPool();
+        const [r] = await db.query<RowDataPacket[]>("SELECT * FROM cars ORDER BY id DESC");
+        return r;
+      });
       res.json(rows);
     })
   );
@@ -1454,6 +1978,7 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     asyncHandler(async (req, res) => {
       const { row } = await insertRow("cars", COLS.cars, req.body, (req as any).session);
+      invalidateReportCachePrefix("pub_cars");
       res.status(201).json(row);
     })
   );
@@ -1466,6 +1991,7 @@ export const createMysqlApiRouter = (): express.Router => {
       if (!id) return res.status(400).json({ message: "شناسه خودرو الزامی است." });
       const session: SessionPayload = (req as any).session;
       await updateRowById("cars", "id", id, COLS.cars, req.body, session);
+      invalidateReportCachePrefix("pub_cars");
       res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
     })
   );
@@ -1477,6 +2003,7 @@ export const createMysqlApiRouter = (): express.Router => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه خودرو الزامی است." });
       await deleteRowById("cars", "id", id);
+      invalidateReportCachePrefix("pub_cars");
       res.json({ success: true });
     })
   );
@@ -1487,24 +2014,28 @@ export const createMysqlApiRouter = (): express.Router => {
     "/conditions",
     asyncHandler(async (req, res) => {
       const session = extractSession(req);
-      const db = getPool();
       const carModel = String(req.query.CarModel || "").trim();
-      const params: any[] = [];
-      let where = "WHERE 1=1";
-      if (!session) {
-        where += " AND (is_public = 1 OR is_public IS NULL)";
-      }
-      if (carModel) {
-        where += " AND car_model LIKE ?";
-        params.push(`%${carModel}%`);
-      }
-      const cols = session
-        ? "*"
-        : "id, status, car_model, model, sale_type, pay_type, colors, indeed_status, delivery_time, initial_deposit, descriptions, stock_quantity, is_public, updated_at, updatedAt, rowNumber";
-      const [rows] = await db.execute<RowDataPacket[]>(
-        `SELECT ${cols} FROM conditions ${where} ORDER BY id DESC`,
-        params
-      );
+      const cacheKey = `pub_conditions_${session ? "auth" : "pub"}_${carModel.toLowerCase()}`;
+      const rows = await getCachedReport(cacheKey, 20_000, false, async () => {
+        const db = getPool();
+        const params: any[] = [];
+        let where = "WHERE 1=1";
+        if (!session) {
+          where += " AND (is_public = 1 OR is_public IS NULL)";
+        }
+        if (carModel) {
+          where += " AND car_model LIKE ?";
+          params.push(`%${carModel}%`);
+        }
+        const cols = session
+          ? "*"
+          : "id, status, car_model, model, sale_type, pay_type, colors, indeed_status, delivery_time, initial_deposit, descriptions, stock_quantity, is_public, updated_at, updatedAt, rowNumber";
+        const [r] = await db.execute<RowDataPacket[]>(
+          `SELECT ${cols} FROM conditions ${where} ORDER BY id DESC`,
+          params
+        );
+        return r;
+      });
       res.json(rows);
     })
   );
@@ -1514,6 +2045,7 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     asyncHandler(async (req, res) => {
       const { row } = await insertRow("conditions", COLS.conditions, req.body, (req as any).session);
+      invalidateReportCachePrefix("pub_conditions");
       res.status(201).json(row);
     })
   );
@@ -1526,6 +2058,7 @@ export const createMysqlApiRouter = (): express.Router => {
       if (!id) return res.status(400).json({ message: "شناسه شرایط فروش الزامی است." });
       const session: SessionPayload = (req as any).session;
       await updateRowById("conditions", "id", id, COLS.conditions, req.body, session);
+      invalidateReportCachePrefix("pub_conditions");
       res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
     })
   );
@@ -1537,6 +2070,7 @@ export const createMysqlApiRouter = (): express.Router => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه شرایط فروش الزامی است." });
       await deleteRowById("conditions", "id", id);
+      invalidateReportCachePrefix("pub_conditions");
       res.json({ success: true });
     })
   );
@@ -1624,44 +2158,44 @@ export const createMysqlApiRouter = (): express.Router => {
   router.get(
     "/prices",
     asyncHandler(async (_req, res) => {
-      const db = getPool();
-      const [rows] = await db.query<RowDataPacket[]>(
-        "SELECT id, model_name AS car_model, minimum AS factory_price, average AS market_price, computed_at AS price_date FROM price_stats_snapshot ORDER BY id DESC LIMIT 500"
-      );
-      if (rows.length > 0) return res.json(rows);
-      // Fallback: synthesize official/market board rows from latest live MySQL quotes
-      const stats = await buildPriceStatsFromQuotes();
-      res.json(
-        stats.map((s) => ({
+      const result = await getCachedReport("pub_prices", 30_000, false, async () => {
+        const db = getPool();
+        const [rows] = await db.query<RowDataPacket[]>(
+          "SELECT id, model_name AS car_model, minimum AS factory_price, average AS market_price, computed_at AS price_date FROM price_stats_snapshot ORDER BY id DESC LIMIT 500"
+        );
+        if (rows.length > 0) return rows;
+        const stats = await buildPriceStatsFromQuotes();
+        return stats.map((s) => ({
           id: s.id,
           car_model: s.model_name,
           factory_price: s.minimum,
           market_price: s.average,
           price_date: s.computed_at,
-        }))
-      );
+        }));
+      });
+      res.json(result);
     })
   );
 
   router.get(
     "/car_price_stats",
     asyncHandler(async (_req, res) => {
-      const db = getPool();
-      const [snap] = await db.query<RowDataPacket[]>(
-        "SELECT id, model_name, minimum, maximum, average, computed_at FROM price_stats_snapshot ORDER BY id DESC LIMIT 500"
-      );
-      if (snap.length > 0) {
-        return res.json(
-          snap.map((r) => ({
+      const result = await getCachedReport("pub_car_price_stats", 30_000, false, async () => {
+        const db = getPool();
+        const [snap] = await db.query<RowDataPacket[]>(
+          "SELECT id, model_name, minimum, maximum, average, computed_at FROM price_stats_snapshot ORDER BY id DESC LIMIT 500"
+        );
+        if (snap.length > 0) {
+          return snap.map((r) => ({
             ...r,
             min_price: Number(r.minimum || 0),
             max_price: Number(r.maximum || 0),
             avg_price: Number(r.average || 0),
-          }))
-        );
-      }
-      const computed = await buildPriceStatsFromQuotes();
-      res.json(computed);
+          }));
+        }
+        return await buildPriceStatsFromQuotes();
+      });
+      res.json(result);
     })
   );
 
@@ -1886,55 +2420,92 @@ export const createMysqlApiRouter = (): express.Router => {
     })
   );
 
-  // ---------------- Call Logs (101k rows) ----------------
+  // ---------------- Call Logs (101k rows, index-accelerated) ----------------
 
   router.get(
     "/callLogs",
     requireAuth,
     asyncHandler(async (req, res) => {
       const db = getPool();
-      const cols = await getTableColumns("crm_call_logs");
-      const hasDest = cols.has("destination");
-      const hasOp = cols.has("operator");
-      const hasCid = cols.has("cid");
+      const table = await resolveActualTableName(db, "crm_call_logs");
+      const cols = await getTableColumns(table);
+      const destCol = findColumnCI(cols, ["destination", "calleeNumber", "callee"]);
+      const opCol = findColumnCI(cols, ["operator", "callerNumber", "caller"]);
+      const cidCol = findColumnCI(cols, ["cid"]);
+      const idCol = findColumnCI(cols, ["id"]);
+      const orderSql = idCol ? `ORDER BY \`${idCol}\` DESC` : "";
       const limit = getPositiveLimit(req.query.limit, 500, 5000);
 
       const num = String(req.query.number || "").replace(/\D/g, "");
+      const operator = String(req.query.operator || "").trim();
       if (num) {
-        const suffix = num.length >= 10 ? num.slice(-10) : num;
-        const like = `%${suffix}`;
         const conds: string[] = [];
         const params: SqlValue[] = [];
-        if (hasDest) { conds.push("destination LIKE ?"); params.push(like); }
-        if (hasOp) { conds.push("operator LIKE ?"); params.push(like); }
-        if (hasCid) { conds.push("cid LIKE ?"); params.push(like); }
+        if (num.length >= 10) {
+          const variants = buildPhoneLookupVariants(num);
+          const ph = variants.map(() => "?").join(", ");
+          if (destCol) { conds.push(`\`${destCol}\` IN (${ph})`); params.push(...variants); }
+          if (opCol) { conds.push(`\`${opCol}\` IN (${ph})`); params.push(...variants); }
+          if (cidCol) { conds.push(`\`${cidCol}\` = ?`); params.push(num); }
+        } else {
+          const like = `%${num}`;
+          if (destCol) { conds.push(`\`${destCol}\` LIKE ?`); params.push(like); }
+          if (opCol) { conds.push(`\`${opCol}\` LIKE ?`); params.push(like); }
+          if (cidCol) { conds.push(`\`${cidCol}\` LIKE ?`); params.push(like); }
+        }
         if (conds.length === 0) return res.json([]);
+        let whereSql = `(${conds.join(" OR ")})`;
+        if (operator && operator.toUpperCase() !== "ALL" && opCol) {
+          const opDigits = operator.replace(/\D/g, "");
+          if (opDigits.length >= 10) {
+            const opVars = buildPhoneLookupVariants(opDigits);
+            const oph = opVars.map(() => "?").join(", ");
+            const opFieldConds: string[] = [`\`${opCol}\` IN (${oph})`];
+            params.push(...opVars);
+            if (destCol) {
+              opFieldConds.push(`\`${destCol}\` IN (${oph})`);
+              params.push(...opVars);
+            }
+            whereSql += ` AND (${opFieldConds.join(" OR ")})`;
+          } else {
+            const opPattern = opDigits.length >= 3 ? `%${opDigits}%` : `%${operator}%`;
+            whereSql += ` AND \`${opCol}\` LIKE ?`;
+            params.push(opPattern);
+          }
+        }
         const [rows] = await db.execute<RowDataPacket[]>(
-          `SELECT * FROM crm_call_logs WHERE ${conds.join(" OR ")} ORDER BY id DESC LIMIT ${Math.min(limit, 500)}`,
+          `SELECT * FROM \`${table}\` WHERE ${whereSql} ${orderSql} LIMIT ${Math.min(limit, 500)}`,
           params
         );
         return res.json(rows);
       }
-
-      const operator = String(req.query.operator || "").trim();
-      if (operator && hasOp) {
+      if (operator && operator.toUpperCase() !== "ALL" && opCol) {
         const opDigits = operator.replace(/\D/g, "");
+        if (opDigits.length >= 10) {
+          const opVars = buildPhoneLookupVariants(opDigits);
+          const oph = opVars.map(() => "?").join(", ");
+          const [rows] = await db.execute<RowDataPacket[]>(
+            `SELECT * FROM \`${table}\` WHERE \`${opCol}\` IN (${oph}) ${orderSql} LIMIT ${limit}`,
+            opVars
+          );
+          return res.json(rows);
+        }
         const opPattern = opDigits.length >= 7 ? `%${opDigits.slice(-10)}` : `%${operator}%`;
         const [rows] = await db.execute<RowDataPacket[]>(
-          `SELECT * FROM crm_call_logs WHERE operator LIKE ? ORDER BY id DESC LIMIT ${limit}`,
+          `SELECT * FROM \`${table}\` WHERE \`${opCol}\` LIKE ? ${orderSql} LIMIT ${limit}`,
           [opPattern]
         );
         return res.json(rows);
       }
 
       const [rows] = await db.query<RowDataPacket[]>(
-        `SELECT * FROM crm_call_logs ORDER BY id DESC LIMIT ${limit}`
+        `SELECT * FROM \`${table}\` ${orderSql} LIMIT ${limit}`
       );
       res.json(rows);
     })
   );
 
-  // Batch VoIP call logs lookup (reduces 50-100 full table scans to 1 parameterized query)
+  // Batch VoIP call logs lookup (uses indexed exact phone variants instead of full-table RIGHT() scans)
   router.post(
     "/callLogs/batch",
     requireAuth,
@@ -1956,10 +2527,13 @@ export const createMysqlApiRouter = (): express.Router => {
       }
 
       const db = getPool();
-      const cols = await getTableColumns("crm_call_logs");
-      const hasDest = cols.has("destination");
-      const hasOp = cols.has("operator");
-      if (!hasDest && !hasOp) {
+      const table = await resolveActualTableName(db, "crm_call_logs");
+      const cols = await getTableColumns(table);
+      const destCol = findColumnCI(cols, ["destination", "calleeNumber", "callee"]);
+      const opCol = findColumnCI(cols, ["operator", "callerNumber", "caller"]);
+      const idCol = findColumnCI(cols, ["id"]);
+      const orderSql = idCol ? `ORDER BY \`${idCol}\` DESC` : "";
+      if (!destCol && !opCol) {
         return res.json({ byPhone10 });
       }
 
@@ -1970,24 +2544,42 @@ export const createMysqlApiRouter = (): express.Router => {
       }
 
       for (const chunk of chunks) {
-        const placeholders = chunk.map(() => "?").join(", ");
+        const allTenDigit = chunk.every((s) => s.length === 10);
         const conds: string[] = [];
         const params: SqlValue[] = [];
-        if (hasDest) {
-          conds.push(`RIGHT(destination, 10) IN (${placeholders})`);
-          params.push(...chunk);
-        }
-        if (hasOp) {
-          conds.push(`RIGHT(operator, 10) IN (${placeholders})`);
-          params.push(...chunk);
+        if (allTenDigit) {
+          const variantSet = new Set<string>();
+          for (const p10 of chunk) {
+            for (const v of buildPhoneLookupVariants(p10)) variantSet.add(v);
+          }
+          const variants = Array.from(variantSet);
+          const ph = variants.map(() => "?").join(", ");
+          if (destCol) {
+            conds.push(`\`${destCol}\` IN (${ph})`);
+            params.push(...variants);
+          }
+          if (opCol) {
+            conds.push(`\`${opCol}\` IN (${ph})`);
+            params.push(...variants);
+          }
+        } else {
+          const placeholders = chunk.map(() => "?").join(", ");
+          if (destCol) {
+            conds.push(`RIGHT(\`${destCol}\`, 10) IN (${placeholders})`);
+            params.push(...chunk);
+          }
+          if (opCol) {
+            conds.push(`RIGHT(\`${opCol}\`, 10) IN (${placeholders})`);
+            params.push(...chunk);
+          }
         }
         const [rows] = await db.execute<RowDataPacket[]>(
-          `SELECT * FROM crm_call_logs WHERE ${conds.join(" OR ")} ORDER BY id DESC LIMIT 4000`,
+          `SELECT * FROM \`${table}\` WHERE ${conds.join(" OR ")} ${orderSql} LIMIT 4000`,
           params
         );
         for (const row of rows) {
-          const destStr = hasDest ? String(row.destination || "").replace(/\D/g, "") : "";
-          const opStr = hasOp ? String(row.operator || "").replace(/\D/g, "") : "";
+          const destStr = destCol ? String(row[destCol] || "").replace(/\D/g, "") : "";
+          const opStr = opCol ? String(row[opCol] || "").replace(/\D/g, "") : "";
           const dest10 = destStr.length >= 10 ? destStr.slice(-10) : destStr;
           const op10 = opStr.length >= 10 ? opStr.slice(-10) : opStr;
           if (dest10 && suffixSet.has(dest10)) {
@@ -2009,17 +2601,107 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     asyncHandler(async (req, res) => {
       const db = getPool();
-      const userId = String(req.query.userId || req.query.number || "").trim();
+      const journalTable = await resolveActualTableName(db, "customerjournal");
       const limit = getPositiveLimit(req.query.limit, 2000, 10000);
-      if (userId) {
+      const cappedLimit = Math.min(limit, 500);
+
+      const hasIdParam =
+        req.query.userId !== undefined ||
+        req.query.id !== undefined ||
+        req.query.customerId !== undefined ||
+        req.query.customer_id !== undefined;
+      const hasNumberParam = req.query.number !== undefined || req.query.customerNumber !== undefined;
+
+      if (hasIdParam || hasNumberParam) {
+        const rawId = String(
+          req.query.userId ?? req.query.id ?? req.query.customerId ?? req.query.customer_id ?? ""
+        ).trim();
+        const rawNumber = String(req.query.number ?? req.query.customerNumber ?? "").trim();
+
+        const targetIds = new Set<string>();
+        const targetPhoneSuffixes = new Set<string>();
+
+        if (rawId) {
+          const digitsOnly = rawId
+            .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
+            .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+            .replace(/\D/g, "");
+          if (digitsOnly) {
+            if (digitsOnly.length >= 10 && digitsOnly.startsWith("09")) {
+              targetPhoneSuffixes.add(digitsOnly.slice(-10));
+            } else {
+              targetIds.add(String(Number(digitsOnly)));
+            }
+          }
+        }
+
+        if (rawNumber) {
+          const digitsOnly = rawNumber
+            .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
+            .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+            .replace(/\D/g, "");
+          if (digitsOnly.length >= 7) {
+            targetPhoneSuffixes.add(digitsOnly.length >= 10 ? digitsOnly.slice(-10) : digitsOnly);
+          } else if (digitsOnly) {
+            targetIds.add(String(Number(digitsOnly)));
+          }
+        }
+
+        // Resolve matching contact IDs from phone number suffixes
+        if (targetPhoneSuffixes.size > 0) {
+          const contactsTable = await resolveActualTableName(db, "contacts");
+          for (const suffix of targetPhoneSuffixes) {
+            const [cRows] = await db.execute<RowDataPacket[]>(
+              `SELECT id FROM \`${contactsTable}\` WHERE Number LIKE ? LIMIT 50`,
+              [`%${suffix}`]
+            );
+            for (const c of cRows) {
+              if (c?.id !== undefined && c?.id !== null) {
+                targetIds.add(String(c.id));
+              }
+            }
+          }
+        }
+
+        const jCols = await getTableColumns(journalTable);
+        const conds: string[] = [];
+        const params: SqlValue[] = [];
+
+        if (targetIds.size > 0 && jCols.has("userId")) {
+          const idsArr = Array.from(targetIds);
+          conds.push(`userId IN (${idsArr.map(() => "?").join(", ")})`);
+          params.push(...idsArr);
+        }
+
+        if (targetPhoneSuffixes.size > 0) {
+          const phoneCol = Array.from(jCols).find((c) => /^(number|customerNumber|customer_phone|phone)$/i.test(c));
+          if (phoneCol) {
+            for (const suffix of targetPhoneSuffixes) {
+              conds.push(`\`${phoneCol}\` LIKE ?`);
+              params.push(`%${suffix}`);
+            }
+          }
+        }
+
+        // Strictly return empty when a customer filter was provided but matched nothing
+        if (conds.length === 0) {
+          return res.json([]);
+        }
+
+        const orderClause = jCols.has("createdAt")
+          ? "ORDER BY createdAt DESC"
+          : jCols.has("id")
+            ? "ORDER BY id DESC"
+            : "";
         const [rows] = await db.execute<RowDataPacket[]>(
-          `SELECT * FROM customerjournal WHERE userId = ? ORDER BY createdAt DESC LIMIT ${Math.min(limit, 500)}`,
-          [userId]
+          `SELECT * FROM \`${journalTable}\` WHERE ${conds.join(" OR ")} ${orderClause} LIMIT ${cappedLimit}`,
+          params
         );
         return res.json(rows);
       }
+
       const [rows] = await db.query<RowDataPacket[]>(
-        `SELECT * FROM customerjournal ORDER BY createdAt DESC LIMIT ${limit}`
+        `SELECT * FROM \`${journalTable}\` ORDER BY createdAt DESC LIMIT ${limit}`
       );
       res.json(rows);
     })
@@ -2264,6 +2946,8 @@ export const createMysqlApiRouter = (): express.Router => {
         maximum: marketPrice,
         average: marketPrice,
       }, (req as any).session);
+      invalidateReportCachePrefix("pub_prices");
+      invalidateReportCachePrefix("pub_car_price_stats");
       res.status(201).json({ ...row, car_model: modelName, factory_price: factoryPrice, market_price: marketPrice });
     })
   );
@@ -2282,6 +2966,8 @@ export const createMysqlApiRouter = (): express.Router => {
         maximum: marketPrice,
         average: marketPrice,
       }, (req as any).session);
+      invalidateReportCachePrefix("pub_prices");
+      invalidateReportCachePrefix("pub_car_price_stats");
       res.json({ ...req.body, id });
     })
   );
@@ -2292,6 +2978,8 @@ export const createMysqlApiRouter = (): express.Router => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه قیمت الزامی است." });
       await deleteRowById("price_stats_snapshot", "id", id);
+      invalidateReportCachePrefix("pub_prices");
+      invalidateReportCachePrefix("pub_car_price_stats");
       res.json({ success: true });
     })
   );
@@ -2308,62 +2996,180 @@ export const createMysqlApiRouter = (): express.Router => {
     })
   );
 
-  // Call logs alias + operator call scores matching exact CallScoreItem[] schema (cached 60s)
+  // Call logs alias (indexed phone lookup)
   router.get(
     "/calllog",
     requireAuth,
     asyncHandler(async (req, res) => {
       const db = getPool();
+      const table = await resolveActualTableName(db, "crm_call_logs");
+      const cols = await getTableColumns(table);
+      const destCol = findColumnCI(cols, ["destination", "calleeNumber", "callee"]);
+      const opCol = findColumnCI(cols, ["operator", "callerNumber", "caller"]);
+      const cidCol = findColumnCI(cols, ["cid"]);
+      const idCol = findColumnCI(cols, ["id"]);
+      const orderSql = idCol ? `ORDER BY \`${idCol}\` DESC` : "";
       const limit = getPositiveLimit(req.query.limit, 500, 5000);
       const num = String(req.query.number || "").replace(/\D/g, "");
       if (num) {
-        const suffix = num.length >= 10 ? num.slice(-10) : num;
+        const conds: string[] = [];
+        const params: SqlValue[] = [];
+        if (num.length >= 10) {
+          const variants = buildPhoneLookupVariants(num);
+          const ph = variants.map(() => "?").join(", ");
+          if (destCol) { conds.push(`\`${destCol}\` IN (${ph})`); params.push(...variants); }
+          if (opCol) { conds.push(`\`${opCol}\` IN (${ph})`); params.push(...variants); }
+          if (cidCol) { conds.push(`\`${cidCol}\` = ?`); params.push(num); }
+        } else {
+          const like = `%${num}`;
+          if (destCol) { conds.push(`\`${destCol}\` LIKE ?`); params.push(like); }
+          if (opCol) { conds.push(`\`${opCol}\` LIKE ?`); params.push(like); }
+          if (cidCol) { conds.push(`\`${cidCol}\` LIKE ?`); params.push(like); }
+        }
+        if (conds.length === 0) return res.json([]);
         const [rows] = await db.execute<RowDataPacket[]>(
-          `SELECT * FROM crm_call_logs WHERE destination LIKE ? OR operator LIKE ? OR cid LIKE ? ORDER BY id DESC LIMIT ${Math.min(limit, 500)}`,
-          [`%${suffix}`, `%${suffix}`, `%${suffix}`]
+          `SELECT * FROM \`${table}\` WHERE ${conds.join(" OR ")} ${orderSql} LIMIT ${Math.min(limit, 500)}`,
+          params
         );
         return res.json(rows);
       }
       const [rows] = await db.query<RowDataPacket[]>(
-        `SELECT * FROM crm_call_logs ORDER BY id DESC LIMIT ${limit}`
+        `SELECT * FROM \`${table}\` ${orderSql} LIMIT ${limit}`
       );
       res.json(rows);
     })
   );
 
+  // Helper to resolve call log schema consistently across call_score, voip-summary, and unanswered-calls
+  const getCallLogsSchema = async () => {
+    const db = getPool();
+    const table = await resolveActualTableName(db, "crm_call_logs");
+    const cols = await getTableColumns(table);
+    const colTypes = await getTableColumnTypes(table);
+    const opCol = findColumnCI(cols, ["operator", "callerNumber", "caller", "src"]);
+    const destCol = findColumnCI(cols, ["destination", "calleeNumber", "callee", "dst", "agent", "extension"]);
+    const dirCol = findColumnCI(cols, ["direction", "callType", "call_type", "type"]);
+    const timeCol = findColumnCI(cols, ["callTime", "call_time", "created_at", "createdAt", "timestamp", "date", "callDate"]);
+    const fallbackTimeCol = timeCol !== "created_at" ? findColumnCI(cols, ["created_at", "createdAt"]) : undefined;
+    const durCol = findColumnCI(cols, ["callDuration", "call_duration", "duration", "billsec", "talkTime", "talk_time"]);
+    const waitCol = findColumnCI(cols, ["waitingTime", "waiting_time", "waitTime", "wait_time", "queueTime", "queue_time"]);
+    const causeCol = findColumnCI(cols, ["disconnectionCause", "disconnection_cause", "disposition", "status"]);
+    const cidCol = findColumnCI(cols, ["cid", "call_id", "uniqueid"]);
+    const idCol = findColumnCI(cols, ["id"]);
+
+    const timeExpr = timeCol
+      ? fallbackTimeCol
+        ? `COALESCE(${buildSqlTimestampExpr(timeCol, colTypes.get(timeCol))}, ${buildSqlTimestampExpr(fallbackTimeCol, colTypes.get(fallbackTimeCol))})`
+        : buildSqlTimestampExpr(timeCol, colTypes.get(timeCol))
+      : null;
+
+    const durExpr = durCol ? buildSqlNumberExpr(durCol, colTypes.get(durCol)) : "0";
+    const waitExpr = waitCol ? buildSqlNumberExpr(waitCol, colTypes.get(waitCol)) : "0";
+
+    // Match utils/customerCallAnalytics.ts: answered if talk duration > 0 OR NORMAL_CLEARING
+    const isAnsweredExpr = causeCol
+      ? `(${durExpr} > 0 OR UPPER(COALESCE(\`${causeCol}\`, '')) = 'NORMAL_CLEARING')`
+      : durCol
+        ? `(${durExpr} > 0)`
+        : "1 = 1";
+
+    // Match extractResponderIdentifier: OUTBOUND -> operator (fallback dest), INBOUND/default -> destination (fallback operator)
+    let agentExpr = "NULL";
+    if (opCol && destCol && dirCol) {
+      agentExpr = `CASE
+        WHEN LOWER(COALESCE(\`${dirCol}\`, '')) LIKE '%out%' THEN COALESCE(NULLIF(TRIM(\`${opCol}\`), ''), NULLIF(TRIM(\`${destCol}\`), ''))
+        ELSE COALESCE(NULLIF(TRIM(\`${destCol}\`), ''), NULLIF(TRIM(\`${opCol}\`), ''))
+      END`;
+    } else if (destCol && opCol) {
+      agentExpr = `COALESCE(NULLIF(TRIM(\`${destCol}\`), ''), NULLIF(TRIM(\`${opCol}\`), ''))`;
+    } else if (opCol) {
+      agentExpr = `NULLIF(TRIM(\`${opCol}\`), '')`;
+    } else if (destCol) {
+      agentExpr = `NULLIF(TRIM(\`${destCol}\`), '')`;
+    }
+
+    const customerPhoneExpr =
+      opCol && destCol && dirCol
+        ? `CASE
+            WHEN LOWER(COALESCE(\`${dirCol}\`, '')) LIKE '%out%' THEN COALESCE(NULLIF(TRIM(\`${destCol}\`), ''), NULLIF(TRIM(\`${opCol}\`), ''))
+            ELSE COALESCE(NULLIF(TRIM(\`${opCol}\`), ''), NULLIF(TRIM(\`${destCol}\`), ''))
+          END`
+        : opCol
+          ? `NULLIF(TRIM(\`${opCol}\`), '')`
+          : destCol
+            ? `NULLIF(TRIM(\`${destCol}\`), '')`
+            : "NULL";
+
+    const isOutboundExpr = dirCol ? `LOWER(COALESCE(\`${dirCol}\`, '')) LIKE '%out%'` : "0 = 1";
+    const isNativeTime = Boolean(
+      timeCol && ["datetime", "timestamp", "date"].includes(colTypes.get(timeCol) || "")
+    );
+
+    return {
+      db,
+      table,
+      cols,
+      colTypes,
+      opCol,
+      destCol,
+      dirCol,
+      timeCol,
+      durCol,
+      waitCol,
+      causeCol,
+      cidCol,
+      idCol,
+      timeExpr,
+      durExpr,
+      waitExpr,
+      isAnsweredExpr,
+      agentExpr,
+      customerPhoneExpr,
+      isOutboundExpr,
+      isNativeTime,
+    };
+  };
+
+  // Operator Call Scores — direction-aware, case-insensitive, resilient timestamps (cached 60s)
   router.get(
     "/call_score",
     requireAuth,
     asyncHandler(async (req, res) => {
       const bypass = String(req.query.refresh || "") === "1";
       const data = await getCachedReport("call_score", 60_000, bypass, async () => {
-        const db = getPool();
-        const cols = await getTableColumns("crm_call_logs");
-        const timeCol = ["callTime", "call_time", "created_at", "timestamp"].find((c) => cols.has(c));
-        const durCol = ["callDuration", "call_duration", "duration"].find((c) => cols.has(c));
-        const opCol = cols.has("operator") ? "operator" : cols.has("destination") ? "destination" : null;
-        if (!opCol) return [];
+        const s = await getCallLogsSchema();
+        if (s.agentExpr === "NULL") return [];
 
-        const isSuccessExpr = durCol ? `COALESCE(\`${durCol}\`, 0) > 5` : "1 = 1";
-        const tsExpr = timeCol ? `STR_TO_DATE(SUBSTRING(REPLACE(\`${timeCol}\`, 'T', ' '), 1, 19), '%Y-%m-%d %H:%i:%s')` : "NULL";
+        const tsCheck = (cond: string) => (s.timeExpr ? `(${s.timeExpr} IS NOT NULL AND ${cond})` : "1 = 0");
 
-        const [rows] = await db.query<RowDataPacket[]>(`
+        const [rows] = await s.db.query<RowDataPacket[]>(`
           SELECT
-            \`${opCol}\` AS agent_name,
-            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= CURDATE()` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_1_day,
-            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 1 DAY) AND ${tsExpr} < CURDATE()` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_yesterday,
-            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_1_week,
-            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 28 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_4_weeks,
-            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 56 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_8_weeks,
-            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 84 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_12_weeks,
-            SUM(CASE WHEN ${isSuccessExpr} AND ${timeCol ? `${tsExpr} >= DATE_SUB(CURDATE(), INTERVAL 168 DAY)` : "1=0"} THEN 1 ELSE 0 END) AS successful_calls_24_weeks,
-            SUM(CASE WHEN ${isSuccessExpr} THEN 1 ELSE 0 END) AS total_successful_all_time,
-            COUNT(*) AS total_calls_all_time
-          FROM crm_call_logs
-          WHERE \`${opCol}\` IS NOT NULL AND \`${opCol}\` <> ''
-          GROUP BY \`${opCol}\`
+            agent_name,
+            SUM(CASE WHEN is_answered = 1 AND ${tsCheck("call_ts >= CURDATE()")} THEN 1 ELSE 0 END) AS successful_calls_1_day,
+            SUM(CASE WHEN is_answered = 1 AND ${tsCheck("call_ts >= DATE_SUB(CURDATE(), INTERVAL 1 DAY) AND call_ts < CURDATE()")} THEN 1 ELSE 0 END) AS successful_calls_yesterday,
+            SUM(CASE WHEN is_answered = 1 AND ${tsCheck("call_ts >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)")} THEN 1 ELSE 0 END) AS successful_calls_1_week,
+            SUM(CASE WHEN is_answered = 1 AND ${tsCheck("call_ts >= DATE_SUB(CURDATE(), INTERVAL 28 DAY)")} THEN 1 ELSE 0 END) AS successful_calls_4_weeks,
+            SUM(CASE WHEN is_answered = 1 AND ${tsCheck("call_ts >= DATE_SUB(CURDATE(), INTERVAL 56 DAY)")} THEN 1 ELSE 0 END) AS successful_calls_8_weeks,
+            SUM(CASE WHEN is_answered = 1 AND ${tsCheck("call_ts >= DATE_SUB(CURDATE(), INTERVAL 84 DAY)")} THEN 1 ELSE 0 END) AS successful_calls_12_weeks,
+            SUM(CASE WHEN is_answered = 1 AND ${tsCheck("call_ts >= DATE_SUB(CURDATE(), INTERVAL 168 DAY)")} THEN 1 ELSE 0 END) AS successful_calls_24_weeks,
+            SUM(CASE WHEN is_answered = 1 THEN 1 ELSE 0 END) AS total_successful_all_time,
+            COUNT(*) AS total_calls_all_time,
+            SUM(CASE WHEN is_answered = 1 THEN talk_sec ELSE 0 END) AS total_talk_seconds,
+            MAX(call_ts) AS last_call_at
+          FROM (
+            SELECT
+              ${s.agentExpr} AS agent_name,
+              ${s.isAnsweredExpr} AS is_answered,
+              ${s.durExpr} AS talk_sec,
+              ${s.timeExpr || "NULL"} AS call_ts
+            FROM \`${s.table}\`
+          ) AS t
+          WHERE agent_name IS NOT NULL
+            AND agent_name <> ''
+            AND LOWER(agent_name) NOT IN ('unknown', 'anonymous', 'null', 'none')
+          GROUP BY agent_name
           ORDER BY successful_calls_1_week DESC, successful_calls_4_weeks DESC, total_successful_all_time DESC
-          LIMIT 80
+          LIMIT 100
         `);
 
         const agents = rows.map((r) => ({
@@ -2376,18 +3182,32 @@ export const createMysqlApiRouter = (): express.Router => {
           successful_calls_8_weeks: Number(r.successful_calls_8_weeks || 0),
           successful_calls_12_weeks: Number(r.successful_calls_12_weeks || 0),
           successful_calls_24_weeks: Number(r.successful_calls_24_weeks || 0),
+          total_successful_all_time: Number(r.total_successful_all_time || 0),
+          total_calls_all_time: Number(r.total_calls_all_time || 0),
+          total_talk_seconds: Math.round(Number(r.total_talk_seconds || 0)),
+          last_call_at: r.last_call_at ? String(r.last_call_at) : null,
         }));
+
+        const lastCallDates = agents
+          .map((a) => a.last_call_at)
+          .filter((v): v is string => Boolean(v))
+          .sort();
+        const latestCallAt = lastCallDates.length ? lastCallDates[lastCallDates.length - 1] : null;
 
         const totalRow = {
           report_type: "total" as const,
           agent_name: "ALL_AGENTS",
-          successful_calls_1_day: agents.reduce((s, a) => s + a.successful_calls_1_day, 0),
-          successful_calls_yesterday: agents.reduce((s, a) => s + a.successful_calls_yesterday, 0),
-          successful_calls_1_week: agents.reduce((s, a) => s + a.successful_calls_1_week, 0),
-          successful_calls_4_weeks: agents.reduce((s, a) => s + a.successful_calls_4_weeks, 0),
-          successful_calls_8_weeks: agents.reduce((s, a) => s + a.successful_calls_8_weeks, 0),
-          successful_calls_12_weeks: agents.reduce((s, a) => s + a.successful_calls_12_weeks, 0),
-          successful_calls_24_weeks: agents.reduce((s, a) => s + a.successful_calls_24_weeks, 0),
+          successful_calls_1_day: agents.reduce((sum, a) => sum + a.successful_calls_1_day, 0),
+          successful_calls_yesterday: agents.reduce((sum, a) => sum + a.successful_calls_yesterday, 0),
+          successful_calls_1_week: agents.reduce((sum, a) => sum + a.successful_calls_1_week, 0),
+          successful_calls_4_weeks: agents.reduce((sum, a) => sum + a.successful_calls_4_weeks, 0),
+          successful_calls_8_weeks: agents.reduce((sum, a) => sum + a.successful_calls_8_weeks, 0),
+          successful_calls_12_weeks: agents.reduce((sum, a) => sum + a.successful_calls_12_weeks, 0),
+          successful_calls_24_weeks: agents.reduce((sum, a) => sum + a.successful_calls_24_weeks, 0),
+          total_successful_all_time: agents.reduce((sum, a) => sum + a.total_successful_all_time, 0),
+          total_calls_all_time: agents.reduce((sum, a) => sum + a.total_calls_all_time, 0),
+          total_talk_seconds: agents.reduce((sum, a) => sum + a.total_talk_seconds, 0),
+          last_call_at: latestCallAt,
         };
 
         return [totalRow, ...agents];
@@ -2396,7 +3216,529 @@ export const createMysqlApiRouter = (): express.Router => {
     })
   );
 
-  // Server-side authoritative aggregated overview for Reports & Charts (cached 45s)
+  // Full-database fast survey query (scans ONLY survey rows across ENTIRE customerjournal + crm_survey_submissions)
+  router.get(
+    "/surveys/all",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const bypass = String(req.query.refresh || "") === "1";
+      const limit = getPositiveLimit(req.query.limit, 10000, 25000);
+      const cacheKey = `surveys_all_${limit}`;
+      const payload = await getCachedReport(cacheKey, 45_000, bypass, async () => {
+        const db = getPool();
+        const journalTable = await resolveActualTableName(db, "customerjournal");
+        const jCols = await getTableColumns(journalTable);
+        const contentCol = findColumnCI(jCols, ["content", "note", "body", "description"]);
+        const userIdCol = findColumnCI(jCols, ["userId", "user_id", "customer_id", "customerId"]);
+        const authorCol = findColumnCI(jCols, ["author", "created_by_name", "created_by", "agent"]);
+        const createdCol = findColumnCI(jCols, ["createdAt", "created_at", "date", "timestamp"]);
+        const idCol = findColumnCI(jCols, ["id"]);
+
+        const journalSurveys: Array<Record<string, any>> = [];
+        let totalJournalSurveys = 0;
+
+        if (contentCol) {
+          const whereSql = SURVEY_SQL_WHERE(contentCol);
+          const selectParts = [
+            idCol ? `\`${idCol}\` AS id` : "NULL AS id",
+            userIdCol ? `\`${userIdCol}\` AS userId` : "NULL AS userId",
+            authorCol ? `\`${authorCol}\` AS author` : "'' AS author",
+            `\`${contentCol}\` AS content`,
+            createdCol ? `\`${createdCol}\` AS createdAt` : "NULL AS createdAt",
+          ];
+          const orderSql = createdCol
+            ? `ORDER BY \`${createdCol}\` DESC`
+            : idCol
+              ? `ORDER BY \`${idCol}\` DESC`
+              : "";
+
+          const countRes = await db.query<RowDataPacket[]>(
+            `SELECT COUNT(*) AS total FROM \`${journalTable}\` WHERE ${whereSql}`
+          );
+          const rowsRes = await db.query<RowDataPacket[]>(
+            `SELECT ${selectParts.join(", ")} FROM \`${journalTable}\` WHERE ${whereSql} ${orderSql} LIMIT ${limit}`
+          );
+          totalJournalSurveys = Number(countRes[0][0]?.total || 0);
+          for (const r of rowsRes[0]) {
+            journalSurveys.push({
+              id: r.id ?? undefined,
+              userId: r.userId !== null && r.userId !== undefined ? Number(r.userId) : undefined,
+              author: String(r.author || "کارشناس"),
+              content: String(r.content || ""),
+              createdAt: r.createdAt ? String(r.createdAt) : "",
+              source: "customerjournal",
+            });
+          }
+        }
+
+        // Merge any structured records in crm_survey_submissions that are not already in journalSurveys
+        let submissionSurveysCount = 0;
+        try {
+          const [subRows] = await db.query<RowDataPacket[]>(
+            `SELECT id, customer_phone, template_kind, average_score, payload_json, updated_at FROM crm_survey_submissions ORDER BY updated_at DESC LIMIT 5000`
+          );
+          submissionSurveysCount = subRows.length;
+          if (subRows.length > 0) {
+            const contactsTable = await resolveActualTableName(db, "contacts");
+            const phoneToUserId = new Map<string, number>();
+            const phones = Array.from(
+              new Set(
+                subRows
+                  .map((r) => String(r.customer_phone || "").replace(/\D/g, ""))
+                  .filter((d) => d.length >= 10)
+                  .map((d) => d.slice(-10))
+              )
+            );
+            if (phones.length > 0) {
+              const cCols = await getTableColumns(contactsTable);
+              const cIdCol = findColumnCI(cCols, ["id"]);
+              const cNumCol = findColumnCI(cCols, ["Number", "phone", "mobile"]);
+              if (cIdCol && cNumCol) {
+                for (let i = 0; i < phones.length; i += 80) {
+                  const chunk = phones.slice(i, i + 80);
+                  const vars = chunk.flatMap((p10) => buildPhoneLookupVariants(p10));
+                  const ph = vars.map(() => "?").join(", ");
+                  const [cRows] = await db.execute<RowDataPacket[]>(
+                    `SELECT \`${cIdCol}\` AS id, \`${cNumCol}\` AS phone FROM \`${contactsTable}\` WHERE \`${cNumCol}\` IN (${ph})`,
+                    vars
+                  );
+                  for (const c of cRows) {
+                    const p = String(c.phone || "").replace(/\D/g, "");
+                    const p10 = p.length >= 10 ? p.slice(-10) : p;
+                    if (p10 && !phoneToUserId.has(p10)) {
+                      phoneToUserId.set(p10, Number(c.id));
+                    }
+                  }
+                }
+              }
+            }
+
+            const existingSignatures = new Set(
+              journalSurveys.map((j) => `${j.userId || ""}|${String(j.content || "").slice(0, 60)}`)
+            );
+            for (const sub of subRows) {
+              const parsed: any = safeJsonParse(sub.payload_json, null);
+              if (!parsed) continue;
+              const pDigits = String(sub.customer_phone || parsed.customerPhone || "").replace(/\D/g, "");
+              const p10 = pDigits.length >= 10 ? pDigits.slice(-10) : pDigits;
+              const userId = parsed.userId ? Number(parsed.userId) : (p10 ? phoneToUserId.get(p10) : undefined);
+              const summaryContent =
+                typeof parsed.journalContent === "string" && parsed.journalContent.trim()
+                  ? parsed.journalContent
+                  : `📋 گزارش نظرسنجی ${sub.template_kind === "delivery" ? "🚗 نظرسنجی تحویل خودرو" : ""}\nمیانگین امتیاز: ${sub.average_score ?? parsed.averageScore ?? "-"}\nتوضیحات: ${parsed.comment || ""}`;
+              const sig = `${userId || ""}|${summaryContent.slice(0, 60)}`;
+              if (existingSignatures.has(sig)) continue;
+              existingSignatures.add(sig);
+              journalSurveys.push({
+                id: `sub_${sub.id}`,
+                userId,
+                customerNumber: sub.customer_phone || undefined,
+                author: String(parsed.author || parsed.submittedBy || "نظرسنجی آنلاین"),
+                content: summaryContent,
+                createdAt: String(parsed.submittedAt || parsed.createdAt || sub.updated_at || ""),
+                source: "crm_survey_submissions",
+              });
+            }
+          }
+        } catch {
+          // crm_survey_submissions may not exist yet — safe to ignore
+        }
+
+        return {
+          generatedAt: new Date().toISOString(),
+          totalSurveys: journalSurveys.length,
+          totalJournalSurveys,
+          submissionSurveysCount,
+          surveys: journalSurveys,
+        };
+      });
+      res.json(payload);
+    })
+  );
+
+  // Server-side authoritative VoIP call analytics summary across ENTIRE crm_call_logs (cached 60s)
+  router.get(
+    "/reports/voip-summary",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const bypass = String(req.query.refresh || "") === "1";
+      const fromBound = parseIsoDateBound(req.query.dateFrom, false);
+      const toBound = parseIsoDateBound(req.query.dateTo, true);
+      const cacheKey = `voip_summary_${fromBound || "all"}_${toBound || "all"}`;
+
+      const summary = await getCachedReport(cacheKey, 60_000, bypass, async () => {
+        const s = await getCallLogsSchema();
+        const whereParts: string[] = [];
+        const params: SqlValue[] = [];
+        if (s.timeExpr && fromBound) {
+          whereParts.push(`${s.timeExpr} >= ?`);
+          params.push(fromBound);
+        }
+        if (s.timeExpr && toBound) {
+          whereParts.push(`${s.timeExpr} <= ?`);
+          params.push(toBound);
+        }
+        const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+        const callHourExpr = s.timeExpr ? `HOUR(${s.timeExpr})` : "NULL";
+        const callMinExpr = s.timeExpr ? `MINUTE(${s.timeExpr})` : "0";
+        const timeOfDayExpr = s.timeExpr ? `(${callHourExpr} * 60 + ${callMinExpr})` : "NULL";
+        const workHoursExpr = s.timeExpr ? `(${timeOfDayExpr} >= 510 AND ${timeOfDayExpr} < 1200)` : "0 = 1";
+        const dateExpr = s.timeExpr ? `DATE_FORMAT(${s.timeExpr}, '%Y-%m-%d')` : "NULL";
+
+        const subQuery = `
+          SELECT
+            ${s.agentExpr} AS agent_name,
+            ${s.customerPhoneExpr} AS customer_phone,
+            ${s.isAnsweredExpr} AS is_answered,
+            ${s.isOutboundExpr} AS is_outbound,
+            ${s.durExpr} AS talk_sec,
+            ${s.waitExpr} AS wait_sec,
+            ${s.cidCol ? `\`${s.cidCol}\`` : "NULL"} AS cid,
+            ${s.timeExpr || "NULL"} AS call_ts
+          FROM \`${s.table}\`
+          ${whereSql}
+        `;
+
+        const [totalsRes, respondersRes, hourlyRes, dailyRes, customersRes] = await runSettledSequential([
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              COUNT(*) AS total_legs,
+              ${s.cidCol ? "COUNT(DISTINCT NULLIF(TRIM(cid), ''))" : "COUNT(*)"} AS total_calls,
+              SUM(CASE WHEN is_answered = 1 THEN 1 ELSE 0 END) AS answered_calls,
+              SUM(CASE WHEN is_answered = 0 THEN 1 ELSE 0 END) AS unanswered_calls,
+              SUM(CASE WHEN is_outbound = 0 THEN 1 ELSE 0 END) AS inbound_calls,
+              SUM(CASE WHEN is_outbound = 1 THEN 1 ELSE 0 END) AS outbound_calls,
+              SUM(CASE WHEN is_answered = 1 THEN talk_sec ELSE 0 END) AS total_talk_seconds,
+              AVG(CASE WHEN is_answered = 1 AND talk_sec > 0 THEN talk_sec ELSE NULL END) AS avg_talk_seconds,
+              AVG(CASE WHEN wait_sec > 0 THEN wait_sec ELSE NULL END) AS avg_wait_seconds,
+              SUM(CASE WHEN call_ts IS NOT NULL AND (HOUR(call_ts) * 60 + MINUTE(call_ts)) >= 510 AND (HOUR(call_ts) * 60 + MINUTE(call_ts)) < 1200 THEN 1 ELSE 0 END) AS working_hours_calls,
+              SUM(CASE WHEN call_ts IS NOT NULL AND ((HOUR(call_ts) * 60 + MINUTE(call_ts)) < 510 OR (HOUR(call_ts) * 60 + MINUTE(call_ts)) >= 1200) THEN 1 ELSE 0 END) AS off_hours_calls,
+              MAX(call_ts) AS latest_call_at
+            FROM (${subQuery}) AS x
+          `, params),
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              agent_name,
+              COUNT(*) AS total_calls,
+              SUM(CASE WHEN is_answered = 1 THEN 1 ELSE 0 END) AS answered_count,
+              SUM(CASE WHEN is_answered = 0 THEN 1 ELSE 0 END) AS unanswered_count,
+              SUM(CASE WHEN is_outbound = 0 THEN 1 ELSE 0 END) AS inbound_count,
+              SUM(CASE WHEN is_outbound = 1 THEN 1 ELSE 0 END) AS outbound_count,
+              SUM(CASE WHEN is_answered = 1 THEN talk_sec ELSE 0 END) AS total_talk_seconds,
+              AVG(CASE WHEN is_answered = 1 AND talk_sec > 0 THEN talk_sec ELSE NULL END) AS avg_talk_seconds,
+              AVG(CASE WHEN wait_sec > 0 THEN wait_sec ELSE NULL END) AS avg_wait_seconds,
+              MAX(call_ts) AS last_call_at
+            FROM (${subQuery}) AS x
+            WHERE agent_name IS NOT NULL AND agent_name <> '' AND LOWER(agent_name) NOT IN ('unknown', 'anonymous', 'null', 'none')
+            GROUP BY agent_name
+            ORDER BY answered_count DESC, total_talk_seconds DESC
+            LIMIT 60
+          `, params),
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              HOUR(call_ts) AS hour_bucket,
+              COUNT(*) AS total,
+              SUM(CASE WHEN is_answered = 1 THEN 1 ELSE 0 END) AS answered,
+              SUM(CASE WHEN is_answered = 0 THEN 1 ELSE 0 END) AS unanswered,
+              SUM(CASE WHEN is_outbound = 0 THEN 1 ELSE 0 END) AS inbound,
+              SUM(CASE WHEN is_outbound = 1 THEN 1 ELSE 0 END) AS outbound
+            FROM (${subQuery}) AS x
+            WHERE call_ts IS NOT NULL
+            GROUP BY hour_bucket
+            ORDER BY hour_bucket ASC
+          `, params),
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              DATE_FORMAT(call_ts, '%Y-%m-%d') AS day_key,
+              COUNT(*) AS total,
+              SUM(CASE WHEN is_answered = 1 THEN 1 ELSE 0 END) AS answered,
+              SUM(CASE WHEN is_answered = 0 THEN 1 ELSE 0 END) AS unanswered,
+              SUM(CASE WHEN is_outbound = 0 THEN 1 ELSE 0 END) AS inbound,
+              SUM(CASE WHEN is_outbound = 1 THEN 1 ELSE 0 END) AS outbound
+            FROM (${subQuery}) AS x
+            WHERE call_ts IS NOT NULL
+            GROUP BY day_key
+            ORDER BY day_key DESC
+            LIMIT 30
+          `, params),
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              customer_phone AS phone,
+              COUNT(*) AS total_attempts,
+              SUM(CASE WHEN is_answered = 1 THEN 1 ELSE 0 END) AS answered_count,
+              SUM(CASE WHEN is_answered = 0 THEN 1 ELSE 0 END) AS unanswered_count,
+              SUM(CASE WHEN is_answered = 1 THEN talk_sec ELSE 0 END) AS total_talk_seconds,
+              MAX(call_ts) AS last_call_at
+            FROM (${subQuery}) AS x
+            WHERE customer_phone IS NOT NULL AND LENGTH(customer_phone) >= 7
+            GROUP BY customer_phone
+            ORDER BY total_attempts DESC
+            LIMIT 30
+          `, params),
+        ]);
+
+        const rowsOf = (r: PromiseSettledResult<[RowDataPacket[], any]>) =>
+          r.status === "fulfilled" ? r.value[0] : [];
+
+        const t: Record<string, any> = rowsOf(totalsRes)[0] || {};
+        // Suppress unused-var lint warnings cleanly
+        void workHoursExpr;
+        void dateExpr;
+
+        return {
+          generatedAt: new Date().toISOString(),
+          totals: {
+            totalLegs: Number(t.total_legs || 0),
+            totalCalls: Number(t.total_calls || 0),
+            answeredCalls: Number(t.answered_calls || 0),
+            unansweredCalls: Number(t.unanswered_calls || 0),
+            inboundCalls: Number(t.inbound_calls || 0),
+            outboundCalls: Number(t.outbound_calls || 0),
+            totalTalkSeconds: Math.round(Number(t.total_talk_seconds || 0)),
+            avgTalkSeconds: Math.round(Number(t.avg_talk_seconds || 0)),
+            avgWaitSeconds: Math.round(Number(t.avg_wait_seconds || 0)),
+            workingHoursCalls: Number(t.working_hours_calls || 0),
+            offHoursCalls: Number(t.off_hours_calls || 0),
+            latestCallAt: t.latest_call_at ? String(t.latest_call_at) : null,
+          },
+          byResponder: rowsOf(respondersRes).map((r) => ({
+            agent: String(r.agent_name || ""),
+            totalCalls: Number(r.total_calls || 0),
+            answeredCount: Number(r.answered_count || 0),
+            unansweredCount: Number(r.unanswered_count || 0),
+            inboundCount: Number(r.inbound_count || 0),
+            outboundCount: Number(r.outbound_count || 0),
+            totalTalkSeconds: Math.round(Number(r.total_talk_seconds || 0)),
+            avgTalkSeconds: Math.round(Number(r.avg_talk_seconds || 0)),
+            avgWaitSeconds: Math.round(Number(r.avg_wait_seconds || 0)),
+            lastCallAt: r.last_call_at ? String(r.last_call_at) : null,
+          })),
+          hourly: rowsOf(hourlyRes).map((r) => ({
+            hour: Number(r.hour_bucket || 0),
+            total: Number(r.total || 0),
+            answered: Number(r.answered || 0),
+            unanswered: Number(r.unanswered || 0),
+            inbound: Number(r.inbound || 0),
+            outbound: Number(r.outbound || 0),
+          })),
+          dailyTrend: rowsOf(dailyRes)
+            .map((r) => ({
+              date: String(r.day_key || ""),
+              total: Number(r.total || 0),
+              answered: Number(r.answered || 0),
+              unanswered: Number(r.unanswered || 0),
+              inbound: Number(r.inbound || 0),
+              outbound: Number(r.outbound || 0),
+            }))
+            .reverse(),
+          topCustomers: rowsOf(customersRes).map((r) => ({
+            phone: String(r.phone || ""),
+            totalAttempts: Number(r.total_attempts || 0),
+            answeredCount: Number(r.answered_count || 0),
+            unansweredCount: Number(r.unanswered_count || 0),
+            totalTalkSeconds: Math.round(Number(r.total_talk_seconds || 0)),
+            lastCallAt: r.last_call_at ? String(r.last_call_at) : null,
+          })),
+        };
+      });
+      res.json(summary);
+    })
+  );
+
+  // Server-side authoritative unanswered/missed calls summary across ENTIRE crm_call_logs (cached 45s)
+  router.get(
+    "/reports/unanswered-calls",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const bypass = String(req.query.refresh || "") === "1";
+      const fromBound = parseIsoDateBound(req.query.dateFrom, false);
+      const toBound = parseIsoDateBound(req.query.dateTo, true);
+      const limit = getPositiveLimit(req.query.limit, 250, 500);
+      const cacheKey = `unanswered_${fromBound || "all"}_${toBound || "all"}_${limit}`;
+
+      const result = await getCachedReport(cacheKey, 45_000, bypass, async () => {
+        const s = await getCallLogsSchema();
+        const whereParts: string[] = [];
+        const params: SqlValue[] = [];
+        if (s.timeExpr && fromBound) {
+          whereParts.push(`${s.timeExpr} >= ?`);
+          params.push(fromBound);
+        }
+        if (s.timeExpr && toBound) {
+          whereParts.push(`${s.timeExpr} <= ?`);
+          params.push(toBound);
+        }
+        const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+        const unansweredWhere = whereParts.length
+          ? `WHERE ${whereParts.join(" AND ")} AND NOT (${s.isAnsweredExpr})`
+          : `WHERE NOT (${s.isAnsweredExpr})`;
+        const orderSql = s.idCol ? `ORDER BY \`${s.idCol}\` DESC` : "";
+
+        const [totalsRes, hourlyRes, topPhonesRes, recentRes] = await runSettledSequential([
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              COUNT(*) AS total_calls,
+              SUM(CASE WHEN is_answered = 1 THEN 1 ELSE 0 END) AS answered,
+              SUM(CASE WHEN is_answered = 0 THEN 1 ELSE 0 END) AS unanswered,
+              SUM(CASE WHEN is_answered = 0 AND is_outbound = 0 THEN 1 ELSE 0 END) AS inbound_unanswered,
+              SUM(CASE WHEN is_answered = 0 AND is_outbound = 1 THEN 1 ELSE 0 END) AS outbound_unanswered,
+              SUM(CASE WHEN is_answered = 0 AND call_ts IS NOT NULL AND (HOUR(call_ts) * 60 + MINUTE(call_ts)) >= 510 AND (HOUR(call_ts) * 60 + MINUTE(call_ts)) < 1200 THEN 1 ELSE 0 END) AS working_hours_unanswered,
+              SUM(CASE WHEN is_answered = 0 AND call_ts IS NOT NULL AND (HOUR(call_ts) * 60 + MINUTE(call_ts)) < 510 THEN 1 ELSE 0 END) AS before_work_unanswered,
+              SUM(CASE WHEN is_answered = 0 AND call_ts IS NOT NULL AND (HOUR(call_ts) * 60 + MINUTE(call_ts)) >= 1200 THEN 1 ELSE 0 END) AS after_work_unanswered,
+              AVG(CASE WHEN is_answered = 0 AND wait_sec > 0 THEN wait_sec ELSE NULL END) AS avg_wait_sec
+            FROM (
+              SELECT
+                ${s.isAnsweredExpr} AS is_answered,
+                ${s.isOutboundExpr} AS is_outbound,
+                ${s.waitExpr} AS wait_sec,
+                ${s.timeExpr || "NULL"} AS call_ts
+              FROM \`${s.table}\`
+              ${whereSql}
+            ) AS x
+          `, params),
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              HOUR(call_ts) AS hour_bucket,
+              COUNT(*) AS total,
+              SUM(CASE WHEN is_outbound = 0 THEN 1 ELSE 0 END) AS inbound,
+              SUM(CASE WHEN is_outbound = 1 THEN 1 ELSE 0 END) AS outbound
+            FROM (
+              SELECT
+                ${s.isOutboundExpr} AS is_outbound,
+                ${s.timeExpr || "NULL"} AS call_ts
+              FROM \`${s.table}\`
+              ${unansweredWhere}
+            ) AS x
+            WHERE call_ts IS NOT NULL
+            GROUP BY hour_bucket
+            ORDER BY hour_bucket ASC
+          `, params),
+          () => s.db.execute<RowDataPacket[]>(`
+            SELECT
+              customer_phone AS phone,
+              COUNT(*) AS unanswered_count,
+              AVG(CASE WHEN wait_sec > 0 THEN wait_sec ELSE NULL END) AS avg_wait_sec,
+              MAX(call_ts) AS last_call_at
+            FROM (
+              SELECT
+                ${s.customerPhoneExpr} AS customer_phone,
+                ${s.waitExpr} AS wait_sec,
+                ${s.timeExpr || "NULL"} AS call_ts
+              FROM \`${s.table}\`
+              ${unansweredWhere}
+            ) AS x
+            WHERE customer_phone IS NOT NULL AND LENGTH(customer_phone) >= 7
+            GROUP BY customer_phone
+            ORDER BY unanswered_count DESC
+            LIMIT 30
+          `, params),
+          () => s.db.execute<RowDataPacket[]>(
+            `SELECT * FROM \`${s.table}\` ${unansweredWhere} ${orderSql} LIMIT ${limit}`,
+            params
+          ),
+        ]);
+
+        const rowsOf = (r: PromiseSettledResult<[RowDataPacket[], any]>) =>
+          r.status === "fulfilled" ? r.value[0] : [];
+
+        const t: Record<string, any> = rowsOf(totalsRes)[0] || {};
+        const beforeWork = Number(t.before_work_unanswered || 0);
+        const afterWork = Number(t.after_work_unanswered || 0);
+
+        return {
+          generatedAt: new Date().toISOString(),
+          totals: {
+            totalCalls: Number(t.total_calls || 0),
+            answered: Number(t.answered || 0),
+            unanswered: Number(t.unanswered || 0),
+            inboundUnanswered: Number(t.inbound_unanswered || 0),
+            outboundUnanswered: Number(t.outbound_unanswered || 0),
+            workingHoursUnanswered: Number(t.working_hours_unanswered || 0),
+            offHoursUnanswered: beforeWork + afterWork,
+            beforeWorkUnanswered: beforeWork,
+            afterWorkUnanswered: afterWork,
+            avgWaitSec: Math.round(Number(t.avg_wait_sec || 0)),
+          },
+          hourly: rowsOf(hourlyRes).map((r) => ({
+            hour: Number(r.hour_bucket || 0),
+            total: Number(r.total || 0),
+            inbound: Number(r.inbound || 0),
+            outbound: Number(r.outbound || 0),
+          })),
+          topPhones: rowsOf(topPhonesRes).map((r) => ({
+            phone: String(r.phone || ""),
+            unansweredCount: Number(r.unanswered_count || 0),
+            avgWaitSec: Math.round(Number(r.avg_wait_sec || 0)),
+            lastCallAt: r.last_call_at ? String(r.last_call_at) : null,
+          })),
+          recentCalls: rowsOf(recentRes),
+        };
+      });
+      res.json(result);
+    })
+  );
+
+  // Server-side authoritative meetings summary (cached 45s)
+  router.get(
+    "/reports/meetings-summary",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const bypass = String(req.query.refresh || "") === "1";
+      const fromBound = parseIsoDateBound(req.query.dateFrom, false);
+      const toBound = parseIsoDateBound(req.query.dateTo, true);
+      const cacheKey = `meetings_summary_${fromBound || "all"}_${toBound || "all"}`;
+
+      const summary = await getCachedReport(cacheKey, 45_000, bypass, async () => {
+        const db = getPool();
+        const table = await resolveActualTableName(db, "crm_meetings");
+        const cols = await getTableColumns(table);
+        const stageCol = findColumnCI(cols, ["meeting_stage", "stage", "status"]);
+        const agentCol = findColumnCI(cols, ["agent_name", "agentName", "created_by_name"]);
+        const dateCol = findColumnCI(cols, ["meeting_date", "meetingDate", "created_at", "createdAt"]);
+
+        const whereParts: string[] = [];
+        const params: SqlValue[] = [];
+        if (dateCol && fromBound) {
+          whereParts.push(`\`${dateCol}\` >= ?`);
+          params.push(fromBound.slice(0, 10));
+        }
+        if (dateCol && toBound) {
+          whereParts.push(`\`${dateCol}\` <= ?`);
+          params.push(toBound.slice(0, 10));
+        }
+        const whereSql = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+
+        const [totalRes, stageRes, agentRes] = await runSettledSequential([
+          () => db.execute<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM \`${table}\` ${whereSql}`, params),
+          () => stageCol
+            ? db.execute<RowDataPacket[]>(
+                `SELECT COALESCE(NULLIF(TRIM(\`${stageCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${table}\` ${whereSql} GROUP BY label ORDER BY count DESC`,
+                params
+              )
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => agentCol
+            ? db.execute<RowDataPacket[]>(
+                `SELECT COALESCE(NULLIF(TRIM(\`${agentCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${table}\` ${whereSql} GROUP BY label ORDER BY count DESC LIMIT 30`,
+                params
+              )
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+        ]);
+
+        const rowsOf = (r: PromiseSettledResult<[RowDataPacket[], any]>) =>
+          r.status === "fulfilled" ? r.value[0] : [];
+
+        return {
+          generatedAt: new Date().toISOString(),
+          total: Number(rowsOf(totalRes)[0]?.total || 0),
+          byStage: rowsOf(stageRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+          byAgent: rowsOf(agentRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+        };
+      });
+      res.json(summary);
+    })
+  );
+
+  // Server-side authoritative aggregated overview for Reports & General Charts (cached 45s)
   router.get(
     "/reports/overview",
     requireAuth,
@@ -2404,44 +3746,89 @@ export const createMysqlApiRouter = (): express.Router => {
       const bypass = String(req.query.refresh || "") === "1";
       const overview = await getCachedReport("reports_overview", 45_000, bypass, async () => {
         const db = getPool();
+        const contactsTable = await resolveActualTableName(db, "contacts");
+        const cCols = await getTableColumns(contactsTable);
+        const cTypes = await getTableColumnTypes(contactsTable);
+        const statusCol = findColumnCI(cCols, ["leadStatus", "lead_status", "status"]);
+        const provCol = findColumnCI(cCols, ["Province", "province"]);
+        const refCol = findColumnCI(cCols, ["reference", "source"]);
+        const carCol = findColumnCI(cCols, ["CarModel", "car_model"]);
+        const regCol = findColumnCI(cCols, ["RegisterTime", "register_time", "createdAt", "created_at"]);
+        const regTsExpr = regCol ? buildSqlTimestampExpr(regCol, cTypes.get(regCol)) : null;
+
+        const meetingsTable = await resolveActualTableName(db, "crm_meetings");
+        const mCols = await getTableColumns(meetingsTable);
+        const mStageCol = findColumnCI(mCols, ["meeting_stage", "stage", "status"]);
+
+        const ordersTable = await resolveActualTableName(db, "CarOrders");
+        const oCols = await getTableColumns(ordersTable);
+        const oStatusCol = findColumnCI(oCols, ["status"]);
+
+        const journalTable = await resolveActualTableName(db, "customerjournal");
+        const jCols = await getTableColumns(journalTable);
+        const jContentCol = findColumnCI(jCols, ["content", "note", "body"]);
+
+        const callSchema = await getCallLogsSchema();
+
         const [
           contactsTotalRes,
+          todayRegsRes,
+          dailyRegsRes,
           contactsStatusRes,
           contactsProvinceRes,
           contactsReferenceRes,
           contactsCarRes,
           callStatsRes,
           meetingsStatsRes,
+          meetingsByStageRes,
           ordersStatsRes,
+          ordersByStatusRes,
           journalCountRes,
+          journalSurveysCountRes,
           surveyStatsRes,
-        ] = await Promise.allSettled([
-          db.query<RowDataPacket[]>("SELECT COUNT(*) AS total FROM contacts"),
-          db.query<RowDataPacket[]>(
-            "SELECT COALESCE(NULLIF(TRIM(leadStatus), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC"
+        ] = await runSettledSequential([
+          () => db.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM \`${contactsTable}\``),
+          () => regTsExpr
+            ? db.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM \`${contactsTable}\` WHERE ${regTsExpr} >= CURDATE()`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => regTsExpr
+            ? db.query<RowDataPacket[]>(`
+                SELECT DATE_FORMAT(${regTsExpr}, '%Y-%m-%d') AS day_key, COUNT(*) AS count
+                FROM \`${contactsTable}\`
+                WHERE ${regTsExpr} IS NOT NULL
+                GROUP BY day_key
+                ORDER BY day_key DESC
+                LIMIT 30
+              `)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => statusCol
+            ? db.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(\`${statusCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${contactsTable}\` GROUP BY label ORDER BY count DESC`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => provCol
+            ? db.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(\`${provCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${contactsTable}\` GROUP BY label ORDER BY count DESC LIMIT 20`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => refCol
+            ? db.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(\`${refCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${contactsTable}\` GROUP BY label ORDER BY count DESC LIMIT 20`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => carCol
+            ? db.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(\`${carCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${contactsTable}\` GROUP BY label ORDER BY count DESC LIMIT 20`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => db.query<RowDataPacket[]>(
+            `SELECT COUNT(*) AS total, SUM(CASE WHEN ${callSchema.isAnsweredExpr} THEN 1 ELSE 0 END) AS answered, SUM(CASE WHEN NOT (${callSchema.isAnsweredExpr}) THEN 1 ELSE 0 END) AS unanswered FROM \`${callSchema.table}\``
           ),
-          db.query<RowDataPacket[]>(
-            "SELECT COALESCE(NULLIF(TRIM(Province), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC LIMIT 20"
-          ),
-          db.query<RowDataPacket[]>(
-            "SELECT COALESCE(NULLIF(TRIM(reference), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC LIMIT 20"
-          ),
-          db.query<RowDataPacket[]>(
-            "SELECT COALESCE(NULLIF(TRIM(CarModel), ''), 'نامشخص') AS label, COUNT(*) AS count FROM contacts GROUP BY label ORDER BY count DESC LIMIT 20"
-          ),
-          db.query<RowDataPacket[]>(
-            "SELECT COUNT(*) AS total, SUM(CASE WHEN COALESCE(callDuration, 0) > 5 THEN 1 ELSE 0 END) AS answered, SUM(CASE WHEN COALESCE(callDuration, 0) <= 5 THEN 1 ELSE 0 END) AS unanswered FROM crm_call_logs"
-          ),
-          db.query<RowDataPacket[]>(
-            "SELECT COUNT(*) AS total FROM crm_meetings"
-          ),
-          db.query<RowDataPacket[]>(
-            "SELECT COUNT(*) AS total FROM CarOrders"
-          ),
-          db.query<RowDataPacket[]>(
-            "SELECT COUNT(*) AS total FROM customerjournal"
-          ),
-          db.query<RowDataPacket[]>(
+          () => db.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM \`${meetingsTable}\``),
+          () => mStageCol
+            ? db.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(\`${mStageCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${meetingsTable}\` GROUP BY label ORDER BY count DESC`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => db.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM \`${ordersTable}\``),
+          () => oStatusCol
+            ? db.query<RowDataPacket[]>(`SELECT COALESCE(NULLIF(TRIM(\`${oStatusCol}\`), ''), 'نامشخص') AS label, COUNT(*) AS count FROM \`${ordersTable}\` GROUP BY label ORDER BY count DESC`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => db.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM \`${journalTable}\``),
+          () => jContentCol
+            ? db.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM \`${journalTable}\` WHERE ${SURVEY_SQL_WHERE(jContentCol)}`)
+            : Promise.resolve([[], null] as [RowDataPacket[], any]),
+          () => db.query<RowDataPacket[]>(
             "SELECT COUNT(*) AS total, ROUND(AVG(average_score), 2) AS avg_score FROM crm_survey_submissions WHERE average_score IS NOT NULL"
           ),
         ]);
@@ -2453,12 +3840,14 @@ export const createMysqlApiRouter = (): express.Router => {
           generatedAt: new Date().toISOString(),
           totals: {
             contacts: Number(rowsOf(contactsTotalRes)[0]?.total || 0),
+            todayRegistrations: Number(rowsOf(todayRegsRes)[0]?.total || 0),
             callLogs: Number(rowsOf(callStatsRes)[0]?.total || 0),
             answeredCalls: Number(rowsOf(callStatsRes)[0]?.answered || 0),
             unansweredCalls: Number(rowsOf(callStatsRes)[0]?.unanswered || 0),
             meetings: Number(rowsOf(meetingsStatsRes)[0]?.total || 0),
             orders: Number(rowsOf(ordersStatsRes)[0]?.total || 0),
             journals: Number(rowsOf(journalCountRes)[0]?.total || 0),
+            surveyJournalCount: Number(rowsOf(journalSurveysCountRes)[0]?.total || 0),
             surveyResponses: Number(rowsOf(surveyStatsRes)[0]?.total || 0),
             surveyAvgScore: Number(rowsOf(surveyStatsRes)[0]?.avg_score || 0),
           },
@@ -2466,6 +3855,11 @@ export const createMysqlApiRouter = (): express.Router => {
           byProvince: rowsOf(contactsProvinceRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
           byReference: rowsOf(contactsReferenceRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
           byCarModel: rowsOf(contactsCarRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+          meetingsByStage: rowsOf(meetingsByStageRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+          ordersByStatus: rowsOf(ordersByStatusRes).map((r) => ({ label: String(r.label), count: Number(r.count || 0) })),
+          dailyRegistrations: rowsOf(dailyRegsRes)
+            .map((r) => ({ date: String(r.day_key || ""), count: Number(r.count || 0) }))
+            .reverse(),
         };
       });
       res.json(overview);
@@ -2591,15 +3985,100 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     asyncHandler(async (req, res) => {
       const session: SessionPayload = (req as any).session;
-      const cols = await getTableColumns("crm_locks");
+      const db = getPool();
+      const locksTable = await resolveActualTableName(db, "crm_locks");
+      const cols = await getTableColumns(locksTable);
       const allowed = Array.from(cols);
       const payload = {
         ...req.body,
         username: req.body?.username || session.username,
         locked_by: req.body?.locked_by || session.username,
       };
-      const { row } = await insertRow("crm_locks", allowed, payload, session);
+      const { row } = await insertRow(locksTable, allowed, payload, session);
       res.status(201).json(row);
+    })
+  );
+
+  // CRM activity & lock management directly on MySQL crm_locks table
+  router.post(
+    "/crm/activity",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const session: SessionPayload = (req as any).session;
+      const db = getPool();
+      const locksTable = await resolveActualTableName(db, "crm_locks");
+      const cols = await getTableColumns(locksTable);
+      const colList = Array.from(cols);
+      const leadCol = colList.find((c) => /^(lead_?id|contact_?id|customer_?id)$/i.test(c));
+      const userCol = colList.find((c) => /^(locked_?by|username|user_?name)$/i.test(c));
+      const nameCol = colList.find((c) => /^(full_?name|locked_?by_?name)$/i.test(c));
+      const rawLeadId = req.body?.leadId ?? req.body?.lead_id ?? req.body?.contact_id;
+      const leadIdNum = Number(rawLeadId);
+      if (!rawLeadId || !Number.isFinite(leadIdNum)) {
+        return res.status(400).json({ message: "شناسه مشتری (leadId) نامعتبر است." });
+      }
+      if (leadCol) {
+        await db.execute(`DELETE FROM \`${locksTable}\` WHERE \`${leadCol}\` = ?`, [Math.round(leadIdNum)]);
+      }
+      const payload: Record<string, any> = {};
+      if (leadCol) payload[leadCol] = Math.round(leadIdNum);
+      if (userCol) payload[userCol] = session.username;
+      if (nameCol) payload[nameCol] = session.fullName || session.username;
+      if (Object.keys(payload).length > 0) {
+        await insertRow(locksTable, colList, payload, session);
+      }
+      res.json({ success: true });
+    })
+  );
+
+  router.post(
+    "/crm/clear-lock",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const session: SessionPayload = (req as any).session;
+      const db = getPool();
+      const locksTable = await resolveActualTableName(db, "crm_locks");
+      const cols = await getTableColumns(locksTable);
+      const colList = Array.from(cols);
+      const leadCol = colList.find((c) => /^(lead_?id|contact_?id|customer_?id)$/i.test(c));
+      const userCol = colList.find((c) => /^(locked_?by|username|user_?name)$/i.test(c));
+      const rawLeadId = req.body?.leadId ?? req.body?.lead_id ?? req.body?.contact_id;
+      const leadIdNum = Number(rawLeadId);
+      if (!rawLeadId || !Number.isFinite(leadIdNum)) {
+        return res.status(400).json({ message: "شناسه مشتری (leadId) نامعتبر است." });
+      }
+      const isAdmin =
+        session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 10;
+      if (leadCol && userCol && !isAdmin) {
+        await db.execute(
+          `DELETE FROM \`${locksTable}\` WHERE \`${leadCol}\` = ? AND \`${userCol}\` = ?`,
+          [Math.round(leadIdNum), session.username]
+        );
+      } else if (leadCol) {
+        await db.execute(`DELETE FROM \`${locksTable}\` WHERE \`${leadCol}\` = ?`, [Math.round(leadIdNum)]);
+      }
+      res.json({ success: true });
+    })
+  );
+
+  router.post(
+    "/crm/clear-all-locks",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const session: SessionPayload = (req as any).session;
+      const db = getPool();
+      const locksTable = await resolveActualTableName(db, "crm_locks");
+      const cols = await getTableColumns(locksTable);
+      const colList = Array.from(cols);
+      const userCol = colList.find((c) => /^(locked_?by|username|user_?name)$/i.test(c));
+      const isAdmin =
+        session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 10;
+      if (isAdmin) {
+        await db.query(`DELETE FROM \`${locksTable}\``);
+      } else if (userCol) {
+        await db.execute(`DELETE FROM \`${locksTable}\` WHERE \`${userCol}\` = ?`, [session.username]);
+      }
+      res.json({ success: true });
     })
   );
 
@@ -2711,7 +4190,19 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler,
   });
 
-  // Fallback notice when MySQL mode is active for unmigrated external messaging routes
+  // Clear notice for external outbound messaging gateways (not backed by database tables)
+  const messagingNotConfigured = (_req: express.Request, res: express.Response) => {
+    res.status(503).json({
+      error: "درگاه ارسال پیام خارجی (پیامک/واتساپ/بله) در حالت اتصال مستقیم به دیتابیس پیکربندی نشده است.",
+      message: "درگاه ارسال پیام خارجی (پیامک/واتساپ/بله) در حالت اتصال مستقیم به دیتابیس پیکربندی نشده است.",
+    });
+  };
+  router.post("/whatsapp/send", requireAuth, messagingNotConfigured);
+  router.post("/sms/send", requireAuth, messagingNotConfigured);
+  router.post("/sms/bulksend", requireAuth, messagingNotConfigured);
+  router.post("/bale/send", requireAuth, messagingNotConfigured);
+
+  // Fallback notice when MySQL mode is active for unsupported routes
   router.all("/{*splat}", (req, res) => {
     res.status(404).json({
       error: `مسیر دیتابیس پشتیبانی نمی‌شود: ${req.path}`,

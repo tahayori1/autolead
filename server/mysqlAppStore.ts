@@ -50,6 +50,68 @@ const parsePayload = (raw: unknown): any => {
   }
 };
 
+const MANDATORY_MENU_IDS = new Set(["settings"]);
+
+const isSafeRuntimeEndpoint = (value: string): boolean => {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("/")) {
+    return !trimmed.startsWith("//") && !trimmed.includes("..");
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+const sanitizeSystemPrefItem = (item: Record<string, any>): { ok: boolean; item?: Record<string, any>; message?: string } => {
+  const key = s(item.pref_key ?? item.key ?? item.id, 128);
+  if (!key) {
+    return { ok: false, message: "کلید تنظیمات سیستمی (pref_key) الزامی است." };
+  }
+  if (key === "hiddenMenuItems") {
+    if (!Array.isArray(item.value)) {
+      return { ok: false, message: "مقدار hiddenMenuItems باید آرایه‌ای از شناسه‌های منو باشد." };
+    }
+    const clean = Array.from(
+      new Set(
+        item.value
+          .filter((v: unknown) => typeof v === "string")
+          .map((v: string) => v.trim())
+          .filter((v: string) => v.length > 0 && v.length <= 128 && !MANDATORY_MENU_IDS.has(v))
+      )
+    );
+    return { ok: true, item: { pref_key: "hiddenMenuItems", value: clean } };
+  }
+  if (key === "serverConnectionConfig") {
+    const rawVal = item.value && typeof item.value === "object" && !Array.isArray(item.value) ? item.value : null;
+    if (!rawVal) {
+      return { ok: false, message: "ساختار تنظیمات اتصال سرور نامعتبر است." };
+    }
+    const apiBaseUrl = typeof rawVal.apiBaseUrl === "string" ? rawVal.apiBaseUrl.trim().replace(/\/+$/, "").slice(0, 512) : "";
+    const aiChatWebhookUrl = typeof rawVal.aiChatWebhookUrl === "string" ? rawVal.aiChatWebhookUrl.trim().replace(/\/+$/, "").slice(0, 512) : "";
+    if (!isSafeRuntimeEndpoint(apiBaseUrl)) {
+      return { ok: false, message: "آدرس پایه سرور API نامعتبر است (فقط مسیر نسبی / یا http/https مجاز است)." };
+    }
+    if (!isSafeRuntimeEndpoint(aiChatWebhookUrl)) {
+      return { ok: false, message: "آدرس وب‌هوک چت هوشمند نامعتبر است (فقط مسیر نسبی / یا http/https مجاز است)." };
+    }
+    const safeConfig: Record<string, any> = {
+      apiBaseUrl: apiBaseUrl || "/api/proxy",
+      aiChatWebhookUrl: aiChatWebhookUrl || "/api/proxy-ai-chat",
+      useServerProxy: typeof rawVal.useServerProxy === "boolean" ? rawVal.useServerProxy : true,
+      intranetMode: typeof rawVal.intranetMode === "boolean" ? rawVal.intranetMode : false,
+    };
+    if (typeof rawVal.instanceName === "string" && rawVal.instanceName.trim()) {
+      safeConfig.instanceName = rawVal.instanceName.trim().slice(0, 128);
+    }
+    return { ok: true, item: { pref_key: "serverConnectionConfig", value: safeConfig } };
+  }
+  return { ok: true, item };
+};
+
 export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   // ---- 3. SMS Campaign Reports ----
   sms_campaigns: {
@@ -1109,15 +1171,28 @@ export const mountAppStoreRoutes = (
       }
       await ensureAppTables(getPool);
       const rawBody = req.body;
-      const items = Array.isArray(rawBody)
+      const rawItems = Array.isArray(rawBody)
         ? rawBody
         : Array.isArray(rawBody?.items)
           ? rawBody.items
           : rawBody && typeof rawBody === "object"
             ? [rawBody]
             : null;
-      if (!items) {
+      if (!rawItems) {
         return res.status(400).json({ message: "ساختار داده‌های ارسالی نامعتبر است." });
+      }
+      let items = rawItems;
+      if (name === "app_system_prefs") {
+        const sanitized: Record<string, any>[] = [];
+        for (const entry of rawItems) {
+          if (!entry || typeof entry !== "object") continue;
+          const result = sanitizeSystemPrefItem(entry);
+          if (!result.ok) {
+            return res.status(400).json({ message: result.message });
+          }
+          sanitized.push(result.item);
+        }
+        items = sanitized;
       }
       const session = (req as any).session as AuditActor | undefined;
       const replaceAll = String(req.query.replace ?? "1") !== "0";
@@ -1142,13 +1217,26 @@ export const mountAppStoreRoutes = (
       }
       await ensureAppTables(getPool);
       const rawBody = req.body;
-      const items = Array.isArray(rawBody)
+      const rawItems = Array.isArray(rawBody)
         ? rawBody
         : rawBody && typeof rawBody === "object"
           ? [rawBody]
           : null;
-      if (!items) {
+      if (!rawItems) {
         return res.status(400).json({ message: "داده معتبر ارسال نشده است." });
+      }
+      let items = rawItems;
+      if (name === "app_system_prefs") {
+        const sanitized: Record<string, any>[] = [];
+        for (const entry of rawItems) {
+          if (!entry || typeof entry !== "object") continue;
+          const result = sanitizeSystemPrefItem(entry);
+          if (!result.ok) {
+            return res.status(400).json({ message: result.message });
+          }
+          sanitized.push(result.item);
+        }
+        items = sanitized;
       }
       const session = (req as any).session as AuditActor | undefined;
       const count = await upsertItems(getPool(), spec, items, false, session);

@@ -71,6 +71,60 @@ export function deleteSingleItemFromMysql(collection: string, id: string | numbe
   });
 }
 
+const extractApiErrorMessage = async (res: Response, fallback: string): Promise<string> => {
+  try {
+    const data = await res.json();
+    if (data && typeof data === "object") {
+      return String(data.message || data.error || fallback);
+    }
+  } catch {
+    // ignore non-JSON body
+  }
+  return fallback;
+};
+
+export async function fetchAppSystemPrefFromMysql<T = any>(prefKey: string): Promise<T | null> {
+  if (typeof window === "undefined" || !getToken()) return null;
+  const res = await fetch(`${API_PREFIX}/app_system_prefs`, {
+    method: "GET",
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiErrorMessage(res, "خطا در دریافت تنظیمات از دیتابیس"));
+  }
+  const rows = (await res.json()) as any[];
+  if (!Array.isArray(rows)) return null;
+  const match = rows.find((item) => (item?.pref_key ?? item?.key) === prefKey);
+  return match && match.value !== undefined ? (match.value as T) : null;
+}
+
+export async function saveAppSystemPrefToMysql<T = any>(prefKey: string, value: T): Promise<void> {
+  if (typeof window === "undefined" || !getToken()) {
+    throw new Error("برای ذخیره تنظیمات در دیتابیس ابتدا وارد حساب کاربری شوید.");
+  }
+  const res = await fetch(`${API_PREFIX}/app_system_prefs`, {
+    method: "POST",
+    headers: getHeaders(),
+    body: JSON.stringify({ pref_key: prefKey, value }),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiErrorMessage(res, "خطا در ذخیره تنظیمات در دیتابیس"));
+  }
+}
+
+export async function deleteAppSystemPrefFromMysql(prefKey: string): Promise<void> {
+  if (typeof window === "undefined" || !getToken()) {
+    throw new Error("برای بازنشانی تنظیمات در دیتابیس ابتدا وارد حساب کاربری شوید.");
+  }
+  const res = await fetch(`${API_PREFIX}/app_system_prefs/${encodeURIComponent(prefKey)}`, {
+    method: "DELETE",
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiErrorMessage(res, "خطا در بازنشانی تنظیمات در دیتابیس"));
+  }
+}
+
 interface SyncBinding {
   collection: string;
   lsKey: string;
@@ -262,11 +316,34 @@ const BINDINGS: SyncBinding[] = [
       }
     },
     afterPull: (items) => {
-      const entry = items.find((i) => (i?.pref_key ?? i?.key) === "hiddenMenuItems");
-      if (entry && Array.isArray(entry.value)) {
+      const menuEntry = items.find((i) => (i?.pref_key ?? i?.key) === "hiddenMenuItems");
+      if (menuEntry && Array.isArray(menuEntry.value)) {
         try {
-          localStorage.setItem("hiddenMenuItems", JSON.stringify(entry.value));
-          window.dispatchEvent(new CustomEvent("menu-visibility-changed", { detail: entry.value }));
+          localStorage.setItem("hiddenMenuItems", JSON.stringify(menuEntry.value));
+          window.dispatchEvent(new CustomEvent("menu-visibility-changed", { detail: menuEntry.value }));
+        } catch {
+          // ignore
+        }
+      }
+      const connEntry = items.find((i) => (i?.pref_key ?? i?.key) === "serverConnectionConfig");
+      if (connEntry && connEntry.value && typeof connEntry.value === "object" && !Array.isArray(connEntry.value)) {
+        try {
+          const val = connEntry.value as Record<string, any>;
+          const safeOverride: Record<string, any> = {
+            useServerProxy: typeof val.useServerProxy === "boolean" ? val.useServerProxy : true,
+            intranetMode: typeof val.intranetMode === "boolean" ? val.intranetMode : false,
+          };
+          if (typeof val.apiBaseUrl === "string" && val.apiBaseUrl.trim() && val.apiBaseUrl.trim() !== "/api/proxy") {
+            safeOverride.apiBaseUrl = val.apiBaseUrl.trim().replace(/\/+$/, "");
+          }
+          if (typeof val.aiChatWebhookUrl === "string" && val.aiChatWebhookUrl.trim() && val.aiChatWebhookUrl.trim() !== "/api/proxy-ai-chat") {
+            safeOverride.aiChatWebhookUrl = val.aiChatWebhookUrl.trim().replace(/\/+$/, "");
+          }
+          if (typeof val.instanceName === "string" && val.instanceName.trim()) {
+            safeOverride.instanceName = val.instanceName.trim();
+          }
+          localStorage.setItem("autolead_runtime_config_v1", JSON.stringify(safeOverride));
+          window.dispatchEvent(new CustomEvent("runtime-config-changed", { detail: safeOverride }));
         } catch {
           // ignore
         }

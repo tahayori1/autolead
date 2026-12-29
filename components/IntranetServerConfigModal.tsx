@@ -1,39 +1,134 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, forwardRef, useImperativeHandle } from 'react';
 import {
     DEFAULT_AI_CHAT_WEBHOOK_URL,
     DEFAULT_API_BASE_URL,
+    RUNTIME_CONFIG_UPDATED_EVENT,
     getRuntimeConfig,
+    loadRuntimeConfigFromDb,
     resetRuntimeConfig,
+    resetRuntimeConfigInDb,
     saveRuntimeConfig,
+    saveRuntimeConfigToDb,
     testApiConnection,
     type ConnectionTestResult,
 } from '../utils/runtimeConfig';
 import { Server, Wifi, CheckCircle2, XCircle, RotateCcw, RefreshCw, X } from 'lucide-react';
 
+export interface IntranetServerConfigPanelHandle {
+    saveToDb: () => Promise<void>;
+}
+
 interface IntranetServerConfigPanelProps {
     /** Called after config is saved and user wants to reload/apply */
     onSaved?: () => void;
+    /** When true, saves to DB and updates state inline without reloading the page */
+    disableReloadOnSave?: boolean;
+    /** Optional toast notification callback */
+    onNotify?: (message: string, type: 'success' | 'error') => void;
     compact?: boolean;
 }
 
-export const IntranetServerConfigPanel: React.FC<IntranetServerConfigPanelProps> = ({
+const hasAuthSession = (): boolean => {
+    if (typeof window === 'undefined') return false;
+    try {
+        return Boolean(localStorage.getItem('authToken') || sessionStorage.getItem('authToken'));
+    } catch {
+        return false;
+    }
+};
+
+export const IntranetServerConfigPanel = forwardRef<IntranetServerConfigPanelHandle, IntranetServerConfigPanelProps>(({
     onSaved,
+    disableReloadOnSave = false,
+    onNotify,
     compact = false,
-}) => {
+}, ref) => {
     const [apiBaseUrl, setApiBaseUrl] = useState(DEFAULT_API_BASE_URL);
     const [aiChatWebhookUrl, setAiChatWebhookUrl] = useState(DEFAULT_AI_CHAT_WEBHOOK_URL);
     const [useServerProxy, setUseServerProxy] = useState(true);
     const [intranetMode, setIntranetMode] = useState(false);
     const [testing, setTesting] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [resetting, setResetting] = useState(false);
     const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+    const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
-    useEffect(() => {
-        const cfg = getRuntimeConfig();
+    const applyConfigToForm = (cfg: ReturnType<typeof getRuntimeConfig>) => {
         setApiBaseUrl(cfg.apiBaseUrl);
         setAiChatWebhookUrl(cfg.aiChatWebhookUrl);
         setUseServerProxy(cfg.useServerProxy);
         setIntranetMode(cfg.intranetMode);
+    };
+
+    useEffect(() => {
+        applyConfigToForm(getRuntimeConfig());
+
+        let active = true;
+        if (hasAuthSession()) {
+            loadRuntimeConfigFromDb()
+                .then((cfg) => {
+                    if (active) applyConfigToForm(cfg);
+                })
+                .catch(() => {
+                    // keep local/server default silently if DB read fails
+                });
+        }
+
+        const handleUpdated = () => {
+            if (active) applyConfigToForm(getRuntimeConfig());
+        };
+        window.addEventListener(RUNTIME_CONFIG_UPDATED_EVENT, handleUpdated);
+        return () => {
+            active = false;
+            window.removeEventListener(RUNTIME_CONFIG_UPDATED_EVENT, handleUpdated);
+        };
     }, []);
+
+    const performSave = async (notifyReload = true): Promise<void> => {
+        setSaving(true);
+        setSaveFeedback(null);
+        try {
+            const payload = {
+                apiBaseUrl,
+                aiChatWebhookUrl,
+                useServerProxy,
+                intranetMode,
+            };
+            if (hasAuthSession()) {
+                const applied = await saveRuntimeConfigToDb(payload);
+                applyConfigToForm(applied);
+                const msg = 'تنظیمات اتصال سرور در دیتابیس ذخیره شد.';
+                setSaveFeedback({ ok: true, message: msg });
+                onNotify?.(msg, 'success');
+            } else {
+                const applied = saveRuntimeConfig(payload);
+                applyConfigToForm(applied);
+                const msg = 'تنظیمات اتصال سرور در مرورگر ذخیره شد.';
+                setSaveFeedback({ ok: true, message: msg });
+                onNotify?.(msg, 'success');
+            }
+            if (notifyReload) {
+                if (onSaved) {
+                    onSaved();
+                } else if (!disableReloadOnSave) {
+                    window.location.reload();
+                }
+            }
+        } catch (err: any) {
+            const msg = err?.message || 'خطا در ذخیره تنظیمات اتصال سرور در دیتابیس.';
+            setSaveFeedback({ ok: false, message: msg });
+            onNotify?.(msg, 'error');
+            throw err;
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    useImperativeHandle(ref, () => ({
+        saveToDb: async () => {
+            await performSave(false);
+        },
+    }));
 
     const handleTest = async () => {
         setTesting(true);
@@ -43,27 +138,37 @@ export const IntranetServerConfigPanel: React.FC<IntranetServerConfigPanelProps>
         setTesting(false);
     };
 
-    const handleSave = () => {
-        saveRuntimeConfig({
-            apiBaseUrl,
-            aiChatWebhookUrl,
-            useServerProxy,
-            intranetMode,
-        });
-        if (onSaved) {
-            onSaved();
-        } else {
-            window.location.reload();
+    const handleSave = async () => {
+        try {
+            await performSave(true);
+        } catch {
+            // error already shown in inline feedback and optional toast
         }
     };
 
-    const handleReset = () => {
-        const cfg = resetRuntimeConfig();
-        setApiBaseUrl(cfg.apiBaseUrl);
-        setAiChatWebhookUrl(cfg.aiChatWebhookUrl);
-        setUseServerProxy(cfg.useServerProxy);
-        setIntranetMode(cfg.intranetMode);
+    const handleReset = async () => {
+        setResetting(true);
+        setSaveFeedback(null);
         setTestResult(null);
+        try {
+            if (hasAuthSession()) {
+                const cfg = await resetRuntimeConfigInDb();
+                applyConfigToForm(cfg);
+                const msg = 'تنظیمات اتصال سرور در دیتابیس به حالت پیش‌فرض بازنشانی شد.';
+                setSaveFeedback({ ok: true, message: msg });
+                onNotify?.(msg, 'success');
+            } else {
+                const cfg = resetRuntimeConfig();
+                applyConfigToForm(cfg);
+                setSaveFeedback({ ok: true, message: 'تنظیمات اتصال سرور به حالت پیش‌فرض بازنشانی شد.' });
+            }
+        } catch (err: any) {
+            const msg = err?.message || 'خطا در بازنشانی تنظیمات اتصال سرور.';
+            setSaveFeedback({ ok: false, message: msg });
+            onNotify?.(msg, 'error');
+        } finally {
+            setResetting(false);
+        }
     };
 
     return (
@@ -152,12 +257,25 @@ export const IntranetServerConfigPanel: React.FC<IntranetServerConfigPanelProps>
                 </div>
             )}
 
+            {saveFeedback && (
+                <div
+                    className={`flex items-center gap-2 p-2.5 rounded-xl text-xs font-bold border ${
+                        saveFeedback.ok
+                            ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                    }`}
+                >
+                    {saveFeedback.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+                    <span>{saveFeedback.message}</span>
+                </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                 <div className="flex items-center gap-2">
                     <button
                         type="button"
                         onClick={handleTest}
-                        disabled={testing}
+                        disabled={testing || saving || resetting}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 disabled:opacity-60"
                     >
                         {testing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Wifi className="w-3.5 h-3.5" />}
@@ -166,9 +284,10 @@ export const IntranetServerConfigPanel: React.FC<IntranetServerConfigPanelProps>
                     <button
                         type="button"
                         onClick={handleReset}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+                        disabled={saving || resetting}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-60"
                     >
-                        <RotateCcw className="w-3.5 h-3.5" />
+                        <RotateCcw className={`w-3.5 h-3.5 ${resetting ? 'animate-spin' : ''}`} />
                         پیش‌فرض
                     </button>
                 </div>
@@ -176,14 +295,18 @@ export const IntranetServerConfigPanel: React.FC<IntranetServerConfigPanelProps>
                 <button
                     type="button"
                     onClick={handleSave}
-                    className="px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-sm"
+                    disabled={saving || resetting}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-sm disabled:opacity-60"
                 >
+                    {saving && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                     ذخیره و اعمال
                 </button>
             </div>
         </div>
     );
-};
+});
+
+IntranetServerConfigPanel.displayName = 'IntranetServerConfigPanel';
 
 interface IntranetServerConfigModalProps {
     isOpen: boolean;

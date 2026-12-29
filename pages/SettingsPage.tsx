@@ -1,17 +1,18 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { getSettings, updateSettings } from '../services/api';
 import type { AppSettings } from '../services/api';
 import Spinner from '../components/Spinner';
 import Toast from '../components/Toast';
 import { NotificationIcon } from '../components/icons/NotificationIcon';
-import { IntranetServerConfigPanel } from '../components/IntranetServerConfigModal';
+import { IntranetServerConfigPanel, type IntranetServerConfigPanelHandle } from '../components/IntranetServerConfigModal';
 
 import { 
     MENU_GROUPS_REGISTRY, 
     MANDATORY_MENU_ITEMS,
     getHiddenMenuItems, 
-    saveHiddenMenuItems, 
+    loadHiddenMenuItemsFromDb,
+    saveHiddenMenuItemsToDb,
     DEFAULT_HIDDEN_MENU_ITEMS 
 } from '../utils/menuConfig';
 import { 
@@ -60,9 +61,11 @@ const SettingsPage: React.FC = () => {
     const [settings, setSettings] = useState<Partial<AppSettings>>({});
     const [loading, setLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
+    const [isSavingMenus, setIsSavingMenus] = useState(false);
     const [hiddenMenuItems, setHiddenMenuItems] = useState<string[]>(() => getHiddenMenuItems());
     const [menuSearchQuery, setMenuSearchQuery] = useState<string>('');
     const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+    const serverConfigRef = useRef<IntranetServerConfigPanelHandle>(null);
 
     const toggleGroupCollapse = (groupId: string) => {
         setCollapsedGroups(prev => ({
@@ -71,23 +74,34 @@ const SettingsPage: React.FC = () => {
         }));
     };
 
-    const handleToggleMenuItemVisibility = (id: string, isMandatory?: boolean) => {
+    const persistMenuItems = async (nextItems: string[], successMessage: string) => {
+        const previousItems = hiddenMenuItems;
+        setHiddenMenuItems(nextItems);
+        setIsSavingMenus(true);
+        try {
+            const saved = await saveHiddenMenuItemsToDb(nextItems);
+            setHiddenMenuItems(saved);
+            showToast(successMessage, 'success');
+        } catch (err: any) {
+            setHiddenMenuItems(previousItems);
+            showToast(err?.message || 'خطا در ذخیره وضعیت منوها در دیتابیس', 'error');
+        } finally {
+            setIsSavingMenus(false);
+        }
+    };
+
+    const handleToggleMenuItemVisibility = async (id: string, isMandatory?: boolean) => {
         if (isMandatory || MANDATORY_MENU_ITEMS.includes(id)) {
             showToast('بخش تنظیمات سیستم ضروری بوده و امکان عدم نمایش آن وجود ندارد.', 'error');
             return;
         }
-
-        setHiddenMenuItems(prev => {
-            const updated = prev.includes(id) 
-                ? prev.filter(item => item !== id)
-                : [...prev, id];
-            saveHiddenMenuItems(updated);
-            return updated;
-        });
-        showToast('وضعیت نمایش منو بروزرسانی شد', 'success');
+        const updated = hiddenMenuItems.includes(id)
+            ? hiddenMenuItems.filter(item => item !== id)
+            : [...hiddenMenuItems, id];
+        await persistMenuItems(updated, 'وضعیت نمایش منو در دیتابیس ذخیره شد');
     };
 
-    const handleToggleGroupVisibility = (groupId: string, childItems: { id: string; isMandatory?: boolean }[]) => {
+    const handleToggleGroupVisibility = async (groupId: string, childItems: { id: string; isMandatory?: boolean }[]) => {
         const nonMandatoryChildIds = childItems
             .filter(item => !item.isMandatory && !MANDATORY_MENU_ITEMS.includes(item.id))
             .map(item => item.id);
@@ -95,33 +109,22 @@ const SettingsPage: React.FC = () => {
         const isCurrentlyHidden = hiddenMenuItems.includes(groupId) || 
             (nonMandatoryChildIds.length > 0 && nonMandatoryChildIds.every(id => hiddenMenuItems.includes(id)));
 
-        setHiddenMenuItems(prev => {
-            let updated: string[];
-            if (isCurrentlyHidden) {
-                // Show Group & All its children
-                updated = prev.filter(id => id !== groupId && !nonMandatoryChildIds.includes(id));
-                showToast('بخش و تمامی زیرمنوهای آن فعال شدند', 'success');
-            } else {
-                // Hide Group & All non-mandatory children
-                const toAdd = [groupId, ...nonMandatoryChildIds];
-                updated = Array.from(new Set([...prev, ...toAdd]));
-                showToast('بخش و زیرمنوهای آن مخفی شدند', 'success');
-            }
-            saveHiddenMenuItems(updated);
-            return updated;
-        });
+        if (isCurrentlyHidden) {
+            const updated = hiddenMenuItems.filter(id => id !== groupId && !nonMandatoryChildIds.includes(id));
+            await persistMenuItems(updated, 'بخش و تمامی زیرمنوهای آن در دیتابیس فعال شدند');
+        } else {
+            const toAdd = [groupId, ...nonMandatoryChildIds];
+            const updated = Array.from(new Set([...hiddenMenuItems, ...toAdd]));
+            await persistMenuItems(updated, 'بخش و زیرمنوهای آن در دیتابیس مخفی شدند');
+        }
     };
 
-    const handleShowAllMenus = () => {
-        setHiddenMenuItems([]);
-        saveHiddenMenuItems([]);
-        showToast('تمامی منوها و بخش‌های سیستم فعال و نمایان شدند', 'success');
+    const handleShowAllMenus = async () => {
+        await persistMenuItems([], 'تمامی منوها و بخش‌های سیستم در دیتابیس فعال شدند');
     };
 
-    const handleResetMenuVisibilityToDefault = () => {
-        setHiddenMenuItems(DEFAULT_HIDDEN_MENU_ITEMS);
-        saveHiddenMenuItems(DEFAULT_HIDDEN_MENU_ITEMS);
-        showToast('تنظیمات نمایش منوها به حالت پیش‌فرض بازنشانی شد', 'success');
+    const handleResetMenuVisibilityToDefault = async () => {
+        await persistMenuItems(DEFAULT_HIDDEN_MENU_ITEMS, 'تنظیمات نمایش منوها در دیتابیس به حالت پیش‌فرض بازنشانی شد');
     };
 
     // Calculate dynamic stats
@@ -162,8 +165,14 @@ const SettingsPage: React.FC = () => {
         const fetchSettings = async () => {
             setLoading(true);
             try {
-                const fetchedSettings = await getSettings();
+                const [fetchedSettings, dbMenuItems] = await Promise.all([
+                    getSettings(),
+                    loadHiddenMenuItemsFromDb().catch(() => null),
+                ]);
                 setSettings(fetchedSettings);
+                if (Array.isArray(dbMenuItems)) {
+                    setHiddenMenuItems(dbMenuItems);
+                }
             } catch (err) {
                 showToast('خطا در دریافت تنظیمات', 'error');
             } finally {
@@ -175,7 +184,7 @@ const SettingsPage: React.FC = () => {
 
     const showToast = (message: string, type: 'success' | 'error') => {
         setToast({ message, type });
-        setTimeout(() => setToast(null), 3000);
+        setTimeout(() => setToast(null), 3500);
     };
 
     const handleSettingsChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -191,9 +200,16 @@ const SettingsPage: React.FC = () => {
         setIsSaving(true);
         try {
             await updateSettings(settings);
-            showToast('تنظیمات با موفقیت ذخیره شد', 'success');
-        } catch (err) {
-            showToast('خطا در ذخیره تنظیمات', 'error');
+            const savedMenus = await saveHiddenMenuItemsToDb(hiddenMenuItems);
+            setHiddenMenuItems(savedMenus);
+            if (serverConfigRef.current) {
+                await serverConfigRef.current.saveToDb();
+            }
+            const refreshed = await getSettings();
+            setSettings(refreshed);
+            showToast('تمامی تنظیمات سیستم با موفقیت در دیتابیس ذخیره شد', 'success');
+        } catch (err: any) {
+            showToast(err?.message || 'خطا در ذخیره تنظیمات در دیتابیس', 'error');
         } finally {
             setIsSaving(false);
         }
@@ -271,7 +287,8 @@ const SettingsPage: React.FC = () => {
                                         <button
                                             type="button"
                                             onClick={handleShowAllMenus}
-                                            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                            disabled={isSavingMenus || isSaving}
+                                            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                                             title="نمایش تمام بخش‌ها و زیرمنوهای موجود"
                                         >
                                             <Eye className="w-4 h-4 text-emerald-500" />
@@ -281,7 +298,8 @@ const SettingsPage: React.FC = () => {
                                         <button
                                             type="button"
                                             onClick={handleResetMenuVisibilityToDefault}
-                                            className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-amber-200 dark:border-amber-800"
+                                            disabled={isSavingMenus || isSaving}
+                                            className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-amber-200 dark:border-amber-800 disabled:opacity-60"
                                             title="بازنشانی به حالت پیش‌فرض اولیه"
                                         >
                                             <RotateCcw className="w-4 h-4 text-amber-500" />
@@ -621,7 +639,11 @@ const SettingsPage: React.FC = () => {
                                 <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
                                     اتصال سرور مرکزی از طریق پراکسی امن داخلی (<span className="font-mono dir-ltr inline-block">/api/proxy</span>) فعال است و آدرس اصلی سرور در مرورگر نمایش داده نمی‌شود.
                                 </p>
-                                <IntranetServerConfigPanel />
+                                <IntranetServerConfigPanel
+                                    ref={serverConfigRef}
+                                    disableReloadOnSave
+                                    onNotify={showToast}
+                                />
                             </div>
 
                         </div>

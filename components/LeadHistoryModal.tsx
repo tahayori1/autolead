@@ -798,6 +798,14 @@ ${changes.join('\n')}`,
             return;
         }
 
+        // Reset previous customer's timeline immediately when switching customers
+        if (lastFetchedKeyRef.current && lastFetchedKeyRef.current !== currentLeadKey) {
+            setJournals([]);
+            setCallLogs([]);
+            setCrmMeetings([]);
+            setTelephonyLogs([]);
+        }
+
         setIsJournalLoading(true);
         setIsCallLogsLoading(true);
         setIsCrmMeetingsLoading(true);
@@ -809,16 +817,21 @@ ${changes.join('\n')}`,
             // Priority: use userId if available, otherwise userNumber
             const primaryParam = userId ? Number(userId) : userNumber;
             const needStaffFetch = (!propStaffUsers || propStaffUsers.length === 0) && fetchedStaffUsers.length === 0;
+            const opFilter = operatorFilter && operatorFilter !== 'ALL' ? operatorFilter : undefined;
             const [journalData, callLogData, meetingData, telephonyData, staffData] = await Promise.all([
                 getCustomerJournals(primaryParam),
-                getCallLogs(operatorFilter && operatorFilter !== 'ALL' ? operatorFilter : undefined).catch(err => {
-                    console.error("Failed to fetch CRM call logs:", err);
-                    return [] as CrmCallLog[];
-                }),
-                getCrmMeetings(userId).catch(err => {
-                    console.error("Failed to fetch CRM meetings:", err);
-                    return [] as CrmMeeting[];
-                }),
+                userNumber
+                    ? getCallLogs(opFilter, userNumber).catch(err => {
+                        console.error("Failed to fetch CRM call logs:", err);
+                        return [] as CrmCallLog[];
+                    })
+                    : Promise.resolve([] as CrmCallLog[]),
+                userId
+                    ? getCrmMeetings(userId).catch(err => {
+                        console.error("Failed to fetch CRM meetings:", err);
+                        return [] as CrmMeeting[];
+                    })
+                    : Promise.resolve([] as CrmMeeting[]),
                 getTelephonyCallLogs(userNumber).catch(err => {
                     console.warn("Failed to fetch VoIP telephony logs:", err);
                     return [] as TelephonyCallLog[];
@@ -828,40 +841,61 @@ ${changes.join('\n')}`,
             if (Array.isArray(staffData) && staffData.length > 0) {
                 setFetchedStaffUsers(staffData);
             }
-            setJournals(journalData || []);
+
+            const normalizedUserNum = userNumber
+                ? String(userNumber)
+                    .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d).toString())
+                    .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString())
+                    .replace(/\D/g, '')
+                : '';
+            const last10User = normalizedUserNum
+                ? normalizedUserNum.substring(Math.max(0, normalizedUserNum.length - 10))
+                : '';
+
+            // Defensive filter so records from other customers can never appear in the timeline
+            const filteredJournals = (journalData || []).filter(j => {
+                if (!j) return false;
+                if (userId && j.userId !== undefined && j.userId !== null && String(j.userId).trim() !== '') {
+                    return Number(j.userId) === Number(userId);
+                }
+                const jNumRaw = (j as any).customerNumber || (j as any).number || (j as any).customer_phone || '';
+                if (jNumRaw && last10User) {
+                    const jNorm = String(jNumRaw).replace(/\D/g, '');
+                    const last10J = jNorm.substring(Math.max(0, jNorm.length - 10));
+                    return last10J === last10User;
+                }
+                return !userId;
+            });
+            setJournals(filteredJournals);
             setTelephonyLogs(telephonyData || []);
             if (onTelephonyLogsLoaded && userNumber) {
                 onTelephonyLogsLoaded(userNumber, telephonyData || []);
             }
-            
+
+            const genericPlaceholderNames = new Set(['مشتری', 'نامشخص', 'کاربر', 'بدون نام']);
+            const cleanLeadName = leadName ? leadName.trim() : '';
             const filteredMeetings = (meetingData || []).filter(m => {
-                if (userId && Number(m.userId) === Number(userId)) return true;
-                
-                const normalizedMeetingNum = String(m.customerNumber || '').trim().replace(/[\s\-\+]/g, '');
-                const normalizedUserNum = userNumber ? String(userNumber).trim().replace(/[\s\-\+]/g, '') : '';
-                
-                if (normalizedMeetingNum && normalizedUserNum) {
+                if (userId && m.userId && Number(m.userId) === Number(userId)) return true;
+
+                const normalizedMeetingNum = String(m.customerNumber || '').replace(/\D/g, '');
+                if (normalizedMeetingNum && last10User) {
                     const last10Meeting = normalizedMeetingNum.substring(Math.max(0, normalizedMeetingNum.length - 10));
-                    const last10User = normalizedUserNum.substring(Math.max(0, normalizedUserNum.length - 10));
                     if (last10Meeting === last10User) return true;
                 }
 
-                if (leadName && m.customerName) {
-                    if (m.customerName.trim() === leadName.trim()) return true;
+                if (cleanLeadName && m.customerName && !genericPlaceholderNames.has(cleanLeadName)) {
+                    if (m.customerName.trim() === cleanLeadName) return true;
                 }
                 return false;
             });
             setCrmMeetings(filteredMeetings);
-            
+
             const filteredLogs = (callLogData || []).filter(log => {
-                if (userId && Number(log.userId) === Number(userId)) return true;
-                
-                const normalizedLogNum = String(log.customerNumber || '').trim().replace(/[\s\-\+]/g, '');
-                const normalizedUserNum = userNumber ? String(userNumber).trim().replace(/[\s\-\+]/g, '') : '';
-                
-                if (normalizedLogNum && normalizedUserNum) {
+                if (userId && log.userId && Number(log.userId) === Number(userId)) return true;
+
+                const normalizedLogNum = String(log.customerNumber || (log as any).destination || (log as any).cid || '').replace(/\D/g, '');
+                if (normalizedLogNum && last10User) {
                     const last10Log = normalizedLogNum.substring(Math.max(0, normalizedLogNum.length - 10));
-                    const last10User = normalizedUserNum.substring(Math.max(0, normalizedUserNum.length - 10));
                     return last10Log === last10User;
                 }
                 return false;

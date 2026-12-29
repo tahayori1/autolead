@@ -7,9 +7,17 @@
  * 3. Server Reverse-Proxy mode (`/api/proxy/...` — avoids CORS & keeps clients off the internet)
  */
 
+import {
+    deleteAppSystemPrefFromMysql,
+    fetchAppSystemPrefFromMysql,
+    saveAppSystemPrefToMysql,
+} from '../services/mysqlAppStoreClient';
+
 export const DEFAULT_API_BASE_URL = '/api/proxy';
 
 export const DEFAULT_AI_CHAT_WEBHOOK_URL = '/api/proxy-ai-chat';
+
+export const RUNTIME_CONFIG_UPDATED_EVENT = 'runtime-config-changed';
 
 const RUNTIME_CONFIG_STORAGE_KEY = 'autolead_runtime_config_v1';
 
@@ -193,7 +201,55 @@ export const resetRuntimeConfig = (): RuntimeConfig => {
     } catch {
         // ignore
     }
+    const cfg = getRuntimeConfig();
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(RUNTIME_CONFIG_UPDATED_EVENT, { detail: cfg }));
+    }
+    return cfg;
+};
+
+const normalizeDbRuntimePayload = (partial: Partial<RuntimeConfig>): RuntimeConfig => {
+    const cleanApi = stripTrailingSlash(partial.apiBaseUrl || DEFAULT_API_BASE_URL);
+    const cleanAi = stripTrailingSlash(partial.aiChatWebhookUrl || DEFAULT_AI_CHAT_WEBHOOK_URL);
+    const safeApi = !cleanApi || isLegacyExposedEndpoint(cleanApi) ? DEFAULT_API_BASE_URL : cleanApi;
+    const safeAi = !cleanAi || isLegacyExposedEndpoint(cleanAi) ? DEFAULT_AI_CHAT_WEBHOOK_URL : cleanAi;
+    const payload: RuntimeConfig = {
+        apiBaseUrl: safeApi,
+        aiChatWebhookUrl: safeAi,
+        useServerProxy: typeof partial.useServerProxy === 'boolean' ? partial.useServerProxy : true,
+        intranetMode: typeof partial.intranetMode === 'boolean' ? partial.intranetMode : false,
+    };
+    if (typeof partial.instanceName === 'string' && partial.instanceName.trim()) {
+        payload.instanceName = partial.instanceName.trim();
+    }
+    return payload;
+};
+
+export const loadRuntimeConfigFromDb = async (): Promise<RuntimeConfig> => {
+    const remote = await fetchAppSystemPrefFromMysql<Partial<RuntimeConfig>>('serverConnectionConfig');
+    if (remote && typeof remote === 'object' && !Array.isArray(remote)) {
+        const applied = saveRuntimeConfig(remote);
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(RUNTIME_CONFIG_UPDATED_EVENT, { detail: applied }));
+        }
+        return applied;
+    }
     return getRuntimeConfig();
+};
+
+export const saveRuntimeConfigToDb = async (partial: Partial<RuntimeConfig>): Promise<RuntimeConfig> => {
+    const payload = normalizeDbRuntimePayload(partial);
+    await saveAppSystemPrefToMysql('serverConnectionConfig', payload);
+    const applied = saveRuntimeConfig(payload);
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(RUNTIME_CONFIG_UPDATED_EVENT, { detail: applied }));
+    }
+    return applied;
+};
+
+export const resetRuntimeConfigInDb = async (): Promise<RuntimeConfig> => {
+    await deleteAppSystemPrefFromMysql('serverConnectionConfig');
+    return resetRuntimeConfig();
 };
 
 /**

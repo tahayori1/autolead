@@ -24,7 +24,7 @@ const REFRESH_INTERVAL_OPTIONS = [
     { value: 0, label: 'غیرفعال (دستی)' },
 ];
 
-type PeriodKey = '1_day' | 'yesterday' | '1_week' | '4_weeks' | '8_weeks' | '12_weeks' | '24_weeks';
+type PeriodKey = '1_day' | 'yesterday' | '1_week' | '4_weeks' | '8_weeks' | '12_weeks' | '24_weeks' | 'all_time';
 
 const PERIOD_CONFIG: Record<PeriodKey, { field: keyof CallScoreItem; label: string; shortLabel: string; days: string }> = {
     '1_day': { field: 'successful_calls_1_day', label: 'پاسخ داده شده (امروز / ۲۴h)', shortLabel: 'امروز', days: '۱ روز' },
@@ -34,6 +34,7 @@ const PERIOD_CONFIG: Record<PeriodKey, { field: keyof CallScoreItem; label: stri
     '8_weeks': { field: 'successful_calls_8_weeks', label: 'پاسخ داده شده (۸ هفته اخیر)', shortLabel: '۸ هفته', days: '۵۶ روز' },
     '12_weeks': { field: 'successful_calls_12_weeks', label: 'پاسخ داده شده (۱۲ هفته اخیر)', shortLabel: '۱۲ هفته', days: '۹۰ روز' },
     '24_weeks': { field: 'successful_calls_24_weeks', label: 'پاسخ داده شده (۲۴ هفته اخیر)', shortLabel: '۲۴ هفته', days: '۱۸۰ روز' },
+    'all_time': { field: 'total_successful_all_time', label: 'کل سوابق ثبت‌شده', shortLabel: 'کل سوابق', days: 'همه زمان‌ها' },
 };
 
 
@@ -127,16 +128,37 @@ export const OperatorCallScoresPage: React.FC = () => {
         setError(null);
         try {
             const [scoresRes, staffRes] = await Promise.allSettled([
-                getCallScores(),
+                getCallScores(isManual),
                 getStaffUsers()
             ]);
 
-            if (scoresRes.status === 'fulfilled' && Array.isArray(scoresRes.value) && scoresRes.value.length > 0) {
+            if (scoresRes.status === 'fulfilled' && Array.isArray(scoresRes.value)) {
                 setData(scoresRes.value);
+                if (scoresRes.value.length === 0) {
+                    setError('هیچ رکوردی برای آمار پاسخگویی اپراتورها در جدول تماس‌ها یافت نشد.');
+                } else {
+                    const totalItem = scoresRes.value.find((i) => i.report_type === 'total');
+                    const hasRecent = Boolean(
+                        totalItem && (
+                            (Number(totalItem.successful_calls_1_day) || 0) > 0 ||
+                            (Number(totalItem.successful_calls_1_week) || 0) > 0
+                        )
+                    );
+                    const hasAllTime = Boolean(totalItem && (Number(totalItem.total_successful_all_time) || 0) > 0);
+                    if (!isManual && !hasRecent && hasAllTime) {
+                        const fallbackKey: PeriodKey = (Number(totalItem?.successful_calls_4_weeks) || 0) > 0
+                            ? '4_weeks'
+                            : (Number(totalItem?.successful_calls_24_weeks) || 0) > 0
+                                ? '24_weeks'
+                                : 'all_time';
+                        setSelectedPeriod(fallbackKey);
+                        setSortField(PERIOD_CONFIG[fallbackKey].field);
+                    }
+                }
             } else if (scoresRes.status === 'rejected') {
                 console.error('Call scores API error:', scoresRes.reason);
                 if (!data.length) {
-                    setError('خطا در دریافت اطلاعات از سرور. لطفاً اتصال اینترنت خود را بررسی کنید.');
+                    setError('خطا در دریافت اطلاعات از سرور. لطفاً اتصال خود را بررسی کنید.');
                 }
             }
 
@@ -207,6 +229,10 @@ export const OperatorCallScoresPage: React.FC = () => {
             successful_calls_8_weeks: 0,
             successful_calls_12_weeks: 0,
             successful_calls_24_weeks: 0,
+            total_successful_all_time: 0,
+            total_calls_all_time: 0,
+            total_talk_seconds: 0,
+            last_call_at: null,
         };
     }, [data]);
 
@@ -496,6 +522,27 @@ export const OperatorCallScoresPage: React.FC = () => {
                         className="underline hover:text-rose-900 dark:hover:text-rose-100 cursor-pointer"
                     >
                         تلاش مجدد
+                    </button>
+                </div>
+            )}
+
+            {/* Snapshot / Historical Date Notice when recent periods have zero calls */}
+            {!error && agentList.length > 0 && (Number(totalRecord.successful_calls_1_week) || 0) === 0 && (Number(totalRecord.total_successful_all_time) || 0) > 0 && (
+                <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-2xl p-3.5 text-xs font-bold text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                        در ۷ روز اخیر تماس جدیدی ثبت نشده است؛ مجموع کل سوابق موفق:{' '}
+                        {(Number(totalRecord.total_successful_all_time) || 0).toLocaleString('fa-IR')} تماس
+                        {totalRecord.last_call_at ? ` (آخرین تماس: ${totalRecord.last_call_at.slice(0, 16).replace('T', ' ')})` : ''}.
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setSelectedPeriod('all_time');
+                            setSortField('total_successful_all_time');
+                        }}
+                        className="px-3 py-1 rounded-xl bg-amber-600 text-white hover:bg-amber-700 cursor-pointer"
+                    >
+                        نمایش کل سوابق
                     </button>
                 </div>
             )}
