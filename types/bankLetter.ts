@@ -361,5 +361,17 @@ export interface DocumentDossier {
     status: 'DRAFT' | 'COMPLETED';
     createdAt: string;
     updatedAt?: string;
+    created_by?: string | null;
+    created_by_name?: string | null;
+    updated_by?: string | null;
+    updated_by_name?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
+    edit_history?: Array<{
+        username: string;
+        fullName: string;
+        action: 'create' | 'edit';
+        at: string;
+    }>;
 }
 

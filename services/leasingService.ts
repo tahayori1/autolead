@@ -14,9 +14,14 @@ import {
     numberToPersianWords,
     toPersianDigits
 } from './bankLetterValidation';
-import { deleteSingleItemFromMysql, syncSingleItemToMysql } from './mysqlAppStoreClient';
+import {
+    deleteSingleItemFromMysql,
+    fetchCollectionFromMysql,
+    syncSingleItemToMysql
+} from './mysqlAppStoreClient';
 
 const LEASING_CASES_STORAGE_KEY = 'autolead_leasing_cases_v1';
+export const LEASING_CASES_UPDATED_EVENT = 'autolead_leasing_cases_updated';
 
 export const LEASING_COMPANY_INFO = {
     name: 'شرکت واسپاری کرمان موتور (سهامی خاص)',
@@ -553,6 +558,15 @@ export function getSavedLeasingCases(): LeasingCase[] {
     }
 }
 
+export async function refreshLeasingCasesFromMysql(): Promise<LeasingCase[]> {
+    const rows = await fetchCollectionFromMysql<LeasingCase>(
+        'leasing_cases',
+        LEASING_CASES_STORAGE_KEY,
+        LEASING_CASES_UPDATED_EVENT
+    );
+    return rows.map(normalizeLeasingCase);
+}
+
 export function saveOrUpdateLeasingCase(item: LeasingCase): LeasingCase[] {
     const existing = getSavedLeasingCases();
     const updatedItem: LeasingCase = { ...item, updatedAt: new Date().toISOString() };
@@ -561,14 +575,45 @@ export function saveOrUpdateLeasingCase(item: LeasingCase): LeasingCase[] {
         ? existing.map((c, i) => (i === idx ? updatedItem : c))
         : [updatedItem, ...existing];
     localStorage.setItem(LEASING_CASES_STORAGE_KEY, JSON.stringify(next));
-    syncSingleItemToMysql('leasing_cases', updatedItem);
+    void syncSingleItemToMysql('leasing_cases', updatedItem).catch(() => {});
     return next;
+}
+
+export async function saveOrUpdateLeasingCaseAsync(
+    item: LeasingCase
+): Promise<{ list: LeasingCase[]; saved: LeasingCase }> {
+    const nowIso = new Date().toISOString();
+    const prepared: LeasingCase = {
+        ...item,
+        status: item.status || 'ACTIVE',
+        createdAt: item.createdAt || nowIso,
+        updatedAt: nowIso
+    };
+    const serverSaved = await syncSingleItemToMysql<LeasingCase>('leasing_cases', prepared);
+    const finalRecord = normalizeLeasingCase(serverSaved || prepared);
+
+    const existing = getSavedLeasingCases();
+    const idx = existing.findIndex((c) => c.id === finalRecord.id);
+    const next = idx >= 0
+        ? existing.map((c, i) => (i === idx ? finalRecord : c))
+        : [finalRecord, ...existing];
+    localStorage.setItem(LEASING_CASES_STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent(LEASING_CASES_UPDATED_EVENT, { detail: next }));
+    return { list: next, saved: finalRecord };
 }
 
 export function deleteLeasingCase(id: string): LeasingCase[] {
     const next = getSavedLeasingCases().filter((c) => c.id !== id);
     localStorage.setItem(LEASING_CASES_STORAGE_KEY, JSON.stringify(next));
-    deleteSingleItemFromMysql('leasing_cases', id);
+    void deleteSingleItemFromMysql('leasing_cases', id).catch(() => {});
+    return next;
+}
+
+export async function deleteLeasingCaseAsync(id: string): Promise<LeasingCase[]> {
+    await deleteSingleItemFromMysql('leasing_cases', id);
+    const next = getSavedLeasingCases().filter((c) => c.id !== id);
+    localStorage.setItem(LEASING_CASES_STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent(LEASING_CASES_UPDATED_EVENT, { detail: next }));
     return next;
 }
 

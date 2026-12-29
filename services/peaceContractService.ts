@@ -5,7 +5,7 @@ import {
     toPersianDigits 
 } from './bankLetterValidation';
 import { getApiBaseUrl } from '../utils/runtimeConfig';
-import { syncCollectionToMysql } from './mysqlAppStoreClient';
+import { deleteSingleItemFromMysql, syncCollectionToMysql } from './mysqlAppStoreClient';
 
 const API_BASE_URL = getApiBaseUrl();
 const PEACE_CONTRACTS_STORAGE_KEY = 'autolead_car_peace_contracts_v1';
@@ -119,6 +119,7 @@ export function deletePeaceContract(id: string): CarPeaceContract[] {
     const current = getSavedPeaceContracts();
     const updated = current.filter(c => c.id !== id);
     saveStoredPeaceContracts(updated);
+    void deleteSingleItemFromMysql('car_peace_contracts', id).catch(() => {});
     return updated;
 }
 

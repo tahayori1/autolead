@@ -70,7 +70,7 @@ export function saveOrUpdatePreContract(form: PreContractForm): PreContractForm[
         : [itemToSave, ...current];
     try {
         localStorage.setItem(PRE_CONTRACT_STORAGE_KEY, JSON.stringify(updated));
-        syncSingleItemToMysql('pre_contracts', itemToSave);
+        void syncSingleItemToMysql('pre_contracts', itemToSave).catch(() => {});
     } catch (e) {
         console.warn('Error saving pre-contracts:', e);
     }
@@ -81,7 +81,7 @@ export function deletePreContract(id: string): PreContractForm[] {
     const updated = getSavedPreContracts().filter(item => item.id !== id);
     try {
         localStorage.setItem(PRE_CONTRACT_STORAGE_KEY, JSON.stringify(updated));
-        deleteSingleItemFromMysql('pre_contracts', id);
+        void deleteSingleItemFromMysql('pre_contracts', id).catch(() => {});
     } catch (e) {
         console.warn('Error deleting pre-contract:', e);
     }
@@ -177,7 +177,7 @@ export function saveOrUpdateRemittanceApproval(form: RemittanceApprovalForm): Re
         : [itemToSave, ...current];
     try {
         localStorage.setItem(REMITTANCE_STORAGE_KEY, JSON.stringify(updated));
-        syncSingleItemToMysql('remittance_approvals', itemToSave);
+        void syncSingleItemToMysql('remittance_approvals', itemToSave).catch(() => {});
     } catch (e) {
         console.warn('Error saving remittance approvals:', e);
     }
@@ -188,7 +188,7 @@ export function deleteRemittanceApproval(id: string): RemittanceApprovalForm[] {
     const updated = getSavedRemittanceApprovals().filter(item => item.id !== id);
     try {
         localStorage.setItem(REMITTANCE_STORAGE_KEY, JSON.stringify(updated));
-        deleteSingleItemFromMysql('remittance_approvals', id);
+        void deleteSingleItemFromMysql('remittance_approvals', id).catch(() => {});
     } catch (e) {
         console.warn('Error deleting remittance approval:', e);
     }
@@ -305,7 +305,7 @@ export function saveOrUpdateFreeBill(form: FreeBillOfSale): FreeBillOfSale[] {
         : [itemToSave, ...current];
     try {
         localStorage.setItem(FREE_BILL_STORAGE_KEY, JSON.stringify(updated));
-        syncSingleItemToMysql('free_bills', itemToSave);
+        void syncSingleItemToMysql('free_bills', itemToSave).catch(() => {});
     } catch (e) {
         console.warn('Error saving free bills:', e);
     }
@@ -316,7 +316,7 @@ export function deleteFreeBill(id: string): FreeBillOfSale[] {
     const updated = getSavedFreeBills().filter(item => item.id !== id);
     try {
         localStorage.setItem(FREE_BILL_STORAGE_KEY, JSON.stringify(updated));
-        deleteSingleItemFromMysql('free_bills', id);
+        void deleteSingleItemFromMysql('free_bills', id).catch(() => {});
     } catch (e) {
         console.warn('Error deleting free bill:', e);
     }

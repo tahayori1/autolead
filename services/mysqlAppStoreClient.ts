@@ -50,25 +50,73 @@ export function syncCollectionToMysql<T>(collection: string, items: T[], immedia
   }
 }
 
-export function syncSingleItemToMysql<T extends Record<string, any>>(collection: string, item: T): void {
-  if (hydrating || typeof window === "undefined" || !getToken()) return;
-  void fetch(`${API_PREFIX}/${encodeURIComponent(collection)}`, {
-    method: "POST",
-    headers: getHeaders(),
-    body: JSON.stringify(item),
-  }).catch((err) => {
+export async function syncSingleItemToMysql<T extends Record<string, any>>(
+  collection: string,
+  item: T
+): Promise<T | null> {
+  if (hydrating || typeof window === "undefined" || !getToken()) return null;
+  try {
+    const res = await fetch(`${API_PREFIX}/${encodeURIComponent(collection)}`, {
+      method: "POST",
+      headers: getHeaders(),
+      body: JSON.stringify(item),
+    });
+    if (!res.ok) {
+      const msg = await extractApiErrorMessage(res, "خطا در ذخیره پرونده در دیتابیس");
+      console.warn(`MySQL upsert failed (${collection}):`, msg);
+      throw new Error(msg);
+    }
+    const data = await res.json();
+    if (Array.isArray(data?.items) && data.items[0]) {
+      return data.items[0] as T;
+    }
+    return null;
+  } catch (err: any) {
     console.warn(`MySQL upsert failed (${collection}):`, err?.message || err);
-  });
+    throw err;
+  }
 }
 
-export function deleteSingleItemFromMysql(collection: string, id: string | number): void {
-  if (hydrating || typeof window === "undefined" || !getToken()) return;
-  void fetch(`${API_PREFIX}/${encodeURIComponent(collection)}/${encodeURIComponent(String(id))}`, {
+export async function deleteSingleItemFromMysql(collection: string, id: string | number): Promise<boolean> {
+  if (hydrating || typeof window === "undefined" || !getToken()) return false;
+  const res = await fetch(`${API_PREFIX}/${encodeURIComponent(collection)}/${encodeURIComponent(String(id))}`, {
     method: "DELETE",
     headers: getHeaders(),
-  }).catch((err) => {
-    console.warn(`MySQL delete failed (${collection}):`, err?.message || err);
   });
+  if (!res.ok) {
+    const msg = await extractApiErrorMessage(res, "خطا در حذف پرونده از دیتابیس");
+    console.warn(`MySQL delete failed (${collection}):`, msg);
+    throw new Error(msg);
+  }
+  return true;
+}
+
+export async function fetchCollectionFromMysql<T = any>(
+  collection: string,
+  lsKey?: string,
+  eventName?: string
+): Promise<T[]> {
+  if (typeof window === "undefined" || !getToken()) return [];
+  const res = await fetch(`${API_PREFIX}/${encodeURIComponent(collection)}`, {
+    method: "GET",
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiErrorMessage(res, "خطا در دریافت اطلاعات از دیتابیس"));
+  }
+  const rows = (await res.json()) as T[];
+  const list = Array.isArray(rows) ? rows : [];
+  if (lsKey) {
+    try {
+      localStorage.setItem(lsKey, JSON.stringify(list));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  if (eventName) {
+    window.dispatchEvent(new CustomEvent(eventName, { detail: list }));
+  }
+  return list;
 }
 
 const extractApiErrorMessage = async (res: Response, fallback: string): Promise<string> => {
@@ -270,35 +318,43 @@ const BINDINGS: SyncBinding[] = [
   {
     collection: "leasing_cases",
     lsKey: "autolead_leasing_cases_v1",
+    eventName: "autolead_leasing_cases_updated",
   },
   // Documents & Contracts
   {
     collection: "document_dossiers",
     lsKey: "autolead_document_dossiers_v1",
+    eventName: "autolead_document_dossiers_updated",
   },
   {
     collection: "bank_letters",
     lsKey: "autolead_bank_letters_v1",
+    eventName: "autolead_legacy_docs_updated",
   },
   {
     collection: "saved_bank_accounts",
     lsKey: "autolead_saved_bank_accounts_v1",
+    eventName: "autolead_saved_bank_accounts_updated",
   },
   {
     collection: "car_peace_contracts",
     lsKey: "autolead_car_peace_contracts_v1",
+    eventName: "autolead_legacy_docs_updated",
   },
   {
     collection: "pre_contracts",
     lsKey: "autolead_pre_contracts_v1",
+    eventName: "autolead_legacy_docs_updated",
   },
   {
     collection: "remittance_approvals",
     lsKey: "autolead_remittance_approvals_v1",
+    eventName: "autolead_legacy_docs_updated",
   },
   {
     collection: "free_bills",
     lsKey: "autolead_free_bills_v1",
+    eventName: "autolead_legacy_docs_updated",
   },
   // General System Preferences (hidden menu items)
   {

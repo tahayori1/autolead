@@ -35,9 +35,14 @@ import {
     exportPreContractToWord,
     exportRemittanceApprovalToWord
 } from './wordExportService';
-import { deleteSingleItemFromMysql, syncSingleItemToMysql } from './mysqlAppStoreClient';
+import {
+    deleteSingleItemFromMysql,
+    fetchCollectionFromMysql,
+    syncSingleItemToMysql
+} from './mysqlAppStoreClient';
 
 const DOSSIER_STORAGE_KEY = 'autolead_document_dossiers_v1';
+export const DOCUMENT_DOSSIERS_UPDATED_EVENT = 'autolead_document_dossiers_updated';
 
 export interface DocumentFormMeta {
     id: DocumentCaseFormId;
@@ -212,6 +217,15 @@ export function getSavedDocumentDossiers(): DocumentDossier[] {
     return [];
 }
 
+export async function refreshDocumentDossiersFromMysql(): Promise<DocumentDossier[]> {
+    const rows = await fetchCollectionFromMysql<DocumentDossier>(
+        'document_dossiers',
+        DOSSIER_STORAGE_KEY,
+        DOCUMENT_DOSSIERS_UPDATED_EVENT
+    );
+    return rows.map(normalizeDocumentDossier);
+}
+
 export function saveOrUpdateDocumentDossier(dossier: DocumentDossier): DocumentDossier[] {
     const current = getSavedDocumentDossiers();
     const nowIso = new Date().toISOString();
@@ -231,18 +245,61 @@ export function saveOrUpdateDocumentDossier(dossier: DocumentDossier): DocumentD
 
     try {
         localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(updated));
-        syncSingleItemToMysql('document_dossiers', toSave);
+        void syncSingleItemToMysql('document_dossiers', toSave).catch(() => {});
     } catch (e) {
         console.warn('Error saving document dossiers to localStorage:', e);
     }
     return updated;
 }
 
+export async function saveOrUpdateDocumentDossierAsync(
+    dossier: DocumentDossier
+): Promise<{ list: DocumentDossier[]; saved: DocumentDossier }> {
+    const nowIso = new Date().toISOString();
+    const prepared: DocumentDossier = {
+        ...dossier,
+        id: dossier.id || `doc-${Date.now()}`,
+        dossierNumber: dossier.dossierNumber || generateDossierNumber(),
+        updatedAt: nowIso,
+        createdAt: dossier.createdAt || nowIso
+    };
+
+    const serverSaved = await syncSingleItemToMysql<DocumentDossier>('document_dossiers', prepared);
+    const finalRecord = normalizeDocumentDossier(serverSaved || prepared);
+
+    const current = getSavedDocumentDossiers();
+    const idx = current.findIndex((item) => item.id === finalRecord.id);
+    const updated =
+        idx >= 0
+            ? current.map((item, i) => (i === idx ? finalRecord : item))
+            : [finalRecord, ...current];
+
+    try {
+        localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(updated));
+        window.dispatchEvent(new CustomEvent(DOCUMENT_DOSSIERS_UPDATED_EVENT, { detail: updated }));
+    } catch (e) {
+        console.warn('Error saving document dossiers to localStorage:', e);
+    }
+    return { list: updated, saved: finalRecord };
+}
+
 export function deleteDocumentDossier(id: string): DocumentDossier[] {
     const updated = getSavedDocumentDossiers().filter((d) => d.id !== id);
     try {
         localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(updated));
-        deleteSingleItemFromMysql('document_dossiers', id);
+        void deleteSingleItemFromMysql('document_dossiers', id).catch(() => {});
+    } catch (e) {
+        console.warn('Error deleting document dossier:', e);
+    }
+    return updated;
+}
+
+export async function deleteDocumentDossierAsync(id: string): Promise<DocumentDossier[]> {
+    await deleteSingleItemFromMysql('document_dossiers', id);
+    const updated = getSavedDocumentDossiers().filter((d) => d.id !== id);
+    try {
+        localStorage.setItem(DOSSIER_STORAGE_KEY, JSON.stringify(updated));
+        window.dispatchEvent(new CustomEvent(DOCUMENT_DOSSIERS_UPDATED_EVENT, { detail: updated }));
     } catch (e) {
         console.warn('Error deleting document dossier:', e);
     }

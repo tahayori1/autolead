@@ -6,7 +6,43 @@ type SqlValue = string | number | null;
 export interface AuditActor {
   username: string;
   fullName: string;
+  isAdmin?: boolean;
+  permissionLevel?: number;
 }
+
+export interface AuditHistoryEntry {
+  username: string;
+  fullName: string;
+  action: "create" | "edit";
+  at: string;
+}
+
+const isFullAccessActor = (actor?: AuditActor): boolean =>
+  Boolean(
+    actor?.isAdmin ||
+      actor?.permissionLevel === 0 ||
+      (typeof actor?.permissionLevel === "number" && actor.permissionLevel >= 10)
+  );
+
+const normUser = (v: unknown): string => String(v ?? "").trim().toLowerCase();
+
+const actorMatchesRecord = (
+  username: string,
+  meta: {
+    created_by?: string | null;
+    updated_by?: string | null;
+    edit_history?: AuditHistoryEntry[];
+  }
+): boolean => {
+  const target = normUser(username);
+  if (!target) return false;
+  if (normUser(meta.created_by) === target) return true;
+  if (normUser(meta.updated_by) === target) return true;
+  if (Array.isArray(meta.edit_history)) {
+    return meta.edit_history.some((e) => normUser(e?.username) === target);
+  }
+  return false;
+};
 
 interface CollectionSpec {
   table: string;
@@ -14,6 +50,10 @@ interface CollectionSpec {
   columns: readonly string[];
   createSql: string;
   adminOnlyMutate?: boolean;
+  /** Keep chronological server-authoritative edit_history array in payload_json */
+  auditHistory?: boolean;
+  /** Restrict GET/edit/DELETE to creator/editor for non-admin users */
+  userScopedRead?: boolean;
   /** Optional static filter value injected into a column (e.g. kind/form_kind) */
   fixedColumn?: [string, string];
   extractRow: (item: Record<string, any>) => SqlValue[] | null;
@@ -563,6 +603,8 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   leasing_cases: {
     table: "leasing_cases",
     pk: "id",
+    auditHistory: true,
+    userScopedRead: true,
     columns: ["id", "case_number", "customer_name", "car_model", "status", "payload_json"],
     createSql: `
       CREATE TABLE IF NOT EXISTS \`leasing_cases\` (
@@ -580,16 +622,23 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
     extractRow: (item) => {
       const id = s(item.id, 96);
       if (!id) return null;
+      const buyerName =
+        item.buyer?.firstName || item.buyer?.lastName
+          ? `${item.buyer?.firstName || ""} ${item.buyer?.lastName || ""}`.trim()
+          : null;
+      const legalName = item.legalBuyer?.isActive ? s(item.legalBuyer?.companyName, 255) : null;
       const customerName =
-        item.customer?.firstName || item.customer?.lastName
+        buyerName ||
+        legalName ||
+        (item.customer?.firstName || item.customer?.lastName
           ? `${item.customer?.firstName || ""} ${item.customer?.lastName || ""}`.trim()
-          : item.customerName;
+          : item.customerName);
       return [
         id,
         s(item.caseNumber ?? item.contractNumber, 64),
         s(customerName, 255),
         s(item.vehicle?.model ?? item.carModel, 255),
-        s(item.status, 64),
+        s(item.status || "ACTIVE", 64),
         safeJson(item),
       ];
     },
@@ -599,6 +648,8 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   document_dossiers: {
     table: "document_dossiers",
     pk: "id",
+    auditHistory: true,
+    userScopedRead: true,
     columns: ["id", "dossier_number", "customer_name", "car_model", "status", "payload_json"],
     createSql: `
       CREATE TABLE IF NOT EXISTS \`document_dossiers\` (
@@ -629,6 +680,8 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   bank_letters: {
     table: "bank_letters",
     pk: "id",
+    auditHistory: true,
+    userScopedRead: true,
     columns: ["id", "letter_number", "customer_name", "amount_rials", "payload_json"],
     createSql: `
       CREATE TABLE IF NOT EXISTS \`bank_letters\` (
@@ -671,6 +724,8 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   car_peace_contracts: {
     table: "car_peace_contracts",
     pk: "id",
+    auditHistory: true,
+    userScopedRead: true,
     columns: ["id", "contract_number", "buyer_name", "car_model", "payload_json"],
     createSql: `
       CREATE TABLE IF NOT EXISTS \`car_peace_contracts\` (
@@ -698,6 +753,8 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   pre_contracts: {
     table: "additional_document_forms",
     pk: "id",
+    auditHistory: true,
+    userScopedRead: true,
     fixedColumn: ["form_kind", "pre_contract"],
     columns: ["id", "form_kind", "form_number", "customer_name", "payload_json"],
     createSql: `
@@ -721,6 +778,8 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   remittance_approvals: {
     table: "additional_document_forms",
     pk: "id",
+    auditHistory: true,
+    userScopedRead: true,
     fixedColumn: ["form_kind", "remittance_approval"],
     columns: ["id", "form_kind", "form_number", "customer_name", "payload_json"],
     createSql: "",
@@ -733,6 +792,8 @@ export const APP_STORE_SPECS: Record<string, CollectionSpec> = {
   free_bills: {
     table: "additional_document_forms",
     pk: "id",
+    auditHistory: true,
+    userScopedRead: true,
     fixedColumn: ["form_kind", "free_bill"],
     columns: ["id", "form_kind", "form_number", "customer_name", "payload_json"],
     createSql: "",
@@ -979,53 +1040,170 @@ const upsertItems = async (
   items: Record<string, any>[],
   replaceAll: boolean,
   actor?: AuditActor
-): Promise<number> => {
+): Promise<{ count: number; savedItems: Record<string, any>[] }> => {
   const actorUser = s(actor?.username, 128);
   const actorName = s(actor?.fullName || actor?.username, 255);
   const pkColIdx = spec.columns.indexOf(spec.pk);
+  const fullAccess = isFullAccessActor(actor);
+  const nowIso = new Date().toISOString();
 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
-    // Preserve original creator metadata from DB (never trust client-supplied created_by)
-    const existingCreators = new Map<string, { created_by: string | null; created_by_name: string | null }>();
+    // Preserve original creator metadata & edit_history from DB (never trust client-supplied audit fields)
+    const existingMap = new Map<
+      string,
+      {
+        created_by: string | null;
+        created_by_name: string | null;
+        updated_by: string | null;
+        updated_by_name: string | null;
+        created_at: string | null;
+        edit_history: AuditHistoryEntry[];
+        content_sig: string;
+      }
+    >();
+
+    const stripAuditForSig = (obj: Record<string, any> | null): string => {
+      if (!obj || typeof obj !== "object") return "";
+      const copy: Record<string, any> = { ...obj };
+      delete copy.created_by;
+      delete copy.created_by_name;
+      delete copy.updated_by;
+      delete copy.updated_by_name;
+      delete copy.created_at;
+      delete copy.updated_at;
+      delete copy.updatedAt;
+      delete copy.edit_history;
+      return safeJson(copy);
+    };
+
     if (pkColIdx >= 0) {
+      const selectCols = spec.auditHistory
+        ? `\`${spec.pk}\` AS pk_val, created_by, created_by_name, updated_by, updated_by_name, created_at, payload_json`
+        : `\`${spec.pk}\` AS pk_val, created_by, created_by_name, updated_by, updated_by_name, created_at`;
       const [existingRows] = spec.fixedColumn
         ? await conn.execute<RowDataPacket[]>(
-            `SELECT \`${spec.pk}\` AS pk_val, created_by, created_by_name FROM \`${spec.table}\` WHERE \`${spec.fixedColumn[0]}\` = ?`,
+            `SELECT ${selectCols} FROM \`${spec.table}\` WHERE \`${spec.fixedColumn[0]}\` = ?`,
             [spec.fixedColumn[1]]
           )
         : await conn.query<RowDataPacket[]>(
-            `SELECT \`${spec.pk}\` AS pk_val, created_by, created_by_name FROM \`${spec.table}\``
+            `SELECT ${selectCols} FROM \`${spec.table}\``
           );
       for (const r of existingRows) {
         if (r.pk_val !== null && r.pk_val !== undefined) {
-          existingCreators.set(String(r.pk_val), {
+          const parsed = spec.auditHistory ? parsePayload(r.payload_json) : null;
+          const prevHist = Array.isArray(parsed?.edit_history) ? parsed.edit_history : [];
+          existingMap.set(String(r.pk_val), {
             created_by: r.created_by ? String(r.created_by) : null,
             created_by_name: r.created_by_name ? String(r.created_by_name) : null,
+            updated_by: r.updated_by ? String(r.updated_by) : null,
+            updated_by_name: r.updated_by_name ? String(r.updated_by_name) : null,
+            created_at: r.created_at ? new Date(r.created_at).toISOString() : null,
+            edit_history: prevHist,
+            content_sig: spec.auditHistory ? stripAuditForSig(parsed) : "",
           });
         }
       }
     }
 
     const validRows: SqlValue[][] = [];
-    for (const item of items.slice(0, 5000)) {
-      if (!item || typeof item !== "object") continue;
+    const savedItems: Record<string, any>[] = [];
+    for (const rawItem of items.slice(0, 5000)) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      // Strip client-supplied audit fields before computing server-authoritative values
+      const item: Record<string, any> = { ...rawItem };
+      delete item.created_by;
+      delete item.created_by_name;
+      delete item.updated_by;
+      delete item.updated_by_name;
+      delete item.edit_history;
+
+      const probeRow = spec.extractRow(item);
+      if (!probeRow) continue;
+      const pkVal =
+        pkColIdx >= 0 && probeRow[pkColIdx] !== null && probeRow[pkColIdx] !== undefined
+          ? String(probeRow[pkColIdx])
+          : "";
+      const prev = pkVal ? existingMap.get(pkVal) : undefined;
+
+      // Enforce ownership check on user-scoped collections for non-admins when modifying an existing record
+      if (spec.userScopedRead && prev && !fullAccess) {
+        const hasAccess = actorMatchesRecord(actorUser || "", prev);
+        if (!hasAccess) {
+          if (replaceAll) {
+            // Skip silently during collection replace sync (non-admins should not overwrite others)
+            continue;
+          }
+          const err: any = new Error("شما فقط مجاز به ویرایش پرونده‌هایی هستید که خودتان ایجاد یا قبلاً ویرایش کرده‌اید.");
+          err.statusCode = 403;
+          throw err;
+        }
+      }
+
+      const finalCreator = prev?.created_by || actorUser;
+      const finalCreatorName = prev?.created_by_name || actorName;
+      const isUnchanged =
+        Boolean(spec.auditHistory && prev && prev.content_sig && stripAuditForSig(item) === prev.content_sig);
+      const finalUpdater = isUnchanged ? prev!.updated_by || finalCreator : actorUser;
+      const finalUpdaterName = isUnchanged ? prev!.updated_by_name || finalCreatorName : actorName;
+
+      let nextHistory: AuditHistoryEntry[] | undefined;
+      if (spec.auditHistory) {
+        const baseHist = prev ? [...prev.edit_history] : [];
+        if (prev && baseHist.length === 0 && prev.created_by) {
+          baseHist.push({
+            username: prev.created_by,
+            fullName: prev.created_by_name || prev.created_by,
+            action: "create",
+            at: prev.created_at || String(item.createdAt || nowIso),
+          });
+        }
+        if (actorUser && !isUnchanged) {
+          const action: "create" | "edit" = prev ? "edit" : "create";
+          baseHist.push({
+            username: actorUser,
+            fullName: actorName || actorUser,
+            action,
+            at: nowIso,
+          });
+        }
+        nextHistory = baseHist.slice(-50);
+        item.edit_history = nextHistory;
+        item.created_by = finalCreator;
+        item.created_by_name = finalCreatorName;
+        item.updated_by = finalUpdater;
+        item.updated_by_name = finalUpdaterName;
+        if (!isUnchanged) item.updatedAt = nowIso;
+        if (!item.createdAt) item.createdAt = prev?.created_at || nowIso;
+      }
+
       const row = spec.extractRow(item);
       if (!row) continue;
-      const pkVal = pkColIdx >= 0 && row[pkColIdx] !== null && row[pkColIdx] !== undefined ? String(row[pkColIdx]) : "";
-      const prev = pkVal ? existingCreators.get(pkVal) : undefined;
+
       validRows.push([
         ...row,
-        prev?.created_by || actorUser,
-        prev?.created_by_name || actorName,
-        actorUser,
-        actorName,
+        finalCreator,
+        finalCreatorName,
+        finalUpdater,
+        finalUpdaterName,
       ]);
+
+      savedItems.push({
+        ...item,
+        created_by: finalCreator,
+        created_by_name: finalCreatorName,
+        updated_by: finalUpdater,
+        updated_by_name: finalUpdaterName,
+        created_at: prev?.created_at || nowIso,
+        updated_at: nowIso,
+        ...(nextHistory ? { edit_history: nextHistory } : {}),
+      });
     }
 
-    if (replaceAll) {
+    const effectiveReplaceAll = replaceAll && !(spec.userScopedRead && !fullAccess);
+    if (effectiveReplaceAll) {
       if (spec.fixedColumn) {
         await conn.execute(
           `DELETE FROM \`${spec.table}\` WHERE \`${spec.fixedColumn[0]}\` = ?`,
@@ -1063,7 +1241,7 @@ const upsertItems = async (
     }
 
     await conn.commit();
-    return validRows.length;
+    return { count: validRows.length, savedItems };
   } catch (err) {
     await conn.rollback();
     throw err;
@@ -1136,6 +1314,8 @@ export const mountAppStoreRoutes = (
         );
         rows = r;
       }
+      const session = (req as any).session as AuditActor | undefined;
+      const isFull = isFullAccessActor(session);
       const items = rows
         .map((r) => {
           const parsed = parsePayload(r.payload_json);
@@ -1150,12 +1330,18 @@ export const mountAppStoreRoutes = (
             updated_at: r.updated_at ?? parsed.updated_at ?? null,
           };
         })
-        .filter((x) => x !== null && x !== undefined);
+        .filter((x) => {
+          if (x === null || x === undefined) return false;
+          if (spec.userScopedRead && !isFull) {
+            return actorMatchesRecord(session?.username || "", x);
+          }
+          return true;
+        });
       res.json(items);
     })
   );
 
-  // Replace entire collection atomically
+  // Replace entire collection atomically (non-admins cannot delete other users' rows on user-scoped collections)
   router.put(
     "/app-store/:collection",
     (req, res, next) => {
@@ -1196,8 +1382,15 @@ export const mountAppStoreRoutes = (
       }
       const session = (req as any).session as AuditActor | undefined;
       const replaceAll = String(req.query.replace ?? "1") !== "0";
-      const count = await upsertItems(getPool(), spec, items, replaceAll, session);
-      res.json({ success: true, collection: name, saved: count });
+      try {
+        const { count, savedItems } = await upsertItems(getPool(), spec, items, replaceAll, session);
+        res.json({ success: true, collection: name, saved: count, items: savedItems });
+      } catch (err: any) {
+        if (err?.statusCode === 403) {
+          return res.status(403).json({ message: err.message });
+        }
+        throw err;
+      }
     })
   );
 
@@ -1239,8 +1432,15 @@ export const mountAppStoreRoutes = (
         items = sanitized;
       }
       const session = (req as any).session as AuditActor | undefined;
-      const count = await upsertItems(getPool(), spec, items, false, session);
-      res.status(201).json({ success: true, collection: name, saved: count });
+      try {
+        const { count, savedItems } = await upsertItems(getPool(), spec, items, false, session);
+        res.status(201).json({ success: true, collection: name, saved: count, items: savedItems });
+      } catch (err: any) {
+        if (err?.statusCode === 403) {
+          return res.status(403).json({ message: err.message });
+        }
+        throw err;
+      }
     })
   );
 
@@ -1264,6 +1464,26 @@ export const mountAppStoreRoutes = (
       }
       await ensureAppTables(getPool);
       const db = getPool();
+      const session = (req as any).session as AuditActor | undefined;
+
+      if (spec.userScopedRead && !isFullAccessActor(session)) {
+        const [existing] = spec.fixedColumn
+          ? await db.execute<RowDataPacket[]>(
+              `SELECT created_by FROM \`${spec.table}\` WHERE \`${spec.pk}\` = ? AND \`${spec.fixedColumn[0]}\` = ? LIMIT 1`,
+              [id, spec.fixedColumn[1]]
+            )
+          : await db.execute<RowDataPacket[]>(
+              `SELECT created_by FROM \`${spec.table}\` WHERE \`${spec.pk}\` = ? LIMIT 1`,
+              [id]
+            );
+        if (existing.length === 0) {
+          return res.status(404).json({ message: "پرونده یافت نشد." });
+        }
+        if (normUser(existing[0]?.created_by) !== normUser(session?.username)) {
+          return res.status(403).json({ message: "شما فقط مجاز به حذف پرونده‌هایی هستید که خودتان ایجاد کرده‌اید." });
+        }
+      }
+
       if (spec.fixedColumn) {
         await db.execute(
           `DELETE FROM \`${spec.table}\` WHERE \`${spec.pk}\` = ? AND \`${spec.fixedColumn[0]}\` = ?`,

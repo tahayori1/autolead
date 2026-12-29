@@ -136,6 +136,19 @@ export interface LeasingCase {
     id: string;
     createdAt: string;
     updatedAt: string;
+    status?: 'DRAFT' | 'ACTIVE' | 'COMPLETED' | 'ARCHIVED';
+    created_by?: string | null;
+    created_by_name?: string | null;
+    updated_by?: string | null;
+    updated_by_name?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
+    edit_history?: Array<{
+        username: string;
+        fullName: string;
+        action: 'create' | 'edit';
+        at: string;
+    }>;
 
     // --- 1. اطلاعات پایه پرونده، قرارداد و نمایندگی ---
     dealershipName: string;

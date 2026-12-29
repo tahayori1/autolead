@@ -1,7 +1,7 @@
 import type { BankLetter, SavedBankAccount } from '../types/bankLetter';
 import { formatCurrencyWithCommas, numberToPersianWords, toPersianDigits, validateIranianSheba } from './bankLetterValidation';
 import { getApiBaseUrl } from '../utils/runtimeConfig';
-import { syncCollectionToMysql } from './mysqlAppStoreClient';
+import { deleteSingleItemFromMysql, syncCollectionToMysql } from './mysqlAppStoreClient';
 
 const BANK_LETTERS_STORAGE_KEY = 'autolead_bank_letters_v1';
 const SAVED_ACCOUNTS_STORAGE_KEY = 'autolead_saved_bank_accounts_v1';
@@ -234,6 +234,7 @@ export function deleteBankLetter(id: string): BankLetter[] {
     const current = getSavedBankLetters();
     const updated = current.filter(l => l.id !== id);
     saveStoredBankLetters(updated);
+    void deleteSingleItemFromMysql('bank_letters', id).catch(() => {});
     return updated;
 }
 
