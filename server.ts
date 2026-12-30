@@ -1532,13 +1532,18 @@ ${companyDetails ? `اطلاعات تماس یا شرکت: ${companyDetails}` : 
     console.log(`Data Dir: ${dataDir}`);
     console.log("=====================================================");
     if (isMysqlConfigured()) {
-      ensureAllMysqlTables()
-        .then((res) => {
-          console.log(`MySQL App Tables Ready: ${res.total} tables verified.`);
-        })
-        .catch((err) => {
-          console.error("MySQL App Tables initialization error:", err?.code || err?.message);
-        });
+      const schemaTimer = setTimeout(() => {
+        ensureAllMysqlTables()
+          .then((res) => {
+            console.log(`MySQL App Tables Ready: ${res.total} tables verified.`);
+          })
+          .catch((err) => {
+            console.error("MySQL App Tables initialization error:", err?.code || err?.message);
+          });
+      }, 2000);
+      if (typeof (schemaTimer as any).unref === "function") {
+        (schemaTimer as any).unref();
+      }
     }
   });
 

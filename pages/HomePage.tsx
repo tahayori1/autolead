@@ -22,6 +22,51 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
     const [searchQuery, setSearchQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState<string>('all');
     const [viewingAnnouncement, setViewingAnnouncement] = useState<Announcement | null>(null);
+    const [expandedConditionId, setExpandedConditionId] = useState<number | null>(null);
+
+    const parseConditionPriceToman = (raw?: number | string | null): number => {
+        if (raw === null || raw === undefined || raw === '') return 0;
+        const cleaned = String(raw)
+            .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+            .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+            .replace(/[^\d.]/g, '');
+        const num = Number(cleaned);
+        if (!Number.isFinite(num) || num <= 0) return 0;
+        // conditions.initial_deposit is already in Toman (e.g. 3.6B - 30B Toman)
+        return num >= 150_000_000_000 ? Math.round(num / 10) : Math.round(num);
+    };
+
+    const getConditionUpdatedMs = (c: CarSaleCondition): number => {
+        const anyC = c as any;
+        const raw = anyC.updated_at || anyC.updatedAt || anyC.created_at || anyC.createdAt;
+        if (!raw) return 0;
+        const ms = new Date(raw).getTime();
+        return Number.isFinite(ms) ? ms : 0;
+    };
+
+    const formatFaDateTime = (ms: number): string => {
+        if (!ms) return '—';
+        try {
+            return new Date(ms).toLocaleString('fa-IR', {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+        } catch {
+            return '—';
+        }
+    };
+
+    const latestConditionUpdateMs = useMemo(() => {
+        let latest = 0;
+        for (const c of conditions) {
+            const ms = getConditionUpdatedMs(c);
+            if (ms > latest) latest = ms;
+        }
+        return latest;
+    }, [conditions]);
 
     const loadData = () => {
         setLoading(true);
@@ -183,9 +228,17 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
                         </div>
                         <div>
                             <h2 className="text-lg font-black text-slate-800 dark:text-white">
-                                لیست موجودی خودروها و شرایط فروش (AutoLead)
+                                لیست موجودی خودروها و بخشنامه فروش (AutoLead)
                             </h2>
-                            <p className="text-xs text-slate-400">بارگذاری مستقیم اطلاعات از دیتابیس آتولید</p>
+                            <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500">
+                                <span>قیمت اعلامی مطابق با بخشنامه (تومان)</span>
+                                {latestConditionUpdateMs > 0 && (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-bold">
+                                        <Clock className="w-3.5 h-3.5" />
+                                        آخرین بروزرسانی بخشنامه: {formatFaDateTime(latestConditionUpdateMs)}
+                                    </span>
+                                )}
+                            </div>
                         </div>
                     </div>
 
@@ -252,41 +305,73 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
                                 <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                                     <tr>
                                         <th className="p-4 font-bold">مدل خودرو</th>
-                                        <th className="p-4 font-bold">سال ساخت</th>
+                                        <th className="p-4 font-bold">سال</th>
                                         <th className="p-4 font-bold">نوع فروش / پرداخت</th>
+                                        <th className="p-4 font-bold">قیمت / پیش‌پرداخت بخشنامه (تومان)</th>
                                         <th className="p-4 font-bold">رنگ‌های موجود</th>
                                         <th className="p-4 font-bold">تحویل</th>
-                                        <th className="p-4 font-bold">موجودی / تعداد</th>
                                         <th className="p-4 font-bold">وضعیت</th>
+                                        <th className="p-4 font-bold">آخرین بروزرسانی</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                                    {filteredConditions.slice(0, 15).map((cond) => (
-                                        <tr key={cond.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
-                                            <td className="p-4 font-black text-slate-800 dark:text-white">
-                                                {cond.car_model || '—'}
-                                            </td>
-                                            <td className="p-4 font-mono text-slate-600 dark:text-slate-300">
-                                                {cond.model || '—'}
-                                            </td>
-                                            <td className="p-4 text-slate-700 dark:text-slate-300">
-                                                <div className="font-bold">{cond.sale_type || 'نقدی'}</div>
-                                                <div className="text-[11px] text-slate-400">{cond.pay_type || '—'}</div>
-                                            </td>
-                                            <td className="p-4 text-slate-600 dark:text-slate-300">
-                                                {Array.isArray(cond.colors) ? cond.colors.join('، ') : cond.colors || '—'}
-                                            </td>
-                                            <td className="p-4 text-slate-600 dark:text-slate-300">
-                                                {cond.delivery_time || 'فوری'}
-                                            </td>
-                                            <td className="p-4 font-mono font-bold text-slate-800 dark:text-white">
-                                                {cond.stock_quantity ?? 1} دستگاه
-                                            </td>
-                                            <td className="p-4">
-                                                {getStatusBadge(cond.status, cond.stock_quantity)}
-                                            </td>
-                                        </tr>
-                                    ))}
+                                    {filteredConditions.map((cond) => {
+                                        const priceToman = parseConditionPriceToman(cond.initial_deposit);
+                                        const isLeasing = /لیزینگ|اقساط|قسطی|پیش/.test(`${cond.sale_type || ''} ${cond.pay_type || ''}`);
+                                        const updatedMs = getConditionUpdatedMs(cond);
+                                        const isExpanded = expandedConditionId === cond.id;
+                                        return (
+                                            <React.Fragment key={cond.id}>
+                                                <tr
+                                                    onClick={() => cond.descriptions ? setExpandedConditionId(isExpanded ? null : cond.id) : undefined}
+                                                    className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors ${cond.descriptions ? 'cursor-pointer' : ''}`}
+                                                >
+                                                    <td className="p-4 font-black text-slate-800 dark:text-white">
+                                                        {cond.car_model || '—'}
+                                                    </td>
+                                                    <td className="p-4 font-mono text-slate-600 dark:text-slate-300">
+                                                        {cond.model || '—'}
+                                                    </td>
+                                                    <td className="p-4 text-slate-700 dark:text-slate-300">
+                                                        <div className="font-bold">{cond.sale_type || 'نقدی'}</div>
+                                                        <div className="text-[11px] text-slate-400">{cond.pay_type || '—'}</div>
+                                                    </td>
+                                                    <td className="p-4 whitespace-nowrap">
+                                                        <div className="font-black text-emerald-700 dark:text-emerald-400">
+                                                            {priceToman > 0 ? `${priceToman.toLocaleString('fa-IR')} تومان` : 'طبق بخشنامه / تماس'}
+                                                        </div>
+                                                        <div className="text-[10px] text-slate-400">
+                                                            {isLeasing ? 'پیش‌پرداخت بخشنامه' : 'قیمت اعلامی بخشنامه'}
+                                                        </div>
+                                                    </td>
+                                                    <td className="p-4 text-slate-600 dark:text-slate-300">
+                                                        {Array.isArray(cond.colors) ? cond.colors.join('، ') : cond.colors || '—'}
+                                                    </td>
+                                                    <td className="p-4 text-slate-600 dark:text-slate-300">
+                                                        {cond.delivery_time || 'فوری'}
+                                                    </td>
+                                                    <td className="p-4">
+                                                        {getStatusBadge(cond.status, cond.stock_quantity)}
+                                                    </td>
+                                                    <td className="p-4 text-[11px] text-slate-400 whitespace-nowrap">
+                                                        {updatedMs > 0 ? formatFaDateTime(updatedMs) : '—'}
+                                                    </td>
+                                                </tr>
+                                                {isExpanded && cond.descriptions && (
+                                                    <tr className="bg-slate-50/80 dark:bg-slate-900/60">
+                                                        <td colSpan={8} className="p-4">
+                                                            <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1">
+                                                                جزئیات بخشنامه ({cond.car_model}):
+                                                            </div>
+                                                            <pre className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap font-sans overflow-x-auto">
+                                                                {cond.descriptions}
+                                                            </pre>
+                                                        </td>
+                                                    </tr>
+                                                )}
+                                            </React.Fragment>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>

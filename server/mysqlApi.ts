@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import express from "express";
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
 import {
@@ -8,6 +10,15 @@ import {
   mountAppStoreRoutes,
 } from "./mysqlAppStore";
 import { mountMessagingAndOtpRoutes } from "./messagingService";
+import {
+  actorMatchesDeal,
+  actorMatchesOrder,
+  mountCommissionApiRoutes,
+  redactDealForAccess,
+  redactOrderForAccess,
+  resolveCommissionAccessForSession,
+  SENSITIVE_ORDER_FIELDS,
+} from "./commissionApi";
 
 const LEGACY_AUDIT_TABLES: readonly string[] = [
   "cars",
@@ -229,6 +240,62 @@ const ensureReportIndexes = async (db: Pool): Promise<string[]> => {
 };
 
 // Lightweight short-TTL in-memory cache with in-flight deduplication and stale-while-error fallback
+// Non-sensitive public catalog snapshots are also persisted to disk so restarts/brief MySQL blips never drop the public storefront
+const PUBLIC_CACHE_DIR = path.join(process.cwd(), "data", "mysql_public_cache");
+const isPersistablePublicCacheKey = (key: string): boolean =>
+  key === "pub_settings_public" ||
+  key === "pub_cars" ||
+  key === "pub_prices" ||
+  key === "pub_car_price_stats" ||
+  key === "pub_car_price_quotes" ||
+  key.startsWith("pub_conditions_pub_");
+
+const diskCachePathForKey = (key: string): string => {
+  const safe = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+  return path.join(PUBLIC_CACHE_DIR, `${safe}.json`);
+};
+
+const readDiskSnapshot = <T>(key: string): T | undefined => {
+  if (!isPersistablePublicCacheKey(key)) return undefined;
+  try {
+    const file = diskCachePathForKey(key);
+    if (!fs.existsSync(file)) return undefined;
+    const raw = fs.readFileSync(file, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && "value" in parsed) return parsed.value as T;
+  } catch {
+    // ignore corrupt/unreadable snapshot
+  }
+  return undefined;
+};
+
+const writeDiskSnapshot = (key: string, value: any): void => {
+  if (!isPersistablePublicCacheKey(key)) return;
+  try {
+    fs.mkdirSync(PUBLIC_CACHE_DIR, { recursive: true });
+    const file = diskCachePathForKey(key);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ savedAt: Date.now(), value }), "utf8");
+    fs.renameSync(tmp, file);
+  } catch {
+    // ignore disk snapshot errors
+  }
+};
+
+const deleteDiskSnapshotsByPrefix = (prefix: string): void => {
+  try {
+    if (!fs.existsSync(PUBLIC_CACHE_DIR)) return;
+    const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "_");
+    for (const entry of fs.readdirSync(PUBLIC_CACHE_DIR)) {
+      if (entry.startsWith(safePrefix) && entry.endsWith(".json")) {
+        fs.unlinkSync(path.join(PUBLIC_CACHE_DIR, entry));
+      }
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+};
+
 const reportMemoryCache = new Map<string, { expiresAt: number; value: any }>();
 const reportInFlight = new Map<string, Promise<any>>();
 
@@ -236,6 +303,7 @@ const invalidateReportCachePrefix = (prefix: string) => {
   for (const k of Array.from(reportMemoryCache.keys())) {
     if (k.startsWith(prefix)) reportMemoryCache.delete(k);
   }
+  deleteDiskSnapshotsByPrefix(prefix);
 };
 
 const runSettledSequential = async (
@@ -331,11 +399,20 @@ const getCachedReport = async <T>(
     try {
       const value = await loader();
       reportMemoryCache.set(key, { expiresAt: Date.now() + ttlMs, value });
+      writeDiskSnapshot(key, value);
       return value;
     } catch (err) {
-      // Stale-while-error fallback: serve last known good snapshot on transient MySQL disconnects
-      if (existing && isTransientConnectionError(err)) {
-        return existing.value as T;
+      // Stale-while-error fallback: serve last known good snapshot (RAM or disk for public catalogs) on transient MySQL disconnects
+      if (isTransientConnectionError(err)) {
+        if (existing) {
+          return existing.value as T;
+        }
+        const diskFallback = readDiskSnapshot<T>(key);
+        if (diskFallback !== undefined) {
+          reportMemoryCache.set(key, { expiresAt: Date.now() + 5_000, value: diskFallback });
+          console.warn(`Served stale public snapshot for "${key}" during transient MySQL error (${extractMysqlErrorCode(err)})`);
+          return diskFallback;
+        }
       }
       throw err;
     } finally {
@@ -751,7 +828,7 @@ const buildPool = (
     idleTimeout: 20000,
     queueLimit: 200,
     waitForConnections: true,
-    connectTimeout: 15000,
+    connectTimeout: 20000,
     charset: "utf8mb4",
     timezone: "Z",
     enableKeepAlive: true,
@@ -1629,7 +1706,8 @@ export const createMysqlApiRouter = (): express.Router => {
               return execute(authRetryLeft - 1, netRetryCount);
             }
           }
-          if (netRetryCount < 3 && !res.headersSent && isTransientConnectionError(err)) {
+          const maxTransientRetries = req.method === "GET" || req.method === "HEAD" ? 4 : 3;
+          if (netRetryCount < maxTransientRetries && !res.headersSent && isTransientConnectionError(err)) {
             const code = extractMysqlErrorCode(err);
             // Only replace the pool on pool-level fatal states; mysql2 handles single dropped sockets automatically
             if (
@@ -1639,9 +1717,9 @@ export const createMysqlApiRouter = (): express.Router => {
             ) {
               recyclePoolIfSame(poolSnapshot);
             }
-            const baseDelays = [350, 900, 1800];
-            const jitter = Math.floor(Math.random() * 180);
-            await sleepMs((baseDelays[netRetryCount] ?? 1800) + jitter);
+            const baseDelays = [450, 1100, 2200, 3500];
+            const jitter = Math.floor(Math.random() * 260);
+            await sleepMs((baseDelays[netRetryCount] ?? 3500) + jitter);
             return execute(authRetryLeft, netRetryCount + 1);
           }
           const info = classifyMysqlError(err);
@@ -2884,9 +2962,133 @@ export const createMysqlApiRouter = (): express.Router => {
   registerSimpleCrud("/ZeroCarDelivery", "ZeroCarDelivery", "id", COLS.zeroCarDelivery, {
     limit: 5000,
   });
-  registerSimpleCrud("/CarOrders", "CarOrders", "id", COLS.carOrders, {
-    limit: 5000,
-  });
+  // Dedicated RBAC-protected CarOrders CRUD (hides commission/profit fields from non-GM users)
+  {
+    const stripSensitiveOrderInput = (body: Record<string, any> | undefined, canViewAmounts: boolean) => {
+      if (!body || typeof body !== "object" || canViewAmounts) return body || {};
+      const copy: Record<string, any> = { ...body };
+      for (const f of SENSITIVE_ORDER_FIELDS) {
+        delete copy[f];
+      }
+      return copy;
+    };
+
+    const resolveOrderAccess = async (req: express.Request) => {
+      const session = (req as any).session as SessionPayload | undefined;
+      return resolveCommissionAccessForSession(
+        { getPool, loadUserPermissionProfile },
+        session
+          ? {
+              id: session.id,
+              username: session.username,
+              fullName: session.fullName,
+              isAdmin: session.isAdmin,
+              permissionLevel: session.permissionLevel,
+            }
+          : undefined
+      );
+    };
+
+    router.get(
+      "/CarOrders",
+      requireAuth,
+      asyncHandler(async (req, res) => {
+        const db = getPool();
+        const actualTable = await resolveActualTableName(db, "CarOrders");
+        const access = await resolveOrderAccess(req);
+        let rows: RowDataPacket[];
+        try {
+          const [r] = await db.query<RowDataPacket[]>(
+            `SELECT * FROM \`${actualTable}\` ORDER BY id DESC LIMIT 5000`
+          );
+          rows = r;
+        } catch (err: any) {
+          if (err?.code === "ER_BAD_FIELD_ERROR") {
+            const [r] = await db.query<RowDataPacket[]>(`SELECT * FROM \`${actualTable}\` LIMIT 5000`);
+            rows = r;
+          } else {
+            throw err;
+          }
+        }
+        const filtered = access.canViewAllDeals
+          ? rows
+          : rows.filter((row) =>
+              actorMatchesOrder(row, access.username, access.fullName, access.linkedNames)
+            );
+        const safeRows = filtered.map((row) => redactOrderForAccess(row, access.canViewAmounts));
+        res.json(safeRows);
+      })
+    );
+
+    router.post(
+      "/CarOrders",
+      requireAuth,
+      asyncHandler(async (req, res) => {
+        const access = await resolveOrderAccess(req);
+        const session: SessionPayload = (req as any).session;
+        const db = getPool();
+        const actualTable = await resolveActualTableName(db, "CarOrders");
+        const cleanBody = stripSensitiveOrderInput(req.body, access.canViewAmounts);
+        const { row } = await insertRow(actualTable, COLS.carOrders, cleanBody, session);
+        res.status(201).json(redactOrderForAccess(row, access.canViewAmounts));
+      })
+    );
+
+    const putOrderHandler = asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه سفارش الزامی است." });
+      const access = await resolveOrderAccess(req);
+      const session: SessionPayload = (req as any).session;
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, "CarOrders");
+      if (!access.canViewAllDeals) {
+        const [existing] = await db.execute<RowDataPacket[]>(
+          `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+          [id]
+        );
+        if (existing.length > 0 && !actorMatchesOrder(existing[0], access.username, access.fullName, access.linkedNames)) {
+          return res.status(403).json({ message: "شما مجاز به ویرایش سفارش سایر کاربران نیستید." });
+        }
+      }
+      const cleanBody = stripSensitiveOrderInput(req.body, access.canViewAmounts);
+      await updateRowById(actualTable, "id", id, COLS.carOrders, cleanBody, session);
+      res.json(
+        redactOrderForAccess(
+          {
+            ...cleanBody,
+            id,
+            updated_by: session.username,
+            updated_by_name: session.fullName,
+          },
+          access.canViewAmounts
+        )
+      );
+    });
+
+    const delOrderHandler = asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه سفارش الزامی است." });
+      const access = await resolveOrderAccess(req);
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, "CarOrders");
+      if (!access.canViewAllDeals) {
+        const [existing] = await db.execute<RowDataPacket[]>(
+          `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+          [id]
+        );
+        if (existing.length > 0 && !actorMatchesOrder(existing[0], access.username, access.fullName, access.linkedNames)) {
+          return res.status(403).json({ message: "شما مجاز به حذف سفارش سایر کاربران نیستید." });
+        }
+      }
+      await deleteRowById(actualTable, "id", id);
+      res.json({ success: true });
+    });
+
+    router.put("/CarOrders", requireAuth, putOrderHandler);
+    router.put("/CarOrders/:id", requireAuth, putOrderHandler);
+    router.delete("/CarOrders", requireAuth, delOrderHandler);
+    router.delete("/CarOrders/:id", requireAuth, delOrderHandler);
+  }
   registerSimpleCrud("/crm/anouncement", "anouncement", "id", COLS.anouncement, {
     parseJsonFields: ["tags", "targetRoles", "emailMetadata"],
   });
@@ -4235,6 +4437,21 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     requireAdmin,
     asyncHandler,
+    resolveCommissionAccess: async (session) =>
+      resolveCommissionAccessForSession(
+        { getPool, loadUserPermissionProfile },
+        session
+          ? {
+              id: Number((session as any).id || 0),
+              username: String(session.username || ""),
+              fullName: String(session.fullName || ""),
+              isAdmin: Boolean(session.isAdmin),
+              permissionLevel: Number((session as any).permissionLevel ?? 4),
+            }
+          : undefined
+      ),
+    actorMatchesDeal,
+    redactDealForAccess,
   });
 
   // Mount real Bale Safir v3, Bale Bot API, SMS panel, OTP auth, and conditional smart messaging rules
@@ -4248,6 +4465,17 @@ export const createMysqlApiRouter = (): express.Router => {
     findColumnCI,
     signToken,
     isFullAccessUserRow,
+    loadUserPermissionProfile,
+  });
+
+  // Mount commission RBAC, staff-user linking, safe formula studio, analytics, scorecard & CarOrders sync
+  mountCommissionApiRoutes(router, {
+    getPool,
+    requireAuth,
+    asyncHandler,
+    resolveActualTableName,
+    getTableColumns,
+    findColumnCI,
     loadUserPermissionProfile,
   });
 

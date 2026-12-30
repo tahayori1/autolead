@@ -54,10 +54,21 @@ export const getPriceInToman = (price: ScrapedCarPrice): number => {
     }
     const raw = Number(price.price_rial || 0);
     if (!Number.isFinite(raw) || raw <= 0) return 0;
-    if (KNOWN_LIVE_RIAL_SOURCES.has(price.source_name)) {
+    // Explicit Rial label in text
+    if (text.includes('ریال')) {
         return Math.round(raw / 10);
     }
-    if (raw > 200_000_000_000) return Math.round(raw / 10);
+    // MySQL car_price table stores Toman directly with numeric-only price_text matching price_rial
+    // (e.g. price_text: "3750000000", price_rial: 3750000000 => 3.75 billion Toman)
+    const numericOnlyText = faToEnDigits(text).replace(/[^\d]/g, '');
+    if (numericOnlyText && Number(numericOnlyText) === Math.round(raw)) {
+        return raw >= 150_000_000_000 ? Math.round(raw / 10) : Math.round(raw);
+    }
+    // Live scraped Rial sources store toman * 10 (cars > 2B Toman => > 20B Rial)
+    if (KNOWN_LIVE_RIAL_SOURCES.has(price.source_name) && raw >= 15_000_000_000) {
+        return Math.round(raw / 10);
+    }
+    if (raw >= 150_000_000_000) return Math.round(raw / 10);
     return Math.round(raw);
 };
 

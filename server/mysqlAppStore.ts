@@ -1259,9 +1259,66 @@ export const mountAppStoreRoutes = (
     asyncHandler: (
       fn: (req: express.Request, res: express.Response) => Promise<any>
     ) => express.RequestHandler;
+    resolveCommissionAccess?: (session: AuditActor | undefined) => Promise<{
+      tier: string;
+      canViewAmounts: boolean;
+      canEditFormulas: boolean;
+      canViewAllDeals: boolean;
+      linkedNames: string[];
+      username: string;
+      fullName: string;
+    }>;
+    actorMatchesDeal?: (
+      deal: Record<string, any>,
+      username: string,
+      fullName: string,
+      linkedNames: string[]
+    ) => boolean;
+    redactDealForAccess?: (deal: Record<string, any>, access: any) => Record<string, any>;
   }
 ): void => {
   const { getPool, requireAuth, requireAdmin, asyncHandler } = deps;
+  const COMMISSION_COLLECTIONS = new Set([
+    "commission_settings",
+    "commission_periods",
+    "commission_deals",
+    "commission_car_yard",
+  ]);
+  const redactPeriodForNonGm = (p: Record<string, any>): Record<string, any> => {
+    const copy: Record<string, any> = { ...p };
+    delete copy.karanehShares;
+    delete copy.karanehAmount;
+    delete copy.totalCommission;
+    delete copy.totalBonus;
+    delete copy.commissionRate;
+    delete copy.commissionRules;
+    delete copy.formulaConfig;
+    delete copy.bonusConfig;
+    copy._amountsHidden = true;
+    return copy;
+  };
+  const requireCommissionGm: express.RequestHandler = (req, res, next) => {
+    const name = String(req.params.collection || "").trim();
+    if (!COMMISSION_COLLECTIONS.has(name)) {
+      return next();
+    }
+    if (!deps.resolveCommissionAccess) {
+      return requireAdmin(req, res, next);
+    }
+    const session = (req as any).session as AuditActor | undefined;
+    deps
+      .resolveCommissionAccess(session)
+      .then((access) => {
+        if (!access.canViewAmounts) {
+          res.status(403).json({
+            message: "فقط مدیر کل مجاز به ویرایش تنظیمات، دوره‌ها یا مبالغ کمیسیون و پاداش است.",
+          });
+          return;
+        }
+        next();
+      })
+      .catch(next);
+  };
 
   // Summary of all persisted section tables and row counts
   router.get(
@@ -1300,6 +1357,23 @@ export const mountAppStoreRoutes = (
         return res.status(404).json({ error: `کالکشن یافت نشد: ${name}` });
       }
       await ensureAppTables(getPool);
+      const session = (req as any).session as AuditActor | undefined;
+      let commAccess: {
+        tier: string;
+        canViewAmounts: boolean;
+        canEditFormulas: boolean;
+        canViewAllDeals: boolean;
+        linkedNames: string[];
+        username: string;
+        fullName: string;
+      } | null = null;
+      if (COMMISSION_COLLECTIONS.has(name) && deps.resolveCommissionAccess) {
+        commAccess = await deps.resolveCommissionAccess(session);
+        // Strictly hide commission formulas & global commission settings from non-GM users
+        if (name === "commission_settings" && !commAccess.canViewAmounts) {
+          return res.json([]);
+        }
+      }
       const db = getPool();
       let rows: RowDataPacket[];
       if (spec.fixedColumn) {
@@ -1314,7 +1388,6 @@ export const mountAppStoreRoutes = (
         );
         rows = r;
       }
-      const session = (req as any).session as AuditActor | undefined;
       const isFull = isFullAccessActor(session);
       const items = rows
         .map((r) => {
@@ -1332,10 +1405,25 @@ export const mountAppStoreRoutes = (
         })
         .filter((x) => {
           if (x === null || x === undefined) return false;
+          if (name === "commission_deals" && commAccess && !commAccess.canViewAllDeals) {
+            return deps.actorMatchesDeal
+              ? deps.actorMatchesDeal(x, commAccess.username, commAccess.fullName, commAccess.linkedNames)
+              : false;
+          }
           if (spec.userScopedRead && !isFull) {
             return actorMatchesRecord(session?.username || "", x);
           }
           return true;
+        })
+        .map((x) => {
+          if (!x) return x;
+          if (name === "commission_deals" && commAccess && !commAccess.canViewAmounts) {
+            return deps.redactDealForAccess ? deps.redactDealForAccess(x, commAccess) : x;
+          }
+          if (name === "commission_periods" && commAccess && !commAccess.canViewAmounts) {
+            return redactPeriodForNonGm(x);
+          }
+          return x;
         });
       res.json(items);
     })
@@ -1349,6 +1437,7 @@ export const mountAppStoreRoutes = (
       if (spec?.adminOnlyMutate) return requireAdmin(req, res, next);
       return requireAuth(req, res, next);
     },
+    requireCommissionGm,
     asyncHandler(async (req, res) => {
       const name = String(req.params.collection || "").trim();
       const spec = APP_STORE_SPECS[name];
@@ -1402,6 +1491,7 @@ export const mountAppStoreRoutes = (
       if (spec?.adminOnlyMutate) return requireAdmin(req, res, next);
       return requireAuth(req, res, next);
     },
+    requireCommissionGm,
     asyncHandler(async (req, res) => {
       const name = String(req.params.collection || "").trim();
       const spec = APP_STORE_SPECS[name];
@@ -1452,6 +1542,7 @@ export const mountAppStoreRoutes = (
       if (spec?.adminOnlyMutate) return requireAdmin(req, res, next);
       return requireAuth(req, res, next);
     },
+    requireCommissionGm,
     asyncHandler(async (req, res) => {
       const name = String(req.params.collection || "").trim();
       const id = String(req.params.id || "").trim();

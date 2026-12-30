@@ -940,7 +940,7 @@ const App: React.FC = () => {
                 {activeView === 'operator-scores' && <OperatorCallScoresPage />}
                 {activeView === 'settings' && <SettingsPage />}
 
-                {activeView === 'commission' && <CommissionPage />}
+                {activeView === 'commission' && <CommissionPage loggedInUser={currentUser} />}
                 {activeView === 'corrective-actions' && <CorrectiveActionsPage />}
                 {activeView === 'meeting-minutes' && <MeetingMinutesPage />}
                 {activeView === 'attendance' && (
@@ -967,7 +967,7 @@ const App: React.FC = () => {
                 {activeView === 'advertising-hooks' && <AdvertisingPage loggedInUser={currentUser} initialTab="hooks" />}
                 {activeView === 'advertising-ctas' && <AdvertisingPage loggedInUser={currentUser} initialTab="ctas" />}
                 {activeView === 'advertising-contact' && <AdvertisingPage loggedInUser={currentUser} initialTab="contact" />}
-                {activeView === 'car-orders' && <CarOrderPage isAdmin={isFullAccessUser} />}
+                {activeView === 'car-orders' && <CarOrderPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
                 {activeView === 'bank-letter' && <BankLetterPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
                 {activeView === 'leasing' && <LeasingPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
                 {activeView === 'collaboration' && <CollabShowroomsPage loggedInUser={currentUser} />}

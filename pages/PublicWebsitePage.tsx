@@ -25,6 +25,7 @@ import {
     formatTomanCompact,
     formatTomanFull,
     getBrandPriorityRank,
+    getPriceInToman,
 } from '../utils/carPriceMerger';
 import {
     getEffectiveLiveSourcePrices,
@@ -100,19 +101,59 @@ const normalizeFa = (value?: string | null): string =>
         .replace(/[\s\-_/]+/g, ' ')
         .trim();
 
-const formatTomanFromRial = (rial?: number | null): string => {
-    if (!rial || !Number.isFinite(rial) || rial <= 0) return '—';
-    const toman = Math.round(rial / 10);
+const parseConditionPriceToman = (raw?: number | string | null): number => {
+    if (raw === null || raw === undefined || raw === '') return 0;
+    const cleaned = String(raw)
+        .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+        .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+        .replace(/[^\d.]/g, '');
+    const num = Number(cleaned);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    // MySQL conditions.initial_deposit is stored in Toman (e.g. 3,600,000,000 = 3.6B Toman, 30,000,000,000 = 30B Toman).
+    // Only convert if clearly Rial (>= 150 billion).
+    return num >= 150_000_000_000 ? Math.round(num / 10) : Math.round(num);
+};
+
+const formatTomanFromRial = (val?: number | null): string => {
+    if (!val || !Number.isFinite(val) || val <= 0) return '—';
+    // DB prices/car_price_stats/car_price store Toman directly (2B - 50B Toman).
+    // Only divide by 10 when value is clearly Rial (>= 150 billion).
+    const toman = val >= 150_000_000_000 ? Math.round(val / 10) : Math.round(val);
     return `${toman.toLocaleString('fa-IR')} تومان`;
 };
 
-const formatCurrencyValue = (val?: number | null): string => {
-    if (!val || !Number.isFinite(val) || val <= 0) return '—';
-    // Heuristic: values >= 1,000,000,000 are typically Rials; otherwise show as Tomans if smaller
-    if (val >= 1_000_000_000) {
-        return `${Math.round(val / 10).toLocaleString('fa-IR')} تومان`;
+const formatCurrencyValue = (val?: number | string | null): string => {
+    const toman = parseConditionPriceToman(val);
+    if (!toman) return '—';
+    return `${toman.toLocaleString('fa-IR')} تومان`;
+};
+
+const isInstallmentOrLeasing = (item: CarSaleCondition): boolean => {
+    const text = `${item.sale_type || ''} ${item.pay_type || ''}`;
+    return /لیزینگ|اقساط|قسطی|پیش/.test(text);
+};
+
+const getConditionTimestampMs = (item: CarSaleCondition): number => {
+    const anyItem = item as any;
+    const raw = anyItem.updated_at || anyItem.updatedAt || anyItem.created_at || anyItem.createdAt;
+    if (!raw) return 0;
+    const ms = new Date(raw).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+};
+
+const formatFullPersianDateTime = (ms: number | null): string => {
+    if (!ms) return '';
+    try {
+        return new Date(ms).toLocaleString('fa-IR', {
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+    } catch {
+        return '';
     }
-    return `${Math.round(val).toLocaleString('fa-IR')} تومان`;
 };
 
 const formatTimeFa = (ms: number | null): string => {
@@ -192,6 +233,8 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [inventorySearch, setInventorySearch] = useState('');
     const [inventoryStatusFilter, setInventoryStatusFilter] = useState<'available' | 'all'>('available');
     const [inventorySaleType, setInventorySaleType] = useState('all');
+    const [inventoryViewMode, setInventoryViewMode] = useState<'cards' | 'table'>('cards');
+    const [expandedConditionId, setExpandedConditionId] = useState<number | null>(null);
 
     const [priceSearch, setPriceSearch] = useState('');
     const deferredPriceSearch = useDeferredValue(priceSearch);
@@ -241,17 +284,22 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         }
 
         setIsRevalidating(true);
+        // Load in two gentle stages to avoid a 6-way concurrent burst against MySQL on initial page load
         const [
             dealershipRes,
             conditionsRes,
             catalogRes,
-            pricesRes,
-            statsRes,
-            scrapedRes,
         ] = await Promise.allSettled([
             getPublicDealershipInfo(),
             getPublicConditions(),
             getCarCatalogWithCacheInfo(false),
+        ]);
+
+        const [
+            pricesRes,
+            statsRes,
+            scrapedRes,
+        ] = await Promise.allSettled([
             getPublicCarPrices(),
             getCarPriceStats(),
             getScrapedCarPrices(),
@@ -427,7 +475,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             norm: normalizeFa(item.car_model),
             factoryToman:
                 item.factory_price && item.factory_price > 0
-                    ? item.factory_price >= 1_000_000_000
+                    ? item.factory_price >= 150_000_000_000
                         ? Math.round(item.factory_price / 10)
                         : Math.round(item.factory_price)
                     : 0,
@@ -572,7 +620,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                 boardMatch && boardMatch.minToman > 0 && boardMatch.maxToman > 0
                     ? `${formatTomanCompact(boardMatch.minToman)} تا ${formatTomanCompact(boardMatch.maxToman)}`
                     : stat && stat.minimum > 0 && stat.maximum > 0
-                    ? `${Math.round(stat.minimum / 10).toLocaleString('fa-IR')} تا ${Math.round(stat.maximum / 10).toLocaleString('fa-IR')} تومان`
+                    ? `${formatCurrencyValue(stat.minimum)} تا ${formatCurrencyValue(stat.maximum)}`
                     : null;
 
             const result = {
@@ -658,6 +706,20 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const availableInventoryCount = useMemo(
         () => conditions.filter((c) => c.status === ConditionStatus.AVAILABLE).length,
         [conditions]
+    );
+
+    const conditionsLastUpdatedMs = useMemo(() => {
+        let latest = 0;
+        for (const c of conditions) {
+            const ms = getConditionTimestampMs(c);
+            if (ms > latest) latest = ms;
+        }
+        return latest || snapshotUpdatedAtMs || null;
+    }, [conditions, snapshotUpdatedAtMs]);
+
+    const conditionsLastUpdatedLabel = useMemo(
+        () => formatFullPersianDateTime(conditionsLastUpdatedMs),
+        [conditionsLastUpdatedMs]
     );
 
     const saleTypeOptions = useMemo(() => {
@@ -781,13 +843,16 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
 
     const renderInventoryCard = (item: CarSaleCondition) => {
         const matchedCar = findMatchingCar(item.car_model);
-        const priceInfo = getMatchedPriceInfo(item.car_model);
         const badge = STATUS_BADGE_MAP[item.status] || {
             label: item.status || 'نامشخص',
             cls: 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
         };
         const imgUrl = matchedCar?.main_image_url || '';
         const showImg = imgUrl && !failedImages[imgUrl];
+        const circularPriceToman = parseConditionPriceToman(item.initial_deposit);
+        const isLeasing = isInstallmentOrLeasing(item);
+        const itemUpdatedMs = getConditionTimestampMs(item);
+        const isExpanded = expandedConditionId === item.id;
 
         return (
             <div
@@ -846,7 +911,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                         {item.colors && item.colors.length > 0 && (
                             <div className="flex items-center gap-1.5 truncate">
                                 <Palette className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span className="truncate">{item.colors.join('، ')}</span>
+                                <span className="truncate">{Array.isArray(item.colors) ? item.colors.join('، ') : item.colors}</span>
                             </div>
                         )}
                         {item.delivery_time && (
@@ -855,20 +920,51 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                 <span>تحویل: {item.delivery_time}</span>
                             </div>
                         )}
-                        {item.document_status && (
+                        {(item.document_status || (item as any).indeed_status) && (
                             <div className="flex items-center gap-1.5">
                                 <FileCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>وضعیت سند: {item.document_status}</span>
+                                <span>وضعیت سند: {item.document_status || (item as any).indeed_status}</span>
+                            </div>
+                        )}
+                        {itemUpdatedMs > 0 && (
+                            <div className="flex items-center gap-1.5 text-slate-400">
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                                <span>بروزرسانی: {formatFullPersianDateTime(itemUpdatedMs)}</span>
                             </div>
                         )}
                     </div>
 
+                    {item.descriptions && (
+                        <div className="text-[11px]">
+                            <button
+                                type="button"
+                                onClick={() => setExpandedConditionId(isExpanded ? null : item.id)}
+                                className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                            >
+                                <FileText className="w-3.5 h-3.5" />
+                                {isExpanded ? 'بستن توضیحات بخشنامه' : 'مشاهده جزئیات بخشنامه'}
+                            </button>
+                            {isExpanded && (
+                                <pre className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-[10px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap font-sans overflow-x-auto max-h-48">
+                                    {item.descriptions}
+                                </pre>
+                            )}
+                        </div>
+                    )}
+
                     <div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                         <div>
-                            <div className="text-[10px] font-semibold text-slate-400">قیمت روز / استعلام</div>
-                            <div className="text-xs sm:text-sm font-black text-sky-700 dark:text-sky-400 mt-0.5">
-                                {priceInfo.marketPriceLabel || priceInfo.factoryPriceLabel || 'تماس بگیرید'}
+                            <div className="text-[10px] font-semibold text-slate-400">
+                                {isLeasing ? 'پیش‌پرداخت اعلامی بخشنامه' : 'قیمت اعلامی بخشنامه'}
                             </div>
+                            <div className="text-xs sm:text-sm font-black text-emerald-700 dark:text-emerald-400 mt-0.5">
+                                {circularPriceToman > 0 ? formatTomanFull(circularPriceToman) : 'طبق بخشنامه / تماس'}
+                            </div>
+                            {circularPriceToman >= 1_000_000_000 && (
+                                <div className="text-[10px] font-bold text-slate-400">
+                                    ({formatTomanCompact(circularPriceToman)} تومان)
+                                </div>
+                            )}
                         </div>
                         {matchedCar ? (
                             <button
@@ -1103,332 +1199,67 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                     </div>
                 ) : (
                     <>
-                        {/* HOME TAB */}
-                        {activeTab === 'home' && (
-                            <div className="space-y-10">
-                                {/* Hero */}
-                                <section className="relative overflow-hidden rounded-3xl bg-gradient-to-l from-slate-900 via-sky-900 to-indigo-900 text-white p-6 sm:p-10 shadow-xl">
-                                    <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(56,189,248,0.22),transparent_50%)]" />
-                                    <div className="relative max-w-3xl space-y-4">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            {dealership.establishment_year && (
-                                                <span className="px-3 py-1 rounded-full bg-white/10 border border-white/20 text-[11px] font-bold">
-                                                    تاسیس {dealership.establishment_year}
-                                                </span>
-                                            )}
-                                            {workingHours && (
-                                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-300/30 text-emerald-100 text-[11px] font-bold">
-                                                    <Clock className="w-3.5 h-3.5" />
-                                                    {workingHours}
-                                                </span>
-                                            )}
-                                        </div>
-
-                                        <h1 className="text-2xl sm:text-4xl font-black leading-tight">
-                                            {dealershipName}
-                                        </h1>
-                                        <p className="text-sm sm:text-base text-slate-200 leading-relaxed max-w-2xl">
-                                            {dealership.description?.trim() ||
-                                                'مشاهده لحظه‌ای لیست موجودی خودروها به همراه قیمت روز بازار، مشخصات فنی و کاتالوگ تصویری کامل با قابلیت دسترسی سریع آفلاین.'}
-                                        </p>
-
-                                        <div className="flex flex-wrap items-center gap-3 pt-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => navigateTab('inventory')}
-                                                className="px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs sm:text-sm font-black shadow-lg shadow-sky-900/40 transition flex items-center gap-2"
-                                            >
-                                                <Boxes className="w-4 h-4" />
-                                                مشاهده لیست موجودی ({availableInventoryCount.toLocaleString('fa-IR')})
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => navigateTab('catalog')}
-                                                className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/25 text-white text-xs sm:text-sm font-bold transition flex items-center gap-2"
-                                            >
-                                                <CarIcon className="w-4 h-4" />
-                                                کاتالوگ خودروها ({displayCars.length.toLocaleString('fa-IR')})
-                                            </button>
-                                            {primaryPhone && (
-                                                <a
-                                                    href={`tel:${primaryPhone}`}
-                                                    className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-300/30 text-emerald-100 text-xs sm:text-sm font-bold transition flex items-center gap-1.5"
-                                                >
-                                                    <Phone className="w-4 h-4" />
-                                                    <span dir="ltr">{primaryPhone}</span>
-                                                </a>
-                                            )}
-                                        </div>
-                                    </div>
-                                </section>
-
-                                {/* Live Market Price Board Preview (connected to AutoLead's CarPricesPage) */}
-                                <section className="space-y-4">
-                                    <div className="flex flex-wrap items-end justify-between gap-3">
-                                        <div>
-                                            <h2 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-                                                <TrendingUp className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
-                                                تابلو قیمت روز بازار
-                                            </h2>
-                                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                                متصل به بخش قیمت روز خودرو در اتولید
-                                                {lastLiveBoardSyncText ? ` • آخرین بروزرسانی: ${lastLiveBoardSyncText}` : ''}
-                                            </p>
-                                        </div>
-                                        <div className="flex items-center gap-3">
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleSyncLiveMarketPrices()}
-                                                disabled={syncingLivePrices}
-                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 transition disabled:opacity-60"
-                                            >
-                                                <RefreshCw className={`w-3.5 h-3.5 ${syncingLivePrices ? 'animate-spin' : ''}`} />
-                                                بروزرسانی زنده
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setPriceSection('board');
-                                                    navigateTab('prices');
-                                                }}
-                                                className="text-xs sm:text-sm font-bold text-sky-600 dark:text-sky-400 hover:underline"
-                                            >
-                                                مشاهده کامل تابلو قیمت‌ها ←
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {liveSyncNotice && (
-                                        <div
-                                            className={`px-4 py-2.5 rounded-xl text-xs font-bold border ${
-                                                liveSyncNotice.isError
-                                                    ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300'
-                                                    : 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
-                                            }`}
-                                        >
-                                            {liveSyncNotice.text}
-                                        </div>
-                                    )}
-
-                                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 overflow-hidden shadow-xs">
-                                        <div className="overflow-x-auto">
-                                            <table className="w-full text-right text-xs sm:text-sm">
-                                                <thead className="bg-slate-100/90 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
-                                                    <tr>
-                                                        <th className="px-4 py-3 font-black">خودرو</th>
-                                                        <th className="px-3 py-3 font-black">برند</th>
-                                                        <th className="px-3 py-3 font-black">قیمت کارخانه</th>
-                                                        <th className="px-3 py-3 font-black">کف بازار</th>
-                                                        <th className="px-3 py-3 font-black">میانگین / مرجع</th>
-                                                        <th className="px-3 py-3 font-black">سقف بازار</th>
-                                                        <th className="px-3 py-3 font-black text-center">مراجع</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                                                    {mergedMarketBoard.length > 0 ? (
-                                                        mergedMarketBoard.slice(0, 10).map((row) => {
-                                                            const factoryToman = boardFactoryById.get(row.id) || 0;
-                                                            const refToman = row.medianToman || row.avgToman || row.minToman;
-                                                            return (
-                                                                <tr
-                                                                    key={row.id}
-                                                                    className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
-                                                                >
-                                                                    <td className="px-4 py-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                                                                        {row.displayName}
-                                                                    </td>
-                                                                    <td className="px-3 py-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                                                                        {row.brand}
-                                                                    </td>
-                                                                    <td className="px-3 py-3 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
-                                                                        {factoryToman > 0 ? formatTomanFull(factoryToman) : '—'}
-                                                                    </td>
-                                                                    <td className="px-3 py-3 text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap">
-                                                                        {row.minToman > 0 ? formatTomanFull(row.minToman) : '—'}
-                                                                    </td>
-                                                                    <td className="px-3 py-3 text-sky-700 dark:text-sky-400 font-black whitespace-nowrap">
-                                                                        {refToman > 0 ? formatTomanFull(refToman) : '—'}
-                                                                    </td>
-                                                                    <td className="px-3 py-3 text-rose-700 dark:text-rose-400 font-semibold whitespace-nowrap">
-                                                                        {row.maxToman > 0 ? formatTomanFull(row.maxToman) : '—'}
-                                                                    </td>
-                                                                    <td className="px-3 py-3 text-center text-slate-500 dark:text-slate-400 font-semibold whitespace-nowrap">
-                                                                        {row.sourceCount.toLocaleString('fa-IR')}
-                                                                    </td>
-                                                                </tr>
-                                                            );
-                                                        })
-                                                    ) : (
-                                                        <tr>
-                                                            <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                                                                در حال دریافت اطلاعات تابلو قیمت روز بازار...
-                                                            </td>
-                                                        </tr>
-                                                    )}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                        {mergedMarketBoard.length > 10 && (
-                                            <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between text-xs">
-                                                <span className="text-slate-500 dark:text-slate-400">
-                                                    نمایش ۱۰ مدل برتر از {mergedMarketBoard.length.toLocaleString('fa-IR')} خودروی فعال در تابلو قیمت
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setPriceSection('board');
-                                                        navigateTab('prices');
-                                                    }}
-                                                    className="font-bold text-sky-600 dark:text-sky-400 hover:underline"
-                                                >
-                                                    مشاهده همه مدل‌ها ←
-                                                </button>
-                                            </div>
-                                        )}
-                                    </div>
-                                </section>
-
-                                {/* Inventory + Prices Section */}
-                                <section className="space-y-4">
-                                    <div className="flex flex-wrap items-end justify-between gap-3">
-                                        <div>
-                                            <h2 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-                                                <Boxes className="w-6 h-6 text-sky-600 dark:text-sky-400" />
-                                                لیست موجودی و قیمت روز
-                                            </h2>
-                                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                                خودروهای موجود نمایندگی به همراه آخرین قیمت بازار و شرایط تحویل
-                                            </p>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => navigateTab('inventory')}
-                                            className="text-xs sm:text-sm font-bold text-sky-600 dark:text-sky-400 hover:underline"
-                                        >
-                                            مشاهده همه موجودی‌ها ←
-                                        </button>
-                                    </div>
-
-                                    {sortedInventory.length > 0 ? (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                                            {sortedInventory.slice(0, 6).map(renderInventoryCard)}
-                                        </div>
-                                    ) : (
-                                        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                                            در حال حاضر موجودی عمومی ثبت نشده است.
-                                        </div>
-                                    )}
-                                </section>
-
-                                {/* Car Catalog Preview */}
-                                <section className="space-y-4">
-                                    <div className="flex flex-wrap items-end justify-between gap-3">
-                                        <div>
-                                            <h2 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-                                                <CarIcon className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
-                                                کاتالوگ خودروها
-                                            </h2>
-                                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1.5">
-                                                <Database className="w-3.5 h-3.5 text-emerald-500" />
-                                                اطلاعات و تصاویر کاتالوگ جهت مشاهده آفلاین در مرورگر ذخیره می‌شوند
-                                            </p>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => navigateTab('catalog')}
-                                            className="text-xs sm:text-sm font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-                                        >
-                                            مشاهده کامل کاتالوگ ←
-                                        </button>
-                                    </div>
-
-                                    {displayCars.length > 0 ? (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                                            {displayCars.slice(0, 8).map(renderCatalogCard)}
-                                        </div>
-                                    ) : (
-                                        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                                            کاتالوگ خودروها در دسترس نیست.
-                                        </div>
-                                    )}
-                                </section>
-
-                                {/* Advantages + Quick Contact */}
-                                <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                                    <div className="lg:col-span-2 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
-                                        <h3 className="text-base sm:text-lg font-black flex items-center gap-2">
-                                            <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                                            چرا {dealershipName}؟
-                                        </h3>
-                                        {advantagesList.length > 0 ? (
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                                {advantagesList.map((adv, idx) => (
-                                                    <div
-                                                        key={idx}
-                                                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 border border-slate-100 dark:border-slate-700/60"
-                                                    >
-                                                        {adv}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        ) : (
-                                            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                                                شفافیت در قیمت‌گذاری، بررسی دقیق کارشناسی خودرو، تحویل سریع و پشتیبانی کامل پیش و پس از خرید.
-                                            </p>
-                                        )}
-                                    </div>
-
-                                    <div className="rounded-3xl bg-gradient-to-br from-sky-600 to-indigo-700 text-white p-6 flex flex-col justify-between gap-4 shadow-md">
-                                        <div className="space-y-3">
-                                            <h3 className="text-base font-black flex items-center gap-2">
-                                                <Clock className="w-5 h-5" />
-                                                ساعات کاری و تماس
-                                            </h3>
-                                            <p className="text-xs sm:text-sm text-sky-100 whitespace-pre-line leading-relaxed">
-                                                {workingHours || 'ساعات کاری نمایندگی در تنظیمات اطلاعات نمایندگی ثبت می‌شود.'}
-                                            </p>
-                                            {primaryPhone && (
-                                                <a
-                                                    href={`tel:${primaryPhone}`}
-                                                    dir="ltr"
-                                                    className="inline-block text-lg font-black tracking-wide hover:underline"
-                                                >
-                                                    {primaryPhone}
-                                                </a>
-                                            )}
-                                            {dealership.address && (
-                                                <p className="text-xs text-sky-100/90 leading-relaxed">
-                                                    {dealership.address}
-                                                </p>
-                                            )}
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => navigateTab('contact')}
-                                            className="w-full py-2.5 rounded-xl bg-white text-sky-700 hover:bg-sky-50 text-xs sm:text-sm font-black transition"
-                                        >
-                                            صفحه تماس با ما و نقشه
-                                        </button>
-                                    </div>
-                                </section>
-                            </div>
-                        )}
-
-                        {/* INVENTORY TAB */}
-                        {activeTab === 'inventory' && (
-                            <div className="space-y-6">
-                                <div className="flex flex-wrap items-center justify-between gap-3">
+                        {/* HOME & INVENTORY TABS — Home shows ONLY & ONLY the Inventory List (بخشنامه فروش) */}
+                        {(activeTab === 'home' || activeTab === 'inventory') && (
+                            <div className="space-y-5">
+                                {/* Header & Last Updated Badge */}
+                                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 shadow-xs">
                                     <div>
-                                        <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2">
-                                            <Boxes className="w-6 h-6 text-sky-600" />
-                                            لیست موجودی خودروها
+                                        <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+                                            <Boxes className="w-6 h-6 text-sky-600 dark:text-sky-400" />
+                                            لیست موجودی خودروها (بخشنامه فروش)
                                         </h1>
-                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                            نمایش {filteredInventory.length.toLocaleString('fa-IR')} مورد از موجودی‌های عمومی به همراه قیمت
-                                        </p>
+                                        <div className="flex flex-wrap items-center gap-2.5 mt-2 text-xs text-slate-500 dark:text-slate-400">
+                                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200/80 dark:border-emerald-800">
+                                                {availableInventoryCount.toLocaleString('fa-IR')} موجود از {conditions.length.toLocaleString('fa-IR')} مورد بخشنامه
+                                            </span>
+                                            {conditionsLastUpdatedLabel && (
+                                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 font-bold border border-sky-200/80 dark:border-sky-800">
+                                                    <Clock className="w-3.5 h-3.5" />
+                                                    آخرین بروزرسانی بخشنامه: {conditionsLastUpdatedLabel}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                                            <button
+                                                type="button"
+                                                onClick={() => setInventoryViewMode('cards')}
+                                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                                                    inventoryViewMode === 'cards'
+                                                        ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs'
+                                                        : 'text-slate-600 dark:text-slate-400'
+                                                }`}
+                                            >
+                                                کارتی
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setInventoryViewMode('table')}
+                                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                                                    inventoryViewMode === 'table'
+                                                        ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs'
+                                                        : 'text-slate-600 dark:text-slate-400'
+                                                }`}
+                                            >
+                                                جدولی
+                                            </button>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => void loadAllData(false)}
+                                            disabled={isRevalidating}
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition disabled:opacity-60"
+                                        >
+                                            <RefreshCw className={`w-3.5 h-3.5 ${isRevalidating ? 'animate-spin' : ''}`} />
+                                            بروزرسانی
+                                        </button>
                                     </div>
                                 </div>
 
+                                {/* Filters */}
                                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-3">
                                     <div className="relative">
                                         <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
@@ -1463,12 +1294,115 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                 </div>
 
                                 {filteredInventory.length > 0 ? (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                                        {filteredInventory.map(renderInventoryCard)}
-                                    </div>
+                                    inventoryViewMode === 'cards' ? (
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                                            {filteredInventory.map(renderInventoryCard)}
+                                        </div>
+                                    ) : (
+                                        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+                                            <div className="overflow-x-auto">
+                                                <table className="w-full text-right text-xs sm:text-sm">
+                                                    <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700">
+                                                        <tr>
+                                                            <th className="px-4 py-3 font-black">مدل خودرو</th>
+                                                            <th className="px-3 py-3 font-black">سال</th>
+                                                            <th className="px-3 py-3 font-black">نوع فروش</th>
+                                                            <th className="px-3 py-3 font-black">رنگ‌ها</th>
+                                                            <th className="px-3 py-3 font-black">تحویل</th>
+                                                            <th className="px-3 py-3 font-black">قیمت / پیش‌پرداخت بخشنامه (تومان)</th>
+                                                            <th className="px-3 py-3 font-black">وضعیت</th>
+                                                            <th className="px-3 py-3 font-black">بروزرسانی</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                                        {filteredInventory.map((item) => {
+                                                            const badge = STATUS_BADGE_MAP[item.status] || {
+                                                                label: item.status || 'نامشخص',
+                                                                cls: 'bg-slate-100 text-slate-700',
+                                                            };
+                                                            const priceToman = parseConditionPriceToman(item.initial_deposit);
+                                                            const isLeasing = isInstallmentOrLeasing(item);
+                                                            const itemMs = getConditionTimestampMs(item);
+                                                            const isExpanded = expandedConditionId === item.id;
+                                                            return (
+                                                                <React.Fragment key={item.id}>
+                                                                    <tr
+                                                                        onClick={() =>
+                                                                            item.descriptions
+                                                                                ? setExpandedConditionId(isExpanded ? null : item.id)
+                                                                                : undefined
+                                                                        }
+                                                                        className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition ${
+                                                                            item.descriptions ? 'cursor-pointer' : ''
+                                                                        }`}
+                                                                    >
+                                                                        <td className="px-4 py-3 font-black text-slate-900 dark:text-white whitespace-nowrap">
+                                                                            <div className="flex items-center gap-1.5">
+                                                                                {item.descriptions &&
+                                                                                    (isExpanded ? (
+                                                                                        <ChevronUp className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                                                                                    ) : (
+                                                                                        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                                                                    ))}
+                                                                                <span>{item.car_model}</span>
+                                                                            </div>
+                                                                        </td>
+                                                                        <td className="px-3 py-3 font-mono text-slate-600 dark:text-slate-300">
+                                                                            {item.model || '—'}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 whitespace-nowrap">
+                                                                            <div className="font-bold text-slate-700 dark:text-slate-200">{item.sale_type || '—'}</div>
+                                                                            <div className="text-[10px] text-slate-400">{item.pay_type || ''}</div>
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-slate-600 dark:text-slate-300">
+                                                                            {Array.isArray(item.colors) ? item.colors.join('، ') : item.colors || '—'}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                                                            {item.delivery_time || '—'}
+                                                                        </td>
+                                                                        <td className="px-3 py-3 whitespace-nowrap">
+                                                                            <div className="font-black text-emerald-700 dark:text-emerald-400">
+                                                                                {priceToman > 0 ? formatTomanFull(priceToman) : 'طبق بخشنامه / تماس'}
+                                                                            </div>
+                                                                            <div className="text-[10px] text-slate-400">
+                                                                                {isLeasing ? 'پیش‌پرداخت بخشنامه' : 'قیمت اعلامی بخشنامه'}
+                                                                                {priceToman >= 1_000_000_000 ? ` • ${formatTomanCompact(priceToman)}` : ''}
+                                                                            </div>
+                                                                        </td>
+                                                                        <td className="px-3 py-3 whitespace-nowrap">
+                                                                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${badge.cls}`}>
+                                                                                {badge.label}
+                                                                            </span>
+                                                                        </td>
+                                                                        <td className="px-3 py-3 text-[11px] text-slate-400 whitespace-nowrap">
+                                                                            {itemMs > 0 ? formatFullPersianDateTime(itemMs) : '—'}
+                                                                        </td>
+                                                                    </tr>
+                                                                    {isExpanded && item.descriptions && (
+                                                                        <tr className="bg-slate-50/80 dark:bg-slate-800/40">
+                                                                            <td colSpan={8} className="px-4 py-3">
+                                                                                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1">
+                                                                                    متن و جزئیات بخشنامه ({item.car_model}):
+                                                                                </div>
+                                                                                <pre className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap font-sans overflow-x-auto">
+                                                                                    {item.descriptions}
+                                                                                </pre>
+                                                                            </td>
+                                                                        </tr>
+                                                                    )}
+                                                                </React.Fragment>
+                                                            );
+                                                        })}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        </div>
+                                    )
                                 ) : (
                                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
-                                        خودرویی با این فیلترها پیدا نشد.
+                                        {conditions.length === 0
+                                            ? 'در حال حاضر موجودی عمومی ثبت نشده است.'
+                                            : 'خودرویی با این فیلترها پیدا نشد.'}
                                     </div>
                                 )}
                             </div>
@@ -1767,7 +1701,10 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                                 <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{p.model_name}</td>
                                                                 <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{p.source_name}</td>
                                                                 <td className="px-4 py-3 text-sky-700 dark:text-sky-400 font-black">
-                                                                    {p.price_rial > 0 ? formatTomanFromRial(p.price_rial) : p.price_text || '—'}
+                                                                    {(() => {
+                                                                        const toman = getPriceInToman(p);
+                                                                        return toman > 0 ? formatTomanFull(toman) : p.price_text || '—';
+                                                                    })()}
                                                                 </td>
                                                                 <td className="px-4 py-3 text-xs text-slate-500">{p.status || '—'}</td>
                                                             </tr>
