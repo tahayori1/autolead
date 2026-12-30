@@ -538,6 +538,8 @@ export interface PasswordResetRequest {
     resolvedBy?: string;
     adminNote?: string;
     trackingCode: string;
+    hasRegisteredPhone?: boolean | number;
+    adminNotifiedBale?: boolean | number;
 }
 
 const PWD_RESET_LOCAL_KEY = 'autolead_password_reset_requests_v1';
@@ -646,12 +648,93 @@ export const submitPasswordResetRequest = async (input: {
     return requestObj;
 };
 
+export interface ForgotPasswordResponse {
+    success: boolean;
+    mode: 'OTP_SENT' | 'ADMIN_NOTIFIED' | 'REQUEST_ACCEPTED';
+    username?: string;
+    channel?: string;
+    maskedPhone?: string;
+    expiresInSeconds?: number;
+    trackingCode?: string;
+    adminNotifiedBale?: boolean;
+    message: string;
+}
+
+export const requestForgotPassword = async (payload: {
+    username: string;
+    fullName?: string;
+    contactInfo?: string;
+    reason?: string;
+    channel?: 'bale' | 'sms' | 'both';
+}): Promise<ForgotPasswordResponse> => {
+    ensureOnline();
+    const res = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && data?.mode !== 'ADMIN_NOTIFIED') {
+        throw new Error(data?.message || `خطا در درخواست بازیابی رمز عبور (کد ${res.status}).`);
+    }
+    return {
+        success: Boolean(data?.success),
+        mode: data?.mode || 'REQUEST_ACCEPTED',
+        username: data?.username || payload.username,
+        channel: data?.channel,
+        maskedPhone: data?.maskedPhone,
+        expiresInSeconds: data?.expiresInSeconds,
+        trackingCode: data?.trackingCode,
+        adminNotifiedBale: Boolean(data?.adminNotifiedBale),
+        message: data?.message || 'درخواست بازیابی ثبت شد.',
+    };
+};
+
+export const verifyForgotPasswordOtp = async (payload: {
+    username: string;
+    otp: string;
+    newPassword: string;
+}): Promise<{ success: boolean; message: string }> => {
+    ensureOnline();
+    const res = await fetch(`${API_BASE_URL}/auth/forgot-password/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(data?.message || 'تایید کد بازیابی ناموفق بود.');
+    }
+    return {
+        success: true,
+        message: data?.message || 'رمز عبور با موفقیت تغییر یافت.',
+    };
+};
+
 export const getPasswordResetRequests = async (): Promise<PasswordResetRequest[]> => {
     const mergedMap = new Map<string, PasswordResetRequest>();
 
+    // Primary authoritative MySQL DB endpoint
+    try {
+        const res = await fetch(`${API_BASE_URL}/auth/password-reset-requests`, {
+            method: 'GET',
+            headers: getAuthHeaders(),
+        });
+        if (res.ok) {
+            const dbItems = await res.json();
+            if (Array.isArray(dbItems)) {
+                for (const item of dbItems) {
+                    if (item?.id) mergedMap.set(String(item.id), item);
+                }
+            }
+        }
+    } catch {
+        // ignore if unreachable
+    }
+
     // Local fallback
     for (const item of getLocalPasswordResetRequests()) {
-        if (item?.id) mergedMap.set(item.id, item);
+        if (item?.id && !mergedMap.has(item.id)) mergedMap.set(item.id, item);
     }
 
     // Standalone intranet Express server
@@ -732,6 +815,17 @@ export const resolvePasswordResetRequest = async (
     );
     saveLocalPasswordResetRequests(localList);
 
+    // Update authoritative MySQL DB endpoint
+    try {
+        await fetch(`${API_BASE_URL}/auth/password-reset-requests/${encodeURIComponent(requestId)}`, {
+            method: 'PATCH',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ status: 'RESOLVED', resolvedAt, resolvedBy, adminNote })
+        });
+    } catch {
+        // ignore
+    }
+
     // Update standalone server
     try {
         await fetch(getLocalServerApiUrl(`/api/password-reset-requests/${encodeURIComponent(requestId)}`), {
@@ -780,6 +874,15 @@ export const resolvePasswordResetRequest = async (
 export const deletePasswordResetRequest = async (requestId: string, apiId?: number): Promise<void> => {
     const localList = getLocalPasswordResetRequests().filter((item) => item.id !== requestId);
     saveLocalPasswordResetRequests(localList);
+
+    try {
+        await fetch(`${API_BASE_URL}/auth/password-reset-requests/${encodeURIComponent(requestId)}`, {
+            method: 'DELETE',
+            headers: getAuthHeaders()
+        });
+    } catch {
+        // ignore
+    }
 
     try {
         await fetch(getLocalServerApiUrl(`/api/password-reset-requests/${encodeURIComponent(requestId)}`), {
@@ -1016,6 +1119,76 @@ const deleteApiUser = async (id: number) => {
         body: JSON.stringify({ id })
     });
     return handleResponse(response);
+};
+
+// Strictly separated Admin user operations so editing one NEVER affects the others.
+export const updateUserProfileOnly = async (
+    userId: number,
+    profile: {
+        full_name?: string | null;
+        mobile?: string | null;
+        email?: string | null;
+        birth_date?: string | null;
+        mbti?: string | null;
+        description?: string | null;
+        whatsapp_apikey?: string | null;
+    }
+): Promise<any> => {
+    ensureOnline();
+    const res = await fetch(`${API_BASE_URL}/auth/user/${encodeURIComponent(String(userId))}/profile`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+            id: userId,
+            full_name: profile.full_name ?? null,
+            mobile: profile.mobile ?? null,
+            email: profile.email ?? null,
+            birth_date: profile.birth_date ?? null,
+            mbti: profile.mbti ?? null,
+            description: profile.description ?? null,
+            whatsapp_apikey: profile.whatsapp_apikey ?? null,
+        }),
+    });
+    return handleResponse(res);
+};
+
+export const updateUserPermissionsOnly = async (
+    userId: number,
+    payload: {
+        roleId: string;
+        roleTitle: string;
+        roleCode?: string;
+        userLevel: number;
+        permissions: any[];
+    }
+): Promise<any> => {
+    ensureOnline();
+    const res = await fetch(`${API_BASE_URL}/auth/user/${encodeURIComponent(String(userId))}/permissions`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+            id: userId,
+            roleId: payload.roleId,
+            roleTitle: payload.roleTitle,
+            roleCode: payload.roleCode,
+            userLevel: payload.userLevel,
+            permissions: payload.userLevel >= 10 ? [] : payload.permissions,
+        }),
+    });
+    return handleResponse(res);
+};
+
+export const updateUserPasswordOnly = async (
+    userId: number,
+    newPasswordOrHash: string
+): Promise<any> => {
+    ensureOnline();
+    const res = await fetch(`${API_BASE_URL}/auth/user/${encodeURIComponent(String(userId))}/password`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ id: userId, password: newPasswordOrHash }),
+    });
+    return handleResponse(res);
 };
 
 export const saveStaffUser = async (user: Omit<Partial<StaffUser & MyProfile>, 'id'> & { id?: number | string }): Promise<ApiSystemUser | void> => {

@@ -235,7 +235,7 @@ const checkOtpIpRateLimit = (ip: string): boolean => {
 let messagingTablesReady = false;
 let ensureTablesPromise: Promise<void> | null = null;
 
-const ensureMessagingTables = async (getPool: () => Pool): Promise<void> => {
+export const ensureMessagingTables = async (getPool: () => Pool): Promise<void> => {
   if (messagingTablesReady) return;
   if (ensureTablesPromise) return ensureTablesPromise;
 
@@ -363,7 +363,7 @@ const ensureMessagingTables = async (getPool: () => Pool): Promise<void> => {
 // Config Loader (DB + process.env fallback, never exposes raw secrets)
 // =====================================================================
 
-const loadMessagingConfig = async (
+export const loadMessagingConfig = async (
   db: Pool,
   resolveActualTableName: (db: Pool, name: string) => Promise<string>
 ): Promise<InternalMessagingConfig> => {
@@ -451,7 +451,7 @@ const toPublicConfig = (cfg: InternalMessagingConfig) => ({
 // Delivery Logging Helper (NEVER logs raw OTP codes)
 // =====================================================================
 
-const recordDeliveryLog = async (
+export const recordDeliveryLog = async (
   db: Pool,
   entry: {
     channel: "BALE" | "SMS" | "BALE_BOT";

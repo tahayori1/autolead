@@ -1275,6 +1275,7 @@ export const mountAppStoreRoutes = (
       linkedNames: string[]
     ) => boolean;
     redactDealForAccess?: (deal: Record<string, any>, access: any) => Record<string, any>;
+    onItemsSaved?: (collection: string, items: Record<string, any>[], actor?: AuditActor) => void;
   }
 ): void => {
   const { getPool, requireAuth, requireAdmin, asyncHandler } = deps;
@@ -1473,6 +1474,9 @@ export const mountAppStoreRoutes = (
       const replaceAll = String(req.query.replace ?? "1") !== "0";
       try {
         const { count, savedItems } = await upsertItems(getPool(), spec, items, replaceAll, session);
+        if (deps.onItemsSaved && savedItems.length > 0 && savedItems.length <= 20) {
+          try { deps.onItemsSaved(name, savedItems, session); } catch { /* non-blocking */ }
+        }
         res.json({ success: true, collection: name, saved: count, items: savedItems });
       } catch (err: any) {
         if (err?.statusCode === 403) {
@@ -1524,6 +1528,9 @@ export const mountAppStoreRoutes = (
       const session = (req as any).session as AuditActor | undefined;
       try {
         const { count, savedItems } = await upsertItems(getPool(), spec, items, false, session);
+        if (deps.onItemsSaved && savedItems.length > 0 && savedItems.length <= 20) {
+          try { deps.onItemsSaved(name, savedItems, session); } catch { /* non-blocking */ }
+        }
         res.status(201).json({ success: true, collection: name, saved: count, items: savedItems });
       } catch (err: any) {
         if (err?.statusCode === 403) {

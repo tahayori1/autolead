@@ -20,6 +20,7 @@ import {
 } from '../services/messagingClient';
 import { RulesBuilderTab } from '../components/messaging/RulesBuilderTab';
 import { MessagingSettingsTab } from '../components/messaging/MessagingSettingsTab';
+import { SystemAlertsTab } from '../components/messaging/SystemAlertsTab';
 import {
     Bell,
     Bot,
@@ -48,7 +49,7 @@ interface NotificationCenterPageProps {
     loggedInUser?: MyProfile | null;
 }
 
-type ActiveTab = 'SEND' | 'RULES' | 'LOGS' | 'TEMPLATES' | 'SETTINGS';
+type ActiveTab = 'SEND' | 'SYSTEM_ALERTS' | 'RULES' | 'LOGS' | 'TEMPLATES' | 'SETTINGS';
 type SendChannel = 'bale' | 'sms' | 'both';
 type SendMode = 'single' | 'bulk' | 'otp';
 type SendAudience = 'custom' | 'crm_customers' | 'staff';
@@ -560,6 +561,7 @@ const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin
 
     const tabs: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number; adminOnly?: boolean }> = [
         { id: 'SEND', label: 'ارسال تکی، انبوه و OTP', icon: <Send className="w-4 h-4" /> },
+        { id: 'SYSTEM_ALERTS', label: 'هشدارهای سیستم و نظرسنجی تماس', icon: <Bell className="w-4 h-4" />, adminOnly: true },
         { id: 'RULES', label: 'قوانین و شرط‌های هوشمند', icon: <SlidersHorizontal className="w-4 h-4" />, badge: rules.length || undefined },
         { id: 'LOGS', label: 'تاریخچه ارسال‌ها', icon: <Clock className="w-4 h-4" /> },
         { id: 'TEMPLATES', label: 'قالب‌های پیام', icon: <FileText className="w-4 h-4" />, badge: templates.length || undefined },
@@ -1451,6 +1453,11 @@ const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin
                         )}
                     </div>
                 </div>
+            )}
+
+            {/* SYSTEM ALERTS TAB */}
+            {activeTab === 'SYSTEM_ALERTS' && isAdmin && (
+                <SystemAlertsTab onToast={showToast} />
             )}
 
             {/* SETTINGS TAB */}

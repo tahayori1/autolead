@@ -9,7 +9,15 @@ import {
   ensureAuditColumnsOnTable,
   mountAppStoreRoutes,
 } from "./mysqlAppStore";
-import { mountMessagingAndOtpRoutes } from "./messagingService";
+import { mountMessagingAndOtpRoutes, normalizeLocalPhone } from "./messagingService";
+import {
+  dispatchSystemEvent,
+  ensureSystemNotificationTables,
+  mountSystemNotificationRoutes,
+  notifyAdminsOfPasswordResetRequest,
+  processCallLogNotification,
+  sendPasswordResetTokenMessage,
+} from "./systemNotifications";
 import {
   actorMatchesDeal,
   actorMatchesOrder,
@@ -1566,6 +1574,15 @@ const COLS = {
     "description",
     "birth_date",
   ],
+  usersAuthProfileOnly: [
+    "full_name",
+    "whatsapp_apikey",
+    "mobile",
+    "email",
+    "mbti",
+    "description",
+    "birth_date",
+  ],
   zeroCarDelivery: [
     "status",
     "customerName",
@@ -2100,6 +2117,143 @@ export const createMysqlApiRouter = (): express.Router => {
       res.json({ success: true, id });
     })
   );
+
+  // Separated Endpoint 1: Edit personal profile ONLY (never touches password, isAdmin, permission_level, or permissions)
+  const updateUserProfileOnlyHandler = asyncHandler(async (req, res) => {
+    const id = parseIdParam(req) || Number(req.body?.id || 0);
+    if (!id) return res.status(400).json({ message: "شناسه کاربر الزامی است." });
+    const db = getPool();
+    const usersTable = await resolveActualTableName(db, "users_auth");
+    const [existing] = await db.execute<RowDataPacket[]>(
+      `SELECT id, username FROM \`${usersTable}\` WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ message: "کاربر یافت نشد." });
+    }
+    const cleanProfile: Record<string, any> = {};
+    for (const col of COLS.usersAuthProfileOnly) {
+      if (req.body && Object.prototype.hasOwnProperty.call(req.body, col)) {
+        const val = req.body[col];
+        cleanProfile[col] = typeof val === "string" ? val.trim() || null : val ?? null;
+      }
+    }
+    if (Object.keys(cleanProfile).length === 0) {
+      return res.status(400).json({ message: "هیچ فیلد مشخصات فردی برای بروزرسانی ارسال نشده است." });
+    }
+    await updateRowById(usersTable, "id", id, COLS.usersAuthProfileOnly, cleanProfile, (req as any).session);
+    const [updated] = await db.execute<RowDataPacket[]>(
+      `SELECT id, username, full_name, permission_level, isAdmin, mobile, email, mbti, description, birth_date, whatsapp_apikey, last_login, register_time, last_update FROM \`${usersTable}\` WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    res.json({ success: true, user: updated[0] || { id } });
+  });
+  router.put("/auth/user/profile", requireAdmin, updateUserProfileOnlyHandler);
+  router.put("/auth/user/:id/profile", requireAdmin, updateUserProfileOnlyHandler);
+
+  // Separated Endpoint 2: Edit role / level / module permissions ONLY (never touches password or profile contact fields)
+  const updateUserPermissionsOnlyHandler = asyncHandler(async (req, res) => {
+    const id = parseIdParam(req) || Number(req.body?.id || 0);
+    if (!id) return res.status(400).json({ message: "شناسه کاربر الزامی است." });
+    const db = getPool();
+    const usersTable = await resolveActualTableName(db, "users_auth");
+    const [userRows] = await db.execute<RowDataPacket[]>(
+      `SELECT id, username FROM \`${usersTable}\` WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    if (userRows.length === 0) {
+      return res.status(404).json({ message: "کاربر یافت نشد." });
+    }
+    const username = String(userRows[0].username || "").trim();
+    const userLevel = Math.min(10, Math.max(1, Math.floor(Number(req.body?.userLevel ?? req.body?.level ?? 4))));
+    const isAdminFlag = userLevel >= 10 || req.body?.role === "ADMIN" || Number(req.body?.isAdmin) === 1 ? 1 : 0;
+    const permLevel = isAdminFlag ? 0 : 1;
+    const roleId = String(req.body?.roleId || (isAdminFlag ? "management" : "sales-expert")).trim().slice(0, 80);
+    const roleTitle = String(req.body?.roleTitle || (isAdminFlag ? "مدیریت (دسترسی کامل)" : "کارشناس فروش")).trim().slice(0, 120);
+    const roleCode = String(
+      req.body?.roleCode ||
+        (userLevel >= 10
+          ? roleId === "software-author"
+            ? "SOFTWARE_AUTHOR"
+            : "MANAGEMENT"
+          : roleId.toUpperCase().replace(/-/g, "_"))
+    ).trim().slice(0, 80);
+    const rawPerms = Array.isArray(req.body?.permissions) ? req.body.permissions : [];
+    const permJson = JSON.stringify(isAdminFlag ? [] : rawPerms);
+
+    await db.execute(
+      `UPDATE \`${usersTable}\` SET isAdmin = ?, permission_level = ?, last_update = NOW() WHERE id = ?`,
+      [isAdminFlag, permLevel, id]
+    );
+
+    const permsTable = await resolveActualTableName(db, "permissions");
+    const [existingPermRows] = await db.execute<RowDataPacket[]>(
+      `SELECT id, isRoleDefinition, isPasswordResetRequest FROM \`${permsTable}\` WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))`,
+      [username]
+    );
+    const targetPermRow = existingPermRows.find(
+      (p) => !p.isRoleDefinition && !p.isPasswordResetRequest
+    );
+    const permCols = await getTableColumns(permsTable);
+    const permPayload: Record<string, any> = {
+      username,
+      roleId,
+      roleTitle,
+      roleCode,
+      level: userLevel,
+      isSystem: 0,
+      isRoleDefinition: 0,
+      permissions: permJson,
+    };
+    const allowedPermCols = Array.from(permCols).filter(
+      (c) => c !== "id" && Object.prototype.hasOwnProperty.call(permPayload, c)
+    );
+    if (targetPermRow?.id) {
+      await updateRowById(permsTable, "id", Number(targetPermRow.id), allowedPermCols, permPayload, (req as any).session);
+    } else if (allowedPermCols.length > 0) {
+      await insertRow(permsTable, allowedPermCols, permPayload, (req as any).session);
+    }
+
+    res.json({
+      success: true,
+      id,
+      username,
+      isAdmin: isAdminFlag,
+      permission_level: permLevel,
+      roleId,
+      roleTitle,
+      userLevel,
+      permissions: isAdminFlag ? [] : rawPerms,
+    });
+  });
+  router.put("/auth/user/permissions", requireAdmin, updateUserPermissionsOnlyHandler);
+  router.put("/auth/user/:id/permissions", requireAdmin, updateUserPermissionsOnlyHandler);
+
+  // Separated Endpoint 3: Change password ONLY by user id (never touches profile or permissions)
+  const updateUserPasswordByIdHandler = asyncHandler(async (req, res) => {
+    const id = parseIdParam(req) || Number(req.body?.id || 0);
+    if (!id) return res.status(400).json({ message: "شناسه کاربر الزامی است." });
+    const rawPass = String(req.body?.password || req.body?.newPassword || req.body?.passwordHash || "");
+    if (!rawPass) {
+      return res.status(400).json({ message: "رمز عبور جدید ارسال نشده است." });
+    }
+    const isHexSha = /^[a-f0-9]{64}$/i.test(rawPass);
+    if (!isHexSha && rawPass.length < 6) {
+      return res.status(400).json({ message: "رمز عبور باید حداقل ۶ کاراکتر باشد." });
+    }
+    const passwordHash = isHexSha ? rawPass.toLowerCase() : sha256Hex(rawPass);
+    const db = getPool();
+    const usersTable = await resolveActualTableName(db, "users_auth");
+    const [result] = await db.execute<ResultSetHeader>(
+      `UPDATE \`${usersTable}\` SET password = ?, last_update = NOW() WHERE id = ?`,
+      [passwordHash, id]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: "کاربر یافت نشد." });
+    }
+    res.json({ success: true, id });
+  });
+  router.put("/auth/user/:id/password", requireAdmin, updateUserPasswordByIdHandler);
 
   router.delete(
     "/auth/user",
@@ -3225,6 +3379,15 @@ export const createMysqlApiRouter = (): express.Router => {
         const actualTable = await resolveActualTableName(db, "CarOrders");
         const cleanBody = stripSensitiveOrderInput(req.body, access.canViewAmounts);
         const { row } = await insertRow(actualTable, COLS.carOrders, cleanBody, session);
+        void dispatchSystemEvent("car_order_created", {
+          trackingCode: String(row?.trackingCode || row?.id || ""),
+          customerName: String(row?.buyerName || cleanBody?.buyerName || "—"),
+          carModel: String(row?.carName || cleanBody?.carName || "—"),
+          actorName: session.fullName || session.username,
+          actorUsername: session.username,
+          ownerUsername: session.username,
+          ownerName: session.fullName || session.username,
+        }).catch(() => {});
         res.status(201).json(redactOrderForAccess(row, access.canViewAmounts));
       })
     );
@@ -3236,17 +3399,32 @@ export const createMysqlApiRouter = (): express.Router => {
       const session: SessionPayload = (req as any).session;
       const db = getPool();
       const actualTable = await resolveActualTableName(db, "CarOrders");
-      if (!access.canViewAllDeals) {
-        const [existing] = await db.execute<RowDataPacket[]>(
-          `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
-          [id]
-        );
-        if (existing.length > 0 && !actorMatchesOrder(existing[0], access.username, access.fullName, access.linkedNames)) {
-          return res.status(403).json({ message: "شما مجاز به ویرایش سفارش سایر کاربران نیستید." });
-        }
+      const [existingRows] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [id]
+      );
+      const prevOrder = existingRows[0];
+      if (!access.canViewAllDeals && prevOrder && !actorMatchesOrder(prevOrder, access.username, access.fullName, access.linkedNames)) {
+        return res.status(403).json({ message: "شما مجاز به ویرایش سفارش سایر کاربران نیستید." });
       }
       const cleanBody = stripSensitiveOrderInput(req.body, access.canViewAmounts);
       await updateRowById(actualTable, "id", id, COLS.carOrders, cleanBody, session);
+      if (
+        prevOrder &&
+        cleanBody?.status !== undefined &&
+        String(cleanBody.status || "").trim() !== String(prevOrder.status || "").trim()
+      ) {
+        void dispatchSystemEvent("car_order_status_changed", {
+          trackingCode: String(cleanBody?.trackingCode || prevOrder.trackingCode || id),
+          customerName: String(cleanBody?.buyerName || prevOrder.buyerName || "—"),
+          carModel: String(cleanBody?.carName || prevOrder.carName || "—"),
+          status: String(cleanBody.status || ""),
+          actorName: session.fullName || session.username,
+          actorUsername: session.username,
+          ownerUsername: String(prevOrder.created_by || prevOrder.createdBy || ""),
+          ownerName: String(prevOrder.created_by_name || prevOrder.createdBy || ""),
+        }).catch(() => {});
+      }
       res.json(
         redactOrderForAccess(
           {
@@ -3284,11 +3462,153 @@ export const createMysqlApiRouter = (): express.Router => {
     router.delete("/CarOrders", requireAuth, delOrderHandler);
     router.delete("/CarOrders/:id", requireAuth, delOrderHandler);
   }
-  registerSimpleCrud("/crm/anouncement", "anouncement", "id", COLS.anouncement, {
-    parseJsonFields: ["tags", "targetRoles", "emailMetadata"],
-  });
+  // Internal Announcements with automatic Bale/SMS notification
+  {
+    const parseAnn = (row: RowDataPacket) => {
+      for (const f of ["tags", "targetRoles", "emailMetadata"]) {
+        row[f] = safeJsonParse(row[f], row[f]);
+      }
+      return row;
+    };
+    router.get(
+      "/crm/anouncement",
+      requireAuth,
+      asyncHandler(async (_req, res) => {
+        const db = getPool();
+        const actualTable = await resolveActualTableName(db, "anouncement");
+        const [rows] = await db.query<RowDataPacket[]>(`SELECT * FROM \`${actualTable}\` ORDER BY id DESC LIMIT 500`);
+        res.json(rows.map(parseAnn));
+      })
+    );
+    router.post(
+      "/crm/anouncement",
+      requireAuth,
+      asyncHandler(async (req, res) => {
+        const db = getPool();
+        const actualTable = await resolveActualTableName(db, "anouncement");
+        const session: SessionPayload = (req as any).session;
+        const { row } = await insertRow(actualTable, COLS.anouncement, req.body, session);
+        const targetRoles = Array.isArray(req.body?.targetRoles) ? req.body.targetRoles.map((r: any) => String(r || "")) : [];
+        const plainContent = String(req.body?.content || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
+        void dispatchSystemEvent("announcement_created", {
+          title: String(req.body?.title || row?.title || "اطلاعیه جدید"),
+          details: plainContent,
+          actorName: session.fullName || session.username,
+          actorUsername: session.username,
+          targetRolesOverride: targetRoles.length > 0 ? targetRoles : undefined,
+        }).catch(() => {});
+        res.status(201).json(row);
+      })
+    );
+    const putAnn = asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه اطلاعیه الزامی است." });
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, "anouncement");
+      const session: SessionPayload = (req as any).session;
+      await updateRowById(actualTable, "id", id, COLS.anouncement, req.body, session);
+      res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
+    });
+    const delAnn = asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه اطلاعیه الزامی است." });
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, "anouncement");
+      await deleteRowById(actualTable, "id", id);
+      res.json({ success: true });
+    });
+    router.put("/crm/anouncement", requireAuth, putAnn);
+    router.put("/crm/anouncement/:id", requireAuth, putAnn);
+    router.delete("/crm/anouncement", requireAuth, delAnn);
+    router.delete("/crm/anouncement/:id", requireAuth, delAnn);
+  }
+
+  // Leave Requests with automatic Bale/SMS notifications on create, approve, and reject
+  {
+    router.get(
+      "/LeaveReguests",
+      requireAuth,
+      asyncHandler(async (_req, res) => {
+        const db = getPool();
+        const actualTable = await resolveActualTableName(db, "requests");
+        const [rows] = await db.query<RowDataPacket[]>(`SELECT * FROM \`${actualTable}\` ORDER BY id DESC LIMIT 500`);
+        res.json(rows);
+      })
+    );
+    router.post(
+      "/LeaveReguests",
+      requireAuth,
+      asyncHandler(async (req, res) => {
+        const db = getPool();
+        const actualTable = await resolveActualTableName(db, "requests");
+        const session: SessionPayload = (req as any).session;
+        const { row } = await insertRow(actualTable, COLS.requests, req.body, session);
+        const typeText = String(req.body?.type || row?.type || "مرخصی");
+        const rangeText = [req.body?.startDate || req.body?.date, req.body?.endDate].filter(Boolean).join(" تا ");
+        const details = [typeText, rangeText, req.body?.reason || req.body?.description].filter(Boolean).join(" | ").slice(0, 350);
+        void dispatchSystemEvent("leave_created", {
+          title: typeText,
+          details,
+          actorName: session.fullName || session.username,
+          actorUsername: session.username,
+          ownerUsername: String(req.body?.username || req.body?.createdBy || session.username),
+          ownerName: String(req.body?.fullName || req.body?.employeeName || session.fullName || session.username),
+        }).catch(() => {});
+        res.status(201).json(row);
+      })
+    );
+    const putLeave = asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه درخواست مرخصی الزامی است." });
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, "requests");
+      const session: SessionPayload = (req as any).session;
+      const [prevRows] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [id]
+      );
+      const prev = prevRows[0];
+      await updateRowById(actualTable, "id", id, COLS.requests, req.body, session);
+      const nextStatus = String(req.body?.status ?? "").trim().toLowerCase();
+      const prevStatus = String(prev?.status ?? "").trim().toLowerCase();
+      if (prev && nextStatus && nextStatus !== prevStatus) {
+        const isApproved =
+          nextStatus === "approved" || nextStatus.includes("تایید") || nextStatus.includes("تأیید");
+        const isRejected =
+          nextStatus === "rejected" || nextStatus.includes("رد") || nextStatus.includes("مخالفت");
+        if (isApproved || isRejected) {
+          const ownerUsername = String(prev.created_by || prev.username || prev.user || prev.employeeUsername || "").trim();
+          const ownerName = String(prev.fullName || prev.employeeName || prev.created_by_name || ownerUsername || "کاربر");
+          const details = [prev.type || req.body?.type, prev.startDate || prev.date, req.body?.adminNote || req.body?.rejectReason || req.body?.description]
+            .filter(Boolean)
+            .join(" | ")
+            .slice(0, 350);
+          void dispatchSystemEvent(isApproved ? "leave_approved" : "leave_rejected", {
+            details,
+            actorName: session.fullName || session.username,
+            actorUsername: session.username,
+            ownerUsername,
+            ownerName,
+            ownerPhone: prev.mobile || prev.phone || req.body?.mobile || undefined,
+          }).catch(() => {});
+        }
+      }
+      res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
+    });
+    const delLeave = asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه درخواست مرخصی الزامی است." });
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, "requests");
+      await deleteRowById(actualTable, "id", id);
+      res.json({ success: true });
+    });
+    router.put("/LeaveReguests", requireAuth, putLeave);
+    router.put("/LeaveReguests/:id", requireAuth, putLeave);
+    router.delete("/LeaveReguests", requireAuth, delLeave);
+    router.delete("/LeaveReguests/:id", requireAuth, delLeave);
+  }
   registerSimpleCrud("/CorrectiveActions", "CorrectiveActions", "id", COLS.correctiveActions);
-  registerSimpleCrud("/LeaveReguests", "requests", "id", COLS.requests);
   registerSimpleCrud("/overtime", "OverTime", "id", COLS.overtime);
   registerSimpleCrud("/SalaryAdvance", "SalaryAdvance", "id", COLS.salaryAdvance);
   registerSimpleCrud("/MeetingMinutes", "meetings", "id", COLS.meetings);
@@ -4535,6 +4855,15 @@ export const createMysqlApiRouter = (): express.Router => {
       const cols = await getTableColumns("crm_call_logs");
       const allowed = Array.from(cols).filter((c) => c !== "id");
       const { row } = await insertRow("crm_call_logs", allowed, req.body, session);
+      void processCallLogNotification({
+        id: row?.id,
+        phone: row?.phone || row?.caller || req.body?.phone,
+        cid: row?.cid || req.body?.cid,
+        destination: row?.destination || req.body?.destination,
+        direction: row?.direction || req.body?.direction,
+        callDuration: row?.callDuration ?? req.body?.callDuration,
+        status: row?.status || req.body?.status,
+      }).catch(() => {});
       res.status(201).json(row);
     })
   );
@@ -4599,11 +4928,280 @@ export const createMysqlApiRouter = (): express.Router => {
     })
   );
 
-  // Forgot-password notice (never leaks whether an account exists)
+  // Forgot-password with Bale/SMS OTP token for users WITH registered phone,
+  // and automatic Admin reset request + Bale alert for users WITHOUT registered phone.
+  const forgotPasswordHits = new Map<string, { count: number; resetAt: number }>();
+  const checkForgotRateLimit = (ip: string, max: number): boolean => {
+    const now = Date.now();
+    const hit = forgotPasswordHits.get(ip);
+    if (hit && hit.resetAt > now) {
+      if (hit.count >= max) return false;
+      hit.count += 1;
+      return true;
+    }
+    forgotPasswordHits.set(ip, { count: 1, resetAt: now + 10 * 60_000 });
+    return true;
+  };
+  const maskPhoneForClient = (p: string): string => {
+    const norm = normalizeLocalPhone(p);
+    if (!norm) return "";
+    return `${norm.slice(0, 4)}***${norm.slice(-2)}`;
+  };
+  const hashResetToken = (token: string, salt: string): string =>
+    crypto.scryptSync(token, salt, 32).toString("hex");
+  const verifyResetToken = (token: string, salt: string, expectedHex: string): boolean => {
+    try {
+      const actual = Buffer.from(hashResetToken(token, salt), "hex");
+      const expected = Buffer.from(expectedHex, "hex");
+      return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    } catch {
+      return false;
+    }
+  };
+
   router.post(
     "/auth/forgot-password",
+    asyncHandler(async (req, res) => {
+      const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "anon").split(",")[0].trim();
+      if (!checkForgotRateLimit(`req:${ip}`, 10)) {
+        return res.status(429).json({ message: "تعداد درخواست‌های بازیابی بیش از حد مجاز است. لطفاً چند دقیقه دیگر تلاش کنید." });
+      }
+      await ensureSystemNotificationTables(getPool);
+      const db = getPool();
+      const usersTable = await resolveActualTableName(db, "users_auth");
+      const rawUsername = String(req.body?.username || "").trim();
+      const fullNameInput = String(req.body?.fullName || "").trim().slice(0, 200);
+      const contactInput = String(req.body?.contactInfo || "").trim().slice(0, 200);
+      const reasonInput = String(req.body?.reason || "").trim().slice(0, 1000);
+      const preferredChannelRaw = String(req.body?.channel || "bale").trim().toLowerCase();
+      const channel: "bale" | "sms" | "both" =
+        preferredChannelRaw === "sms" || preferredChannelRaw === "both" ? preferredChannelRaw : "bale";
+
+      if (!rawUsername) {
+        return res.status(400).json({ message: "نام کاربری الزامی است." });
+      }
+
+      const [userRows] = await db.execute<RowDataPacket[]>(
+        `SELECT id, username, full_name, mobile FROM \`${usersTable}\` WHERE LOWER(TRIM(username)) = LOWER(TRIM(?)) LIMIT 1`,
+        [rawUsername]
+      );
+      const user = userRows[0];
+
+      // Always create a safe tracking code for admin escalation paths
+      const trackingCode = `PR-${Date.now().toString().slice(-6)}`;
+      const reqId = `pr-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+
+      if (!user) {
+        // Record nothing sensitive and avoid exposing account enumeration while keeping UX clear
+        return res.json({
+          success: true,
+          mode: "REQUEST_ACCEPTED",
+          trackingCode,
+          message: "اگر نام کاربری در سامانه ثبت شده باشد، کد بازیابی ارسال یا درخواست به مدیر ارجاع می‌شود.",
+        });
+      }
+
+      const registeredPhone = normalizeLocalPhone(user.mobile);
+      if (registeredPhone) {
+        const otp = String(crypto.randomInt(100000, 1000000));
+        const salt = crypto.randomBytes(16).toString("hex");
+        const tokenHash = hashResetToken(otp, salt);
+        const tokenId = `prt-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+
+        // Invalidate prior unused tokens for this user
+        await db.execute(
+          "UPDATE `password_reset_tokens` SET used_at = NOW() WHERE username = ? AND used_at IS NULL",
+          [String(user.username)]
+        );
+        await db.execute(
+          `INSERT INTO \`password_reset_tokens\`
+            (id, user_id, username, phone_normalized, channel, token_hash, token_salt, attempts, max_attempts, expires_at, request_ip)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, 5, DATE_ADD(NOW(), INTERVAL 10 MINUTE), ?)`,
+          [tokenId, Number(user.id), String(user.username), registeredPhone, channel, tokenHash, salt, ip.slice(0, 64)]
+        );
+
+        const sendRes = await sendPasswordResetTokenMessage({
+          phone: registeredPhone,
+          fullName: String(user.full_name || user.username),
+          otp,
+          channel,
+        });
+
+        if (!sendRes.ok) {
+          // If sending OTP failed (e.g. gateway down), escalate gracefully to Admin on Bale/DB
+          await db.execute(
+            `INSERT INTO \`password_reset_requests\`
+              (id, tracking_code, user_id, username, full_name, contact_info, reason, status, has_registered_phone, admin_notified_bale)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', 1, 0)`,
+            [reqId, trackingCode, Number(user.id), String(user.username), String(user.full_name || fullNameInput || user.username), contactInput || maskPhoneForClient(registeredPhone), `${reasonInput ? reasonInput + " | " : ""}خطا در ارسال خودکار کد: ${sendRes.error || "نامشخص"}`]
+          );
+          const alerted = await notifyAdminsOfPasswordResetRequest({
+            username: String(user.username),
+            fullName: String(user.full_name || fullNameInput || user.username),
+            trackingCode,
+            contactInfo: contactInput || maskPhoneForClient(registeredPhone),
+            reason: `ارسال خودکار کد بازیابی ناموفق بود: ${sendRes.error || ""}`,
+          });
+          if (alerted) {
+            await db.execute("UPDATE `password_reset_requests` SET admin_notified_bale = 1 WHERE id = ?", [reqId]);
+          }
+          return res.status(502).json({
+            success: false,
+            mode: "ADMIN_NOTIFIED",
+            trackingCode,
+            adminNotifiedBale: alerted,
+            message: sendRes.error || "ارسال کد بازیابی انجام نشد. درخواست برای مدیر ثبت شد.",
+          });
+        }
+
+        return res.json({
+          success: true,
+          mode: "OTP_SENT",
+          username: String(user.username),
+          channel: sendRes.channelUsed,
+          maskedPhone: maskPhoneForClient(registeredPhone),
+          expiresInSeconds: 600,
+          message: `کد بازیابی رمز عبور از طریق ${sendRes.channelUsed === "sms" ? "پیامک" : sendRes.channelUsed === "both" ? "بله و پیامک" : "پیام‌رسان بله"} به شماره ${maskPhoneForClient(registeredPhone)} ارسال شد.`,
+        });
+      }
+
+      // No registered phone -> create Admin reset request AND notify Admin on Bale immediately!
+      await db.execute(
+        `INSERT INTO \`password_reset_requests\`
+          (id, tracking_code, user_id, username, full_name, contact_info, reason, status, has_registered_phone, admin_notified_bale)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, 0)`,
+        [
+          reqId,
+          trackingCode,
+          Number(user.id),
+          String(user.username),
+          String(user.full_name || fullNameInput || user.username),
+          contactInput || null,
+          reasonInput || "کاربر شماره موبایل ثبت‌شده در سامانه ندارد.",
+        ]
+      );
+      const alerted = await notifyAdminsOfPasswordResetRequest({
+        username: String(user.username),
+        fullName: String(user.full_name || fullNameInput || user.username),
+        trackingCode,
+        contactInfo: contactInput || "ثبت نشده",
+        reason: reasonInput || "کاربر شماره موبایل ثبت‌شده در سامانه ندارد.",
+      });
+      if (alerted) {
+        await db.execute("UPDATE `password_reset_requests` SET admin_notified_bale = 1 WHERE id = ?", [reqId]);
+      }
+
+      return res.json({
+        success: true,
+        mode: "ADMIN_NOTIFIED",
+        username: String(user.username),
+        trackingCode,
+        adminNotifiedBale: alerted,
+        message: alerted
+          ? "شماره موبایل ثبت‌شده‌ای برای این حساب یافت نشد؛ درخواست بازنشانی برای مدیر ثبت و در بله به اطلاع مدیر رسید."
+          : "شماره موبایل ثبت‌شده‌ای برای این حساب یافت نشد؛ درخواست بازنشانی برای مدیر ثبت شد.",
+      });
+    })
+  );
+
+  // Verify forgot-password OTP token & set new password ONLY
+  router.post(
+    "/auth/forgot-password/verify",
+    asyncHandler(async (req, res) => {
+      const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "anon").split(",")[0].trim();
+      if (!checkForgotRateLimit(`ver:${ip}`, 15)) {
+        return res.status(429).json({ message: "تعداد تلاش‌های تایید کد بیش از حد مجاز است." });
+      }
+      await ensureSystemNotificationTables(getPool);
+      const username = String(req.body?.username || "").trim();
+      const otp = String(req.body?.otp || "").trim();
+      const newPassword = String(req.body?.newPassword || "");
+
+      if (!username || !/^\d{6}$/.test(otp)) {
+        return res.status(400).json({ message: "نام کاربری و کد ۶ رقمی الزامی است." });
+      }
+      if (newPassword.length < 6) {
+        return res.status(400).json({ message: "رمز عبور جدید باید حداقل ۶ کاراکتر باشد." });
+      }
+
+      const db = getPool();
+      const [rows] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`password_reset_tokens\`
+         WHERE LOWER(TRIM(username)) = LOWER(TRIM(?)) AND used_at IS NULL AND expires_at > NOW()
+         ORDER BY created_at DESC LIMIT 1`,
+        [username]
+      );
+      const tok = rows[0];
+      if (!tok) {
+        return res.status(400).json({ message: "کد بازیابی منقضی شده یا معتبر نیست. لطفاً دوباره درخواست دهید." });
+      }
+      if (Number(tok.attempts) >= Number(tok.max_attempts || 5)) {
+        await db.execute("UPDATE `password_reset_tokens` SET used_at = NOW() WHERE id = ?", [tok.id]);
+        return res.status(400).json({ message: "تعداد تلاش‌های مجاز برای این کد به پایان رسیده است." });
+      }
+
+      const ok = verifyResetToken(otp, String(tok.token_salt), String(tok.token_hash));
+      if (!ok) {
+        await db.execute("UPDATE `password_reset_tokens` SET attempts = attempts + 1 WHERE id = ?", [tok.id]);
+        return res.status(400).json({ message: "کد تایید وارد شده نادرست است." });
+      }
+
+      const usersTable = await resolveActualTableName(db, "users_auth");
+      const passwordHash = sha256Hex(newPassword);
+      await db.execute(`UPDATE \`${usersTable}\` SET password = ?, last_update = NOW() WHERE id = ?`, [
+        passwordHash,
+        Number(tok.user_id),
+      ]);
+      await db.execute("UPDATE `password_reset_tokens` SET used_at = NOW() WHERE id = ?", [tok.id]);
+
+      res.json({ success: true, message: "رمز عبور شما با موفقیت تغییر یافت. اکنون می‌توانید وارد شوید." });
+    })
+  );
+
+  // Admin management of password reset requests (DB-backed)
+  router.get(
+    "/auth/password-reset-requests",
+    requireAdmin,
     asyncHandler(async (_req, res) => {
-      res.json({ success: true });
+      await ensureSystemNotificationTables(getPool);
+      const db = getPool();
+      const [rows] = await db.query<RowDataPacket[]>(
+        "SELECT id, tracking_code AS trackingCode, user_id AS userId, username, full_name AS fullName, contact_info AS contactInfo, reason, status, has_registered_phone AS hasRegisteredPhone, admin_notified_bale AS adminNotifiedBale, requested_at AS requestedAt, resolved_at AS resolvedAt, resolved_by AS resolvedBy, admin_note AS adminNote FROM `password_reset_requests` ORDER BY requested_at DESC LIMIT 200"
+      );
+      res.json(rows);
+    })
+  );
+
+  router.patch(
+    "/auth/password-reset-requests/:id",
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      await ensureSystemNotificationTables(getPool);
+      const id = String(req.params.id || "").trim();
+      const session: SessionPayload = (req as any).session;
+      const db = getPool();
+      await db.execute(
+        "UPDATE `password_reset_requests` SET status = ?, resolved_at = NOW(), resolved_by = ?, admin_note = ? WHERE id = ?",
+        [
+          req.body?.status === "PENDING" ? "PENDING" : "RESOLVED",
+          String(req.body?.resolvedBy || session.fullName || session.username),
+          String(req.body?.adminNote || "").slice(0, 500) || null,
+          id,
+        ]
+      );
+      res.json({ success: true, id });
+    })
+  );
+
+  router.delete(
+    "/auth/password-reset-requests/:id",
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      await ensureSystemNotificationTables(getPool);
+      const id = String(req.params.id || "").trim();
+      const db = getPool();
+      await db.execute("DELETE FROM `password_reset_requests` WHERE id = ?", [id]);
+      res.json({ success: true, id });
     })
   );
 
@@ -4647,6 +5245,46 @@ export const createMysqlApiRouter = (): express.Router => {
       ),
     actorMatchesDeal,
     redactDealForAccess,
+    onItemsSaved: (collection, items, actor) => {
+      const actorName = actor?.fullName || actor?.username || "کاربر سامانه";
+      for (const item of items.slice(0, 5)) {
+        if (collection === "leasing_cases") {
+          const customerName =
+            item.customerName ||
+            [item.buyer?.firstName, item.buyer?.lastName].filter(Boolean).join(" ") ||
+            item.legalBuyer?.companyName ||
+            "—";
+          void dispatchSystemEvent("leasing_completed", {
+            title: String(item.caseNumber || item.contractNumber || item.id || ""),
+            customerName: String(customerName),
+            carModel: String(item.vehicle?.model || item.carModel || "—"),
+            actorName,
+            actorUsername: actor?.username,
+          }).catch(() => {});
+        } else if (collection === "bank_letters") {
+          void dispatchSystemEvent("bank_letter_saved", {
+            title: String(item.letterNumber || item.id || ""),
+            customerName: String(item.customerName || "—"),
+            amount: item.amountRials ? `${Math.round(Number(item.amountRials) / 10).toLocaleString("fa-IR")} تومان` : "—",
+            actorName,
+            actorUsername: actor?.username,
+          }).catch(() => {});
+        } else if (
+          collection === "car_peace_contracts" ||
+          collection === "pre_contracts" ||
+          collection === "free_bills" ||
+          collection === "document_dossiers"
+        ) {
+          void dispatchSystemEvent("contract_saved", {
+            title: String(item.contractNumber || item.formNumber || item.dossierNumber || item.id || ""),
+            customerName: String(item.transfereeName || item.buyerName || item.customerName || "—"),
+            carModel: String(item.carModel || "—"),
+            actorName,
+            actorUsername: actor?.username,
+          }).catch(() => {});
+        }
+      }
+    },
   });
 
   // Mount real Bale Safir v3, Bale Bot API, SMS panel, OTP auth, and conditional smart messaging rules
@@ -4661,6 +5299,17 @@ export const createMysqlApiRouter = (): express.Router => {
     signToken,
     isFullAccessUserRow,
     loadUserPermissionProfile,
+  });
+
+  // Mount centralized system-wide notification rules, daily digests, and telephony survey/apology automation
+  mountSystemNotificationRoutes(router, {
+    getPool,
+    requireAuth,
+    requireAdmin,
+    asyncHandler,
+    resolveActualTableName,
+    loadUserPermissionProfile,
+    isFullAccessUserRow,
   });
 
   // Mount commission RBAC, staff-user linking, safe formula studio, analytics, scorecard & CarOrders sync

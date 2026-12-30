@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
-import { login, createUserAccount, submitPasswordResetRequest } from '../services/api';
-import type { PasswordResetRequest } from '../services/api';
+import { login, createUserAccount, requestForgotPassword, verifyForgotPasswordOtp } from '../services/api';
+import type { PasswordResetRequest, ForgotPasswordResponse } from '../services/api';
 import { getOtpOptions, requestLoginOtp, verifyLoginOtp, type OtpOptions } from '../services/messagingClient';
 import PwaInstallModal from '../components/PwaInstallModal';
 import IntranetServerConfigModal from '../components/IntranetServerConfigModal';
@@ -32,6 +32,12 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
     const [forgotFullName, setForgotFullName] = useState('');
     const [forgotContact, setForgotContact] = useState('');
     const [forgotReason, setForgotReason] = useState('');
+    const [forgotChannel, setForgotChannel] = useState<'bale' | 'sms' | 'both'>('bale');
+    const [forgotStep, setForgotStep] = useState<'REQUEST' | 'VERIFY' | 'DONE'>('REQUEST');
+    const [forgotOtp, setForgotOtp] = useState('');
+    const [forgotNewPassword, setForgotNewPassword] = useState('');
+    const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+    const [forgotResponse, setForgotResponse] = useState<ForgotPasswordResponse | null>(null);
     const [forgotLoading, setForgotLoading] = useState(false);
     const [forgotError, setForgotError] = useState<string | null>(null);
     const [forgotResult, setForgotResult] = useState<PasswordResetRequest | null>(null);
@@ -151,6 +157,12 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
         setForgotFullName('');
         setForgotContact('');
         setForgotReason('');
+        setForgotChannel('bale');
+        setForgotStep('REQUEST');
+        setForgotOtp('');
+        setForgotNewPassword('');
+        setForgotConfirmPassword('');
+        setForgotResponse(null);
         setForgotError(null);
         setForgotResult(null);
         setCopiedForgot(false);
@@ -166,15 +178,69 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
         }
         setForgotLoading(true);
         try {
-            const req = await submitPasswordResetRequest({
+            const resp = await requestForgotPassword({
                 username: forgotUsername.trim(),
                 fullName: forgotFullName.trim() || undefined,
                 contactInfo: forgotContact.trim() || undefined,
-                reason: forgotReason.trim() || undefined
+                reason: forgotReason.trim() || undefined,
+                channel: forgotChannel
             });
-            setForgotResult(req);
+            setForgotResponse(resp);
+            if (resp.mode === 'OTP_SENT') {
+                setForgotStep('VERIFY');
+            } else {
+                setForgotResult({
+                    id: resp.trackingCode || String(Date.now()),
+                    username: forgotUsername.trim(),
+                    fullName: forgotFullName.trim() || undefined,
+                    contactInfo: forgotContact.trim() || undefined,
+                    reason: forgotReason.trim() || undefined,
+                    status: 'PENDING',
+                    requestedAt: new Date().toISOString(),
+                    trackingCode: resp.trackingCode || `PR-${Date.now().toString().slice(-6)}`
+                });
+                setForgotStep('DONE');
+            }
         } catch (err) {
             setForgotError(err instanceof Error ? err.message : 'خطا در ثبت درخواست بازیابی رمز عبور.');
+        } finally {
+            setForgotLoading(false);
+        }
+    };
+
+    const handleForgotVerifySubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setForgotError(null);
+        const cleanOtp = forgotOtp.replace(/\D/g, '').slice(0, 6);
+        if (cleanOtp.length !== 6) {
+            setForgotError('لطفاً کد ۶ رقمی ارسال‌شده را به صورت کامل وارد کنید.');
+            return;
+        }
+        if (forgotNewPassword.length < 6) {
+            setForgotError('رمز عبور جدید باید حداقل ۶ کاراکتر باشد.');
+            return;
+        }
+        if (forgotNewPassword !== forgotConfirmPassword) {
+            setForgotError('تکرار رمز عبور جدید مطابقت ندارد.');
+            return;
+        }
+        setForgotLoading(true);
+        try {
+            const resp = await verifyForgotPasswordOtp({
+                username: forgotResponse?.username || forgotUsername.trim(),
+                otp: cleanOtp,
+                newPassword: forgotNewPassword
+            });
+            setForgotResponse({
+                success: true,
+                mode: 'OTP_SENT',
+                username: forgotResponse?.username || forgotUsername.trim(),
+                message: resp.message
+            });
+            setForgotStep('DONE');
+            setUsername(forgotResponse?.username || forgotUsername.trim());
+        } catch (err) {
+            setForgotError(err instanceof Error ? err.message : 'تایید کد بازیابی ناموفق بود.');
         } finally {
             setForgotLoading(false);
         }
@@ -659,55 +725,137 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
                         </header>
 
                         <div className="p-6">
-                            {forgotResult ? (
+                            {forgotStep === 'DONE' && forgotResponse ? (
                                 <div className="space-y-4">
                                     <div className="p-4 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl text-center space-y-2">
                                         <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
                                         <p className="font-bold text-sm text-emerald-800 dark:text-emerald-300">
-                                            درخواست شما با موفقیت ثبت شد
+                                            {forgotResponse.mode === 'OTP_SENT'
+                                                ? 'رمز عبور با موفقیت تغییر یافت'
+                                                : 'درخواست بازنشانی برای مدیر ثبت شد'}
                                         </p>
                                         <p className="text-xs text-emerald-700 dark:text-emerald-400 leading-relaxed">
-                                            این درخواست در پنل «مدیریت دسترسی کاربران» برای مدیر سیستم نمایش داده می‌شود تا رمز عبور جدید برای شما تنظیم گردد.
+                                            {forgotResponse.message}
                                         </p>
                                     </div>
 
-                                    <div className="p-3.5 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
-                                        <div className="flex justify-between">
-                                            <span className="text-slate-500">کد پیگیری:</span>
-                                            <span className="font-mono font-bold text-sky-600 dark:text-sky-400" dir="ltr">
-                                                {forgotResult.trackingCode}
-                                            </span>
+                                    {forgotResult && (
+                                        <div className="p-3.5 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
+                                            <div className="flex justify-between">
+                                                <span className="text-slate-500">کد پیگیری:</span>
+                                                <span className="font-mono font-bold text-sky-600 dark:text-sky-400" dir="ltr">
+                                                    {forgotResult.trackingCode}
+                                                </span>
+                                            </div>
+                                            <div className="flex justify-between">
+                                                <span className="text-slate-500">نام کاربری:</span>
+                                                <span className="font-mono font-bold text-slate-800 dark:text-white" dir="ltr">
+                                                    {forgotResult.username}
+                                                </span>
+                                            </div>
                                         </div>
-                                        <div className="flex justify-between">
-                                            <span className="text-slate-500">نام کاربری:</span>
-                                            <span className="font-mono font-bold text-slate-800 dark:text-white" dir="ltr">
-                                                {forgotResult.username}
-                                            </span>
-                                        </div>
-                                    </div>
+                                    )}
 
                                     <div className="flex items-center gap-2">
-                                        <button
-                                            type="button"
-                                            onClick={handleCopyForgotMessage}
-                                            className="flex-1 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
-                                        >
-                                            {copiedForgot ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                                            <span>{copiedForgot ? 'کپی شد!' : 'کپی متن برای ارسال به مدیر'}</span>
-                                        </button>
+                                        {forgotResult && (
+                                            <button
+                                                type="button"
+                                                onClick={handleCopyForgotMessage}
+                                                className="flex-1 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5"
+                                            >
+                                                {copiedForgot ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                                                <span>{copiedForgot ? 'کپی شد!' : 'کپی متن برای ارسال به مدیر'}</span>
+                                            </button>
+                                        )}
                                         <button
                                             type="button"
                                             onClick={() => setShowForgotModal(false)}
-                                            className="px-4 py-2.5 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl font-bold text-xs"
+                                            className={`${forgotResult ? 'px-4' : 'flex-1'} py-2.5 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl font-bold text-xs`}
                                         >
-                                            بستن
+                                            {forgotResponse.mode === 'OTP_SENT' ? 'ورود با رمز جدید' : 'بستن'}
                                         </button>
                                     </div>
                                 </div>
+                            ) : forgotStep === 'VERIFY' ? (
+                                <form onSubmit={handleForgotVerifySubmit} className="space-y-4">
+                                    <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-xs text-sky-800 dark:text-sky-300 leading-relaxed">
+                                        {forgotResponse?.message}
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            کد تایید ۶ رقمی
+                                        </label>
+                                        <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            maxLength={6}
+                                            value={forgotOtp}
+                                            onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                            required
+                                            dir="ltr"
+                                            placeholder="123456"
+                                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-center text-lg tracking-widest font-mono focus:ring-2 focus:ring-sky-500 outline-none"
+                                            disabled={forgotLoading}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            رمز عبور جدید (حداقل ۶ کاراکتر)
+                                        </label>
+                                        <input
+                                            type="password"
+                                            value={forgotNewPassword}
+                                            onChange={(e) => setForgotNewPassword(e.target.value)}
+                                            required
+                                            dir="ltr"
+                                            placeholder="••••••••"
+                                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-sm font-mono focus:ring-2 focus:ring-sky-500 outline-none"
+                                            disabled={forgotLoading}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            تکرار رمز عبور جدید
+                                        </label>
+                                        <input
+                                            type="password"
+                                            value={forgotConfirmPassword}
+                                            onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                                            required
+                                            dir="ltr"
+                                            placeholder="••••••••"
+                                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-sm font-mono focus:ring-2 focus:ring-sky-500 outline-none"
+                                            disabled={forgotLoading}
+                                        />
+                                    </div>
+                                    {forgotError && (
+                                        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+                                            <AlertCircle className="w-4 h-4 shrink-0" />
+                                            <span>{forgotError}</span>
+                                        </div>
+                                    )}
+                                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-700">
+                                        <button
+                                            type="button"
+                                            onClick={() => { setForgotStep('REQUEST'); setForgotError(null); }}
+                                            className="px-3 py-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl text-xs font-bold"
+                                            disabled={forgotLoading}
+                                        >
+                                            بازگشت
+                                        </button>
+                                        <button
+                                            type="submit"
+                                            disabled={forgotLoading}
+                                            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white font-bold rounded-xl text-xs"
+                                        >
+                                            {forgotLoading ? 'در حال تایید...' : 'تایید کد و تغییر رمز'}
+                                        </button>
+                                    </div>
+                                </form>
                             ) : (
                                 <form onSubmit={handleForgotSubmit} className="space-y-4">
                                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                                        نام کاربری خود را وارد کنید تا درخواست ریست رمز عبور برای مدیر سیستم ثبت شود.
+                                        اگر شماره موبایل شما ثبت شده باشد، کد بازیابی به بله یا پیامک ارسال می‌شود. در غیر این صورت، درخواست شما ثبت و در بله به اطلاع مدیر می‌رسد.
                                     </p>
 
                                     <div>
@@ -728,6 +876,32 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
 
                                     <div>
                                         <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                                            کانال دریافت کد بازیابی
+                                        </label>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {([
+                                                { id: 'bale', label: 'پیام‌رسان بله' },
+                                                { id: 'sms', label: 'پیامک (SMS)' },
+                                                { id: 'both', label: 'هر دو' },
+                                            ] as const).map((ch) => (
+                                                <button
+                                                    key={ch.id}
+                                                    type="button"
+                                                    onClick={() => setForgotChannel(ch.id)}
+                                                    className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition ${
+                                                        forgotChannel === ch.id
+                                                            ? 'bg-sky-600 text-white border-sky-600'
+                                                            : 'bg-slate-50 dark:bg-slate-700/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600'
+                                                    }`}
+                                                >
+                                                    {ch.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                                             نام و نام خانوادگی (اختیاری)
                                         </label>
                                         <input
@@ -742,14 +916,14 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
 
                                     <div>
                                         <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                            شماره موبایل یا ایمیل (جهت دریافت رمز جدید)
+                                            شماره تماس جایگزین (فقط در صورت نداشتن شماره ثبت‌شده)
                                         </label>
                                         <input
                                             type="text"
                                             value={forgotContact}
                                             onChange={(e) => setForgotContact(e.target.value)}
                                             dir="ltr"
-                                            placeholder="0912... / user@domain.com"
+                                            placeholder="0912..."
                                             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-sky-500 outline-none"
                                             disabled={forgotLoading}
                                         />
@@ -757,13 +931,13 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
 
                                     <div>
                                         <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                            توضیحات (اختیاری)
+                                            توضیحات برای مدیر (اختیاری)
                                         </label>
                                         <textarea
                                             value={forgotReason}
                                             onChange={(e) => setForgotReason(e.target.value)}
                                             rows={2}
-                                            placeholder="توضیح کوتاه برای مدیر سیستم..."
+                                            placeholder="توضیح کوتاه..."
                                             className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-sky-500 outline-none"
                                             disabled={forgotLoading}
                                         />
@@ -790,7 +964,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
                                             disabled={forgotLoading}
                                             className="px-5 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white font-bold rounded-xl text-xs flex items-center gap-2"
                                         >
-                                            {forgotLoading ? 'در حال ثبت...' : 'ارسال درخواست بازیابی'}
+                                            {forgotLoading ? 'در حال ارسال...' : 'ارسال کد / ثبت درخواست'}
                                         </button>
                                     </div>
                                 </form>

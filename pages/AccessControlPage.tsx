@@ -14,7 +14,10 @@ import {
     deleteCustomRoleFromApi,
     getPasswordResetRequests,
     resolvePasswordResetRequest,
-    deletePasswordResetRequest
+    deletePasswordResetRequest,
+    updateUserProfileOnly,
+    updateUserPermissionsOnly,
+    updateUserPasswordOnly
 } from '../services/api';
 import type { PasswordResetRequest } from '../services/api';
 import type { OrgChartNode, StaffUser, MyProfile, UserRoleDefinition } from '../types';
@@ -249,7 +252,7 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
         setIsModalOpen(true);
     };
 
-    const handleEditUser = async (user: StaffUser) => {
+    const handleEditUser = async (user: StaffUser, initialTab: 'profile' | 'access' | 'security' = 'profile') => {
         if (typeof user.id !== 'number') {
             showToast('شناسه کاربر برای ویرایش نامعتبر است.', 'error');
             return;
@@ -258,7 +261,7 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
         setModalLoading(true);
         setNewPassword('');
         setConfirmNewPassword('');
-        setModalTab('profile');
+        setModalTab(initialTab);
 
         const resolved = resolveUserRole(user.username, user.role, user.permission_level, {
             roleId: user.roleId,
@@ -362,37 +365,112 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
     const handleSaveUser = async () => {
         const username = currentUser.username?.trim();
         const fullName = (currentUser.fullName || currentUser.full_name)?.trim();
+        const isNewUser = typeof currentUser.id === 'string' && currentUser.id.startsWith('new-');
 
+        if (!isNewUser && typeof currentUser.id === 'number') {
+            // Strictly separated save operations: ONLY save the active tab!
+            setIsSaving(true);
+            try {
+                if (modalTab === 'profile') {
+                    if (!fullName) {
+                        showToast('نام و نام خانوادگی الزامی است', 'error');
+                        return;
+                    }
+                    await updateUserProfileOnly(currentUser.id, {
+                        full_name: fullName,
+                        mobile: currentUser.mobile?.trim() || null,
+                        email: currentUser.email?.trim() || null,
+                        birth_date: currentUser.birth_date?.trim() || null,
+                        mbti: currentUser.mbti?.trim() || null,
+                        description: currentUser.description?.trim() || null,
+                        whatsapp_apikey: currentUser.whatsapp_apikey?.trim() || null
+                    });
+                    recordUserActivity(`ویرایش مشخصات فردی کاربر ${username || currentUser.id}`);
+                    showToast('مشخصات فردی کاربر با موفقیت بروزرسانی شد (بدون تغییر سطح دسترسی و رمز عبور).', 'success');
+                } else if (modalTab === 'access') {
+                    const targetRole = roles.find(r => r.id === selectedRoleId);
+                    const roleTitle = targetRole?.name || currentUser.roleTitle || 'کاربر سیستم';
+                    const roleCode = customLevel >= 10
+                        ? (selectedRoleId === 'software-author' ? 'SOFTWARE_AUTHOR' : 'MANAGEMENT')
+                        : selectedRoleId.toUpperCase().replace(/-/g, '_');
+                    await updateUserPermissionsOnly(currentUser.id, {
+                        roleId: selectedRoleId,
+                        roleTitle,
+                        roleCode,
+                        userLevel: customLevel,
+                        permissions: customLevel >= 10 ? [] : (currentUser.permissions || [])
+                    });
+                    if (autoSyncOrgOnSave && orgNodes.length > 0 && username) {
+                        await syncOrgNodeFromStaffChange({
+                            ...currentUser,
+                            username,
+                            fullName: fullName || username,
+                            role: customLevel >= 10 ? 'ADMIN' : 'STAFF',
+                            roleId: selectedRoleId,
+                            roleTitle,
+                            userLevel: customLevel
+                        }, roles).catch(() => false);
+                    }
+                    emitAccessControlUpdated();
+                    recordUserActivity(`ویرایش سطح دسترسی کاربر ${username || currentUser.id}`);
+                    showToast('سطح دسترسی و نقش کاربر با موفقیت بروزرسانی شد (بدون تغییر مشخصات فردی و رمز عبور).', 'success');
+                } else if (modalTab === 'security') {
+                    if (!newPassword) {
+                        showToast('لطفاً رمز عبور جدید را وارد کنید.', 'error');
+                        return;
+                    }
+                    if (newPassword.length < 6) {
+                        showToast('رمز عبور جدید باید حداقل ۶ کاراکتر باشد.', 'error');
+                        return;
+                    }
+                    if (newPassword !== confirmNewPassword) {
+                        showToast('رمزهای عبور جدید مطابقت ندارند.', 'error');
+                        return;
+                    }
+                    const passwordHash = await hashPassword(newPassword);
+                    await updateUserPasswordOnly(currentUser.id, passwordHash);
+                    setNewPassword('');
+                    setConfirmNewPassword('');
+                    recordUserActivity(`تغییر رمز عبور کاربر ${username || currentUser.id}`);
+                    showToast('رمز عبور کاربر با موفقیت تغییر یافت (بدون تغییر مشخصات و سطح دسترسی).', 'success');
+                }
+                fetchData();
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : 'خطا در ذخیره اطلاعات';
+                showToast(msg, 'error');
+            } finally {
+                setIsSaving(false);
+            }
+            return;
+        }
+
+        // Creating a NEW user requires username, full name, and initial password
         if (!username) {
             showToast('نام کاربری الزامی است', 'error');
             setModalTab('security');
             return;
         }
-
         if (!fullName) {
             showToast('نام و نام خانوادگی الزامی است', 'error');
             setModalTab('profile');
             return;
         }
-
-        const isNewUser = typeof currentUser.id === 'string' && currentUser.id.startsWith('new-');
-        
-        if (isNewUser && !newPassword) {
+        if (!newPassword) {
             showToast('رمز عبور برای کاربر جدید الزامی است', 'error');
             setModalTab('security');
             return;
         }
-        if (newPassword && newPassword.length < 6) {
+        if (newPassword.length < 6) {
             showToast('رمز عبور جدید باید حداقل ۶ کاراکتر باشد.', 'error');
             setModalTab('security');
             return;
         }
-        if (newPassword && newPassword !== confirmNewPassword) {
+        if (newPassword !== confirmNewPassword) {
             showToast('رمزهای عبور جدید مطابقت ندارند.', 'error');
             setModalTab('security');
             return;
         }
-        
+
         setIsSaving(true);
         try {
             const targetRole = roles.find(r => r.id === selectedRoleId);
@@ -405,28 +483,18 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
                 roleTitle: targetRole?.name || currentUser.roleTitle || 'کاربر سیستم',
                 roleId: selectedRoleId,
                 userLevel: customLevel,
-                permission_level: customLevel >= 10 ? 0 : 1
+                permission_level: customLevel >= 10 ? 0 : 1,
+                password: await hashPassword(newPassword)
             };
 
-            if (newPassword) {
-                userToSave.password = await hashPassword(newPassword);
-            }
-            
             await saveStaffUser(userToSave);
 
             if (autoSyncOrgOnSave && orgNodes.length > 0) {
                 await syncOrgNodeFromStaffChange(userToSave, roles).catch(() => false);
             }
             emitAccessControlUpdated();
-
-            recordUserActivity(`ذخیره اطلاعات و سطح دسترسی کاربر ${username}`);
-            
-            showToast(
-                autoSyncOrgOnSave && orgNodes.length > 0
-                    ? 'اطلاعات کاربر ذخیره و با چارت سازمانی همگام‌سازی شد'
-                    : 'اطلاعات و سطح کاربری با موفقیت ذخیره شد',
-                'success'
-            );
+            recordUserActivity(`ایجاد کاربر جدید ${username}`);
+            showToast('کاربر جدید با موفقیت ایجاد شد.', 'success');
             setIsModalOpen(false);
             fetchData();
         } catch (err) {
@@ -1093,21 +1161,30 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
                                                 </td>
                                                 <td className="px-4 py-3 text-slate-500">{getRelativeTimeAgo(activityStr)}</td>
                                                 <td className="px-4 py-3">
-                                                    <div className="flex items-center justify-center gap-1.5">
+                                                    <div className="flex items-center justify-center gap-1">
                                                         <button
-                                                            onClick={() => handleOpenResetPassword(user)}
-                                                            className="px-2.5 py-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 rounded-lg border border-amber-200 dark:border-amber-800 flex items-center gap-1"
-                                                            title="ریست رمز عبور و تعریف رمز جدید"
+                                                            onClick={() => handleEditUser(user, 'profile')}
+                                                            className="px-2 py-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-1"
+                                                            title="ویرایش مشخصات فردی (جدا از دسترسی و رمز)"
                                                         >
-                                                            <KeyRound className="w-3.5 h-3.5" />
-                                                            <span>ریست رمز</span>
+                                                            <User className="w-3.5 h-3.5" />
+                                                            <span>مشخصات</span>
                                                         </button>
                                                         <button
-                                                            onClick={() => handleEditUser(user)}
-                                                            className="px-2.5 py-1.5 text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg border border-sky-200 dark:border-sky-800/60 flex items-center gap-1"
+                                                            onClick={() => handleEditUser(user, 'access')}
+                                                            className="px-2 py-1.5 text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg border border-sky-200 dark:border-sky-800/60 flex items-center gap-1"
+                                                            title="ویرایش سطح دسترسی و نقش (جدا از مشخصات و رمز)"
                                                         >
-                                                            <Edit className="w-3.5 h-3.5" />
-                                                            <span>ویرایش</span>
+                                                            <Layers className="w-3.5 h-3.5" />
+                                                            <span>دسترسی</span>
+                                                        </button>
+                                                        <button
+                                                            onClick={() => handleOpenResetPassword(user)}
+                                                            className="px-2 py-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 rounded-lg border border-amber-200 dark:border-amber-800 flex items-center gap-1"
+                                                            title="تغییر / ریست رمز عبور (جدا از مشخصات و دسترسی)"
+                                                        >
+                                                            <KeyRound className="w-3.5 h-3.5" />
+                                                            <span>رمز</span>
                                                         </button>
                                                         {user.role !== 'ADMIN' && (
                                                             <button
@@ -1285,22 +1362,30 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
                                         <span className="text-[11px] text-slate-400 font-mono">
                                             ID: {user.id}
                                         </span>
-                                        <div className="flex items-center gap-1.5">
+                                        <div className="flex items-center gap-1">
                                             <button 
-                                                onClick={() => handleOpenResetPassword(user)} 
-                                                className="px-2.5 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 rounded-xl transition-colors flex items-center gap-1 border border-amber-200 dark:border-amber-800"
-                                                title="ریست رمز عبور و تعریف رمز جدید"
+                                                onClick={() => handleEditUser(user, 'profile')} 
+                                                className="px-2 py-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition-colors flex items-center gap-1 border border-emerald-200 dark:border-emerald-800/60"
+                                                title="ویرایش مشخصات فردی"
                                             >
-                                                <KeyRound className="w-3.5 h-3.5" />
-                                                <span>ریست رمز</span>
+                                                <User className="w-3.5 h-3.5" />
+                                                <span>مشخصات</span>
                                             </button>
                                             <button 
-                                                onClick={() => handleEditUser(user)} 
-                                                className="px-2.5 py-1.5 text-xs font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors flex items-center gap-1 border border-sky-200 dark:border-sky-800/60"
-                                                title="ویرایش کاربر و سطح دسترسی"
+                                                onClick={() => handleEditUser(user, 'access')} 
+                                                className="px-2 py-1.5 text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-xl transition-colors flex items-center gap-1 border border-sky-200 dark:border-sky-800/60"
+                                                title="ویرایش سطح دسترسی"
                                             >
-                                                <Edit className="w-3.5 h-3.5" />
+                                                <Layers className="w-3.5 h-3.5" />
                                                 <span>دسترسی</span>
+                                            </button>
+                                            <button 
+                                                onClick={() => handleOpenResetPassword(user)} 
+                                                className="px-2 py-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 rounded-xl transition-colors flex items-center gap-1 border border-amber-200 dark:border-amber-800"
+                                                title="تغییر / ریست رمز عبور"
+                                            >
+                                                <KeyRound className="w-3.5 h-3.5" />
+                                                <span>رمز</span>
                                             </button>
                                             {user.role !== 'ADMIN' && (
                                                 <button 
@@ -1520,6 +1605,11 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
                                                     }`}>
                                                         {isPending ? 'در انتظار رسیدگی' : 'انجام شده'}
                                                     </span>
+                                                    {Boolean(req.adminNotifiedBale) && (
+                                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                                            اطلاع به مدیر در بله
+                                                        </span>
+                                                    )}
                                                 </div>
                                                 <p className="text-xs font-mono text-slate-500 mt-0.5" dir="ltr">
                                                     @{req.username} • {req.trackingCode}
@@ -1891,9 +1981,17 @@ const AccessControlPage: React.FC<AccessControlPageProps> = ({ onNavigateToOrgCh
                                     <button 
                                         type="submit" 
                                         disabled={isSaving} 
-                                        className="px-7 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md shadow-emerald-600/20 text-xs flex items-center justify-center min-w-[130px]"
+                                        className="px-7 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-md shadow-emerald-600/20 text-xs flex items-center justify-center min-w-[160px]"
                                     >
-                                        {isSaving ? <Spinner /> : 'ذخیره تغییرات'}
+                                        {isSaving ? <Spinner /> : (
+                                            typeof currentUser.id === 'number'
+                                                ? modalTab === 'profile'
+                                                    ? 'ذخیره مشخصات فردی'
+                                                    : modalTab === 'access'
+                                                    ? 'ذخیره سطح دسترسی'
+                                                    : 'ثبت رمز عبور جدید'
+                                                : 'ایجاد کاربر جدید'
+                                        )}
                                     </button>
                                 </footer>
                             </form>
