@@ -45,6 +45,8 @@ import {
 } from '../types';
 import OfflineStatusBanner from '../components/OfflineStatusBanner';
 import PublicCarDetailModal from '../components/public/PublicCarDetailModal';
+import RichDescription from '../components/RichDescription';
+import { descriptionHasTable } from '../utils/conditionDescription';
 import Spinner from '../components/Spinner';
 import {
     Boxes,
@@ -220,6 +222,9 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [scrapedPrices, setScrapedPrices] = useState<ScrapedCarPrice[]>([]);
 
     const [loading, setLoading] = useState(true);
+    const [pricesLoading, setPricesLoading] = useState(false);
+    const [catalogLoading, setCatalogLoading] = useState(false);
+    const [dealershipLoading, setDealershipLoading] = useState(false);
     const [isRevalidating, setIsRevalidating] = useState(false);
     const [refreshingCatalog, setRefreshingCatalog] = useState(false);
     const [clearingCache, setClearingCache] = useState(false);
@@ -228,6 +233,12 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [catalogFromCache, setCatalogFromCache] = useState(false);
     const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
     const hasHydratedRef = useRef(false);
+    const dealershipLoadedRef = useRef(false);
+    const catalogLoadedRef = useRef(false);
+    const pricesLoadedRef = useRef(false);
+    const loadingPricesRef = useRef(false);
+    const loadingCatalogRef = useRef(false);
+    const loadingDealershipRef = useRef(false);
 
     // Filters
     const [inventorySearch, setInventorySearch] = useState('');
@@ -256,117 +267,232 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         setPriceVisibleLimit(40);
     }, [deferredPriceSearch, priceBrandFilter, priceSection]);
 
-    const loadAllData = useCallback(async (isInitial = false) => {
-        if (isInitial) {
-            setLoading(true);
+    const persistSnapshotPatch = useCallback(
+        async (patch: Partial<{
+            dealership: Partial<DealershipInfo>;
+            conditions: CarSaleCondition[];
+            cars: Car[];
+            carPrices: CarPrice[];
+            priceStats: CarPriceStats[];
+            scrapedPrices: ScrapedCarPrice[];
+        }>) => {
             try {
-                const cached = await loadPublicWebsiteSnapshot();
-                if (cached) {
-                    setDealership(cached.dealership);
-                    setConditions(cached.conditions);
-                    setCars(cached.cars);
-                    setCarPrices(cached.carPrices);
-                    setPriceStats(cached.priceStats);
-                    setScrapedPrices(cached.scrapedPrices);
-                    setCatalogCacheTime(cached.updatedAtMs);
-                    setSnapshotUpdatedAtMs(cached.updatedAtMs);
-                    setCatalogFromCache(typeof navigator !== 'undefined' ? !navigator.onLine : false);
-                    hasHydratedRef.current = true;
-                    // Paint cached content immediately without blocking behind a spinner
-                    setLoading(false);
-                    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-                        notifyOfflineCacheUsed('__public_website_snapshot_v1__', cached.updatedAtMs);
+                const existing = await loadPublicWebsiteSnapshot();
+                const savedAt = await savePublicWebsiteSnapshot({
+                    dealership: patch.dealership ?? existing?.dealership ?? {},
+                    conditions: patch.conditions ?? existing?.conditions ?? [],
+                    cars: patch.cars ?? existing?.cars ?? [],
+                    carPrices: patch.carPrices ?? existing?.carPrices ?? [],
+                    priceStats: patch.priceStats ?? existing?.priceStats ?? [],
+                    scrapedPrices: patch.scrapedPrices ?? existing?.scrapedPrices ?? [],
+                });
+                setSnapshotUpdatedAtMs(savedAt);
+            } catch {
+                // Non-critical cache write failure
+            }
+        },
+        []
+    );
+
+    // Ultra-fast initial load: fetches ONLY public sales conditions (بخشنامه فروش)
+    const loadConditionsOnly = useCallback(
+        async (isInitial = false) => {
+            if (isInitial) {
+                setLoading(true);
+                try {
+                    const cached = await loadPublicWebsiteSnapshot();
+                    if (cached) {
+                        if (cached.conditions?.length) {
+                            setConditions(cached.conditions);
+                        }
+                        // Hydrate lightweight cached dealership name/logo for header only (no network request!)
+                        if (cached.dealership && Object.keys(cached.dealership).length > 0) {
+                            setDealership(cached.dealership);
+                        }
+                        setSnapshotUpdatedAtMs(cached.updatedAtMs);
+                        hasHydratedRef.current = true;
+                        setLoading(false);
+                        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                            notifyOfflineCacheUsed('__public_website_snapshot_v1__', cached.updatedAtMs);
+                            return;
+                        }
+                    }
+                } catch {
+                    // Proceed straight to network
+                }
+            }
+
+            setIsRevalidating(true);
+            try {
+                const list = await getPublicConditions();
+                const nextConditions = Array.isArray(list) ? list : [];
+                setConditions(nextConditions);
+                hasHydratedRef.current = true;
+                void persistSnapshotPatch({ conditions: nextConditions });
+            } catch {
+                // Keep cached conditions visible if network briefly fails
+            } finally {
+                setIsRevalidating(false);
+                setLoading(false);
+            }
+        },
+        [persistSnapshotPatch]
+    );
+
+    const ensureDealershipLoaded = useCallback(
+        async (force = false) => {
+            if (!force && (dealershipLoadedRef.current || loadingDealershipRef.current)) return;
+            loadingDealershipRef.current = true;
+            setDealershipLoading(true);
+            try {
+                if (!force) {
+                    const cached = await loadPublicWebsiteSnapshot();
+                    if (cached?.dealership && Object.keys(cached.dealership).length > 0) {
+                        setDealership(cached.dealership);
                     }
                 }
+                const info = await getPublicDealershipInfo();
+                if (info && Object.keys(info).length > 0) {
+                    setDealership(info);
+                    dealershipLoadedRef.current = true;
+                    void persistSnapshotPatch({ dealership: info });
+                }
             } catch {
-                // Ignore IndexedDB read errors and proceed to network
+                // Keep cached dealership info
+            } finally {
+                loadingDealershipRef.current = false;
+                setDealershipLoading(false);
             }
-        }
+        },
+        [persistSnapshotPatch]
+    );
 
-        setIsRevalidating(true);
-        // Load in two gentle stages to avoid a 6-way concurrent burst against MySQL on initial page load
-        const [
-            dealershipRes,
-            conditionsRes,
-            catalogRes,
-        ] = await Promise.allSettled([
-            getPublicDealershipInfo(),
-            getPublicConditions(),
-            getCarCatalogWithCacheInfo(false),
-        ]);
+    const ensureCatalogLoaded = useCallback(
+        async (force = false) => {
+            if (!force && (catalogLoadedRef.current || loadingCatalogRef.current)) return;
+            loadingCatalogRef.current = true;
+            setCatalogLoading(true);
+            try {
+                if (!force) {
+                    const cached = await loadPublicWebsiteSnapshot();
+                    if (cached?.cars?.length) {
+                        setCars(cached.cars);
+                        setCatalogCacheTime(cached.updatedAtMs);
+                        setCatalogFromCache(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+                    }
+                }
+                const res = await getCarCatalogWithCacheInfo(force);
+                const nextCars = res.cars || [];
+                setCars(nextCars);
+                setCatalogCacheTime(res.updatedAtMs);
+                setCatalogFromCache(res.fromCache);
+                catalogLoadedRef.current = true;
+                void persistSnapshotPatch({ cars: nextCars });
+            } catch {
+                // Keep cached catalog visible
+            } finally {
+                loadingCatalogRef.current = false;
+                setCatalogLoading(false);
+            }
+        },
+        [persistSnapshotPatch]
+    );
 
-        const [
-            pricesRes,
-            statsRes,
-            scrapedRes,
-        ] = await Promise.allSettled([
-            getPublicCarPrices(),
-            getCarPriceStats(),
-            getScrapedCarPrices(),
-        ]);
+    const ensurePricesLoaded = useCallback(
+        async (force = false) => {
+            if (!force && (pricesLoadedRef.current || loadingPricesRef.current)) return;
+            loadingPricesRef.current = true;
+            setPricesLoading(true);
+            try {
+                if (!force) {
+                    const cached = await loadPublicWebsiteSnapshot();
+                    if (cached) {
+                        if (cached.carPrices?.length) setCarPrices(cached.carPrices);
+                        if (cached.priceStats?.length) setPriceStats(cached.priceStats);
+                        if (cached.scrapedPrices?.length) setScrapedPrices(cached.scrapedPrices);
+                    }
+                }
+                const [pricesRes, statsRes, scrapedRes] = await Promise.allSettled([
+                    getPublicCarPrices(),
+                    getCarPriceStats(),
+                    getScrapedCarPrices(),
+                ]);
+                const patch: {
+                    carPrices?: CarPrice[];
+                    priceStats?: CarPriceStats[];
+                    scrapedPrices?: ScrapedCarPrice[];
+                } = {};
+                if (pricesRes.status === 'fulfilled') {
+                    patch.carPrices = pricesRes.value || [];
+                    setCarPrices(patch.carPrices);
+                }
+                if (statsRes.status === 'fulfilled') {
+                    patch.priceStats = statsRes.value || [];
+                    setPriceStats(patch.priceStats);
+                }
+                if (scrapedRes.status === 'fulfilled') {
+                    patch.scrapedPrices = scrapedRes.value || [];
+                    setScrapedPrices(patch.scrapedPrices);
+                }
+                if (Object.keys(patch).length > 0) {
+                    pricesLoadedRef.current = true;
+                    void persistSnapshotPatch(patch);
+                }
+            } finally {
+                loadingPricesRef.current = false;
+                setPricesLoading(false);
+            }
+        },
+        [persistSnapshotPatch]
+    );
 
-        let nextDealership: Partial<DealershipInfo> | null = null;
-        let nextConditions: CarSaleCondition[] | null = null;
-        let nextCars: Car[] | null = null;
-        let nextCarPrices: CarPrice[] | null = null;
-        let nextPriceStats: CarPriceStats[] | null = null;
-        let nextScrapedPrices: ScrapedCarPrice[] | null = null;
-        let anySuccess = false;
-
-        if (dealershipRes.status === 'fulfilled' && Object.keys(dealershipRes.value || {}).length > 0) {
-            nextDealership = dealershipRes.value;
-            setDealership(dealershipRes.value);
-            anySuccess = true;
-        }
-        if (conditionsRes.status === 'fulfilled') {
-            nextConditions = conditionsRes.value || [];
-            setConditions(nextConditions);
-            anySuccess = true;
-        }
-        if (catalogRes.status === 'fulfilled') {
-            nextCars = catalogRes.value.cars || [];
-            setCars(nextCars);
-            setCatalogCacheTime(catalogRes.value.updatedAtMs);
-            setCatalogFromCache(catalogRes.value.fromCache);
-            anySuccess = true;
-        }
-        if (pricesRes.status === 'fulfilled') {
-            nextCarPrices = pricesRes.value || [];
-            setCarPrices(nextCarPrices);
-            anySuccess = true;
-        }
-        if (statsRes.status === 'fulfilled') {
-            nextPriceStats = statsRes.value || [];
-            setPriceStats(nextPriceStats);
-            anySuccess = true;
-        }
-        if (scrapedRes.status === 'fulfilled') {
-            nextScrapedPrices = scrapedRes.value || [];
-            setScrapedPrices(nextScrapedPrices);
-            anySuccess = true;
-        }
-
-        if (anySuccess) {
-            const existing = await loadPublicWebsiteSnapshot();
-            const savedAt = await savePublicWebsiteSnapshot({
-                dealership: nextDealership ?? existing?.dealership ?? {},
-                conditions: nextConditions ?? existing?.conditions ?? [],
-                cars: nextCars ?? existing?.cars ?? [],
-                carPrices: nextCarPrices ?? existing?.carPrices ?? [],
-                priceStats: nextPriceStats ?? existing?.priceStats ?? [],
-                scrapedPrices: nextScrapedPrices ?? existing?.scrapedPrices ?? [],
-            });
-            setSnapshotUpdatedAtMs(savedAt);
-            hasHydratedRef.current = true;
-        }
-
-        setIsRevalidating(false);
-        setLoading(false);
-    }, []);
+    const loadAllData = useCallback(
+        async (isInitial = false) => {
+            if (isInitial) {
+                await loadConditionsOnly(true);
+                return;
+            }
+            // Refresh ONLY the section the user is currently viewing
+            if (activeTab === 'prices') {
+                await ensurePricesLoaded(true);
+            } else if (activeTab === 'catalog') {
+                await ensureCatalogLoaded(true);
+            } else if (activeTab === 'contact') {
+                await ensureDealershipLoaded(true);
+            } else {
+                await loadConditionsOnly(false);
+            }
+        },
+        [activeTab, loadConditionsOnly, ensurePricesLoaded, ensureCatalogLoaded, ensureDealershipLoaded]
+    );
 
     useEffect(() => {
-        void loadAllData(true);
-    }, [loadAllData]);
+        void loadConditionsOnly(true);
+    }, [loadConditionsOnly]);
+
+    // Trigger lazy loads strictly when user opens another section
+    useEffect(() => {
+        if (activeTab === 'prices') {
+            void ensurePricesLoaded(false);
+        } else if (activeTab === 'catalog') {
+            void ensureCatalogLoaded(false);
+        } else if (activeTab === 'contact') {
+            void ensureDealershipLoaded(false);
+        }
+    }, [activeTab, ensurePricesLoaded, ensureCatalogLoaded, ensureDealershipLoaded]);
+
+    // If URL has ?catalog=..., immediately lazy-load catalog for the deep-link
+    useEffect(() => {
+        try {
+            const param = new URLSearchParams(window.location.search).get('catalog');
+            if (param && param.trim()) {
+                setActiveTab('catalog');
+                void ensureCatalogLoaded(false);
+            }
+        } catch {
+            // Ignore malformed URLs
+        }
+    }, [ensureCatalogLoaded]);
 
     useEffect(() => {
         const handleRefresh = () => {
@@ -457,15 +583,16 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
             .filter(Boolean);
     }, [dealership.competitive_advantages]);
 
-    // Unified AutoLead live price pipeline (identical to CarPricesPage)
+    // Unified AutoLead live price pipeline (computed ONLY when user opens Prices tab)
     const effectiveScrapedPrices = useMemo(() => {
+        if (activeTab !== 'prices' && scrapedPrices.length === 0) return [];
         void liveSyncTick;
         return mergeApiAndLiveSourcePrices(scrapedPrices, getEffectiveLiveSourcePrices());
-    }, [scrapedPrices, liveSyncTick]);
+    }, [activeTab, scrapedPrices, liveSyncTick]);
 
     const mergedMarketBoard = useMemo(
-        () => mergeSimilarCarPrices(effectiveScrapedPrices),
-        [effectiveScrapedPrices]
+        () => (activeTab === 'prices' && effectiveScrapedPrices.length > 0 ? mergeSimilarCarPrices(effectiveScrapedPrices) : []),
+        [activeTab, effectiveScrapedPrices]
     );
 
     // Pre-normalized indexes so row/card lookups never re-run regex normalizeFa() on every render
@@ -636,18 +763,20 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
 
     const displayCars = useMemo(
         () =>
-            sortByBrandPriority(
-                mergeWithOfficialKermanMotorCars(cars),
-                (c) => c.name,
-                (c) => c.brand
-            ),
-        [cars]
+            activeTab === 'catalog' || cars.length > 0
+                ? sortByBrandPriority(
+                      mergeWithOfficialKermanMotorCars(cars),
+                      (c) => c.name,
+                      (c) => c.brand
+                  )
+                : [],
+        [activeTab, cars]
     );
 
     useEffect(() => {
-        if (displayCars.length === 0) return;
+        if (activeTab !== 'catalog' || displayCars.length === 0) return;
         void warmCatalogImagesCache(displayCars.map((c) => c.main_image_url).filter(Boolean));
-    }, [displayCars]);
+    }, [activeTab, displayCars]);
 
     // Auto-open shared catalog deep-link (?catalog=<slug|id|name>)
     useEffect(() => {
@@ -942,12 +1071,16 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                 className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
                             >
                                 <FileText className="w-3.5 h-3.5" />
-                                {isExpanded ? 'بستن توضیحات بخشنامه' : 'مشاهده جزئیات بخشنامه'}
+                                {isExpanded
+                                    ? 'بستن توضیحات بخشنامه'
+                                    : descriptionHasTable(item.descriptions)
+                                    ? 'مشاهده جدول و جزئیات بخشنامه'
+                                    : 'مشاهده جزئیات بخشنامه'}
                             </button>
                             {isExpanded && (
-                                <pre className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-[10px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap font-sans overflow-x-auto max-h-48">
-                                    {item.descriptions}
-                                </pre>
+                                <div className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 overflow-x-auto max-h-64">
+                                    <RichDescription content={item.descriptions} compact />
+                                </div>
                             )}
                         </div>
                     )}
@@ -1194,7 +1327,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                     <div className="flex flex-col items-center justify-center py-24 gap-3">
                         <Spinner />
                         <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                            در حال بارگذاری موجودی، قیمت‌ها و کاتالوگ خودروها...
+                            در حال بارگذاری لیست موجودی بخشنامه‌های فروش...
                         </p>
                     </div>
                 ) : (
@@ -1249,7 +1382,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                         </div>
                                         <button
                                             type="button"
-                                            onClick={() => void loadAllData(false)}
+                                            onClick={() => void loadConditionsOnly(false)}
                                             disabled={isRevalidating}
                                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition disabled:opacity-60"
                                         >
@@ -1381,12 +1514,10 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                                                     {isExpanded && item.descriptions && (
                                                                         <tr className="bg-slate-50/80 dark:bg-slate-800/40">
                                                                             <td colSpan={8} className="px-4 py-3">
-                                                                                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1">
-                                                                                    متن و جزئیات بخشنامه ({item.car_model}):
+                                                                                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1.5">
+                                                                                    متن و جدول بخشنامه ({item.car_model}):
                                                                                 </div>
-                                                                                <pre className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap font-sans overflow-x-auto">
-                                                                                    {item.descriptions}
-                                                                                </pre>
+                                                                                <RichDescription content={item.descriptions} compact />
                                                                             </td>
                                                                         </tr>
                                                                     )}
@@ -1408,9 +1539,15 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                             </div>
                         )}
 
-                        {/* PRICES TAB */}
+                        {/* PRICES TAB (Lazy loaded on demand) */}
                         {activeTab === 'prices' && (
                             <div className="space-y-6">
+                                {pricesLoading && scrapedPrices.length === 0 && carPrices.length === 0 && priceStats.length === 0 && (
+                                    <div className="flex flex-col items-center justify-center py-12 gap-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                                        <Spinner />
+                                        <p className="text-xs font-semibold text-slate-500">در حال بارگذاری قیمت روز خودروها...</p>
+                                    </div>
+                                )}
                                 <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
                                     <div>
                                         <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2">
@@ -1750,9 +1887,15 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                             </div>
                         )}
 
-                        {/* CATALOG TAB */}
+                        {/* CATALOG TAB (Lazy loaded on demand) */}
                         {activeTab === 'catalog' && (
                             <div className="space-y-6">
+                                {catalogLoading && cars.length === 0 && (
+                                    <div className="flex flex-col items-center justify-center py-12 gap-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                                        <Spinner />
+                                        <p className="text-xs font-semibold text-slate-500">در حال بارگذاری کاتالوگ خودروها...</p>
+                                    </div>
+                                )}
                                 <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
                                     <div>
                                         <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2">
@@ -1825,9 +1968,15 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                             </div>
                         )}
 
-                        {/* CONTACT & WORK HOURS TAB */}
+                        {/* CONTACT & WORK HOURS TAB (Lazy loaded on demand) */}
                         {activeTab === 'contact' && (
                             <div className="space-y-6">
+                                {dealershipLoading && Object.keys(dealership).length === 0 && (
+                                    <div className="flex flex-col items-center justify-center py-12 gap-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                                        <Spinner />
+                                        <p className="text-xs font-semibold text-slate-500">در حال بارگذاری اطلاعات نمایندگی و تماس...</p>
+                                    </div>
+                                )}
                                 <div>
                                     <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2">
                                         <Phone className="w-6 h-6 text-sky-600" />

@@ -3,11 +3,14 @@ import type { CarSaleCondition } from '../types';
 import { CloseIcon } from './icons/CloseIcon';
 import { User, ClipboardCheck, Info, Sparkles, Clock, UserCheck, ShieldCheck } from 'lucide-react';
 import { formatConditionDateTime, getConditionDateInfo, resolveUserFullName } from '../services/api';
+import RichDescription from './RichDescription';
 
 interface ConditionViewModalProps {
     isOpen: boolean;
     onClose: () => void;
     condition: CarSaleCondition | null;
+    canSeeOwnerInfo?: boolean;
+    canSeePartnerNotes?: boolean;
 }
 
 const DetailItem: React.FC<{ label: string; value: React.ReactNode; className?: string }> = ({ label, value, className = '' }) => (
@@ -17,7 +20,13 @@ const DetailItem: React.FC<{ label: string; value: React.ReactNode; className?: 
     </div>
 );
 
-const ConditionViewModal: React.FC<ConditionViewModalProps> = ({ isOpen, onClose, condition }) => {
+const ConditionViewModal: React.FC<ConditionViewModalProps> = ({
+    isOpen,
+    onClose,
+    condition,
+    canSeeOwnerInfo = false,
+    canSeePartnerNotes = false,
+}) => {
     if (!isOpen || !condition) return null;
 
     const handlePrint = () => {
@@ -90,26 +99,59 @@ const ConditionViewModal: React.FC<ConditionViewModalProps> = ({ isOpen, onClose
                         </div>
                     )}
 
-                    {/* Integrated Owner Information Section */}
-                    {condition.owner_name && (
-                        <div className="p-4 rounded-xl border border-sky-150 dark:border-sky-900/40 bg-sky-50/40 dark:bg-sky-950/15 flex items-start gap-3">
-                            <User className="w-5 h-5 text-sky-500 shrink-0 mt-0.5" />
-                            <div>
-                                <h4 className="text-xs font-black text-sky-700 dark:text-sky-400 uppercase tracking-wider">اطلاعات مالک خودرو (CRM)</h4>
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1">
-                                    <p className="text-xs text-slate-700 dark:text-slate-300 font-bold">
-                                        نام کامل: <span className="text-slate-900 dark:text-white">{condition.owner_name}</span>
+                    {/* Integrated Owner Information & Free-Sale Legal Status Section (Sales Staff Only) */}
+                    {canSeeOwnerInfo && (condition.owner_name || condition.contract_status || condition.attorney_status || condition.owner_notes) && (
+                        <div className="p-4 rounded-xl border border-sky-200 dark:border-sky-900/50 bg-sky-50/50 dark:bg-sky-950/20 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                    <User className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
+                                    <h4 className="text-xs font-black text-sky-800 dark:text-sky-300">
+                                        اطلاعات مالک و وضعیت حقوقی فروش آزاد
+                                    </h4>
+                                </div>
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                                    فقط پرسنل فروش
+                                </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                                {condition.owner_name && (
+                                    <p className="text-slate-700 dark:text-slate-300 font-bold">
+                                        نام کامل مالک: <span className="text-slate-900 dark:text-white">{condition.owner_name}</span>
                                     </p>
-                                    <p className="text-xs text-slate-700 dark:text-slate-300 font-bold">
-                                        تلفن همراه: <span className="text-slate-900 dark:text-white font-mono">{condition.owner_phone || 'ثبت نشده'}</span>
+                                )}
+                                {condition.owner_phone && (
+                                    <p className="text-slate-700 dark:text-slate-300 font-bold">
+                                        تلفن همراه: <span className="text-slate-900 dark:text-white font-mono">{condition.owner_phone}</span>
                                     </p>
-                                    {condition.owner_id && (
-                                        <span className="text-[9px] bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 font-bold px-1.5 py-0.5 rounded-full">
-                                            شناسه CRM: {condition.owner_id}
-                                        </span>
+                                )}
+                                {condition.owner_id && (
+                                    <span className="text-[9px] bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 font-bold px-1.5 py-0.5 rounded-full">
+                                        شناسه CRM: {condition.owner_id}
+                                    </span>
+                                )}
+                            </div>
+                            {(condition.contract_status || condition.attorney_status) && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                    {condition.contract_status && (
+                                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-sky-100 dark:border-sky-900/40 text-xs">
+                                            <span className="text-[10px] text-slate-400 block">وضعیت قولنامه</span>
+                                            <span className="font-bold text-slate-800 dark:text-slate-100">{condition.contract_status}</span>
+                                        </div>
+                                    )}
+                                    {condition.attorney_status && (
+                                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-sky-100 dark:border-sky-900/40 text-xs">
+                                            <span className="text-[10px] text-slate-400 block">وضعیت وکالتنامه</span>
+                                            <span className="font-bold text-slate-800 dark:text-slate-100">{condition.attorney_status}</span>
+                                        </div>
                                     )}
                                 </div>
-                            </div>
+                            )}
+                            {condition.owner_notes && (
+                                <div className="p-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-sky-100 dark:border-sky-900/40 text-xs">
+                                    <span className="text-[10px] text-slate-400 block mb-1">توضیحات مالک</span>
+                                    <RichDescription content={condition.owner_notes} compact />
+                                </div>
+                            )}
                         </div>
                     )}
 
@@ -169,9 +211,21 @@ const ConditionViewModal: React.FC<ConditionViewModalProps> = ({ isOpen, onClose
                     </div>
                     
                     {condition.descriptions && (
-                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-700/30 border border-slate-100 dark:border-slate-700/30">
-                            <span className="text-xs text-slate-500 dark:text-slate-400">توضیحات</span>
-                            <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">{condition.descriptions}</p>
+                        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-700/30 border border-slate-200/80 dark:border-slate-700/50 space-y-1.5">
+                            <span className="text-xs font-bold text-slate-600 dark:text-slate-300 block">توضیحات بخشنامه</span>
+                            <RichDescription content={condition.descriptions} />
+                        </div>
+                    )}
+
+                    {canSeePartnerNotes && condition.partner_notes && (
+                        <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-black text-amber-800 dark:text-amber-300">توضیحات ویژه همکار</span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
+                                    فقط همکاران و پرسنل فروش
+                                </span>
+                            </div>
+                            <RichDescription content={condition.partner_notes} />
                         </div>
                     )}
                 </main>

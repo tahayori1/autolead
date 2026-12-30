@@ -914,8 +914,8 @@ const App: React.FC = () => {
                 {activeView === 'home' && <HomePage onNavigate={handleNavigate} loggedInUser={currentUser} />}
                 {activeView === 'ai-assistant' && <AiAssistantPage loggedInUser={currentUser} />}
                 {activeView === 'announcements' && <AnnouncementsHubPage loggedInUser={currentUser} />}
-                {activeView === 'conditions' && <ConditionsPage />}
-                {activeView === 'inventory' && <InventoryPage />}
+                {activeView === 'conditions' && <ConditionsPage loggedInUser={currentUser} />}
+                {activeView === 'inventory' && <InventoryPage loggedInUser={currentUser} />}
                 {activeView === 'users' && (
                     <UsersPage 
                         initialFilters={userPageInitialFilters} 

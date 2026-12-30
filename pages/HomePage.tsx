@@ -8,6 +8,9 @@ import type { ActiveView } from '../App';
 import { getConditions, getAnnouncements } from '../services/api';
 import type { CarSaleCondition, Announcement } from '../types';
 import AnnouncementViewModal from '../components/AnnouncementViewModal';
+import RichDescription from '../components/RichDescription';
+import { canViewPartnerNotes, canViewSalesOwnerInfo } from '../utils/conditionAccess';
+import { stripDescriptionToPlainText } from '../utils/conditionDescription';
 
 interface HomePageProps {
     onNavigate: (view: ActiveView) => void;
@@ -23,6 +26,8 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
     const [statusFilter, setStatusFilter] = useState<string>('all');
     const [viewingAnnouncement, setViewingAnnouncement] = useState<Announcement | null>(null);
     const [expandedConditionId, setExpandedConditionId] = useState<number | null>(null);
+    const canSeeOwnerInfo = canViewSalesOwnerInfo(loggedInUser);
+    const canSeePartnerNotes = canViewPartnerNotes(loggedInUser);
 
     const parseConditionPriceToman = (raw?: number | string | null): number => {
         if (raw === null || raw === undefined || raw === '') return 0;
@@ -105,7 +110,7 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
             const matchesQuery = !searchQuery.trim() || 
                 String(c.car_model || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
                 String(c.colors || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                String(c.descriptions || '').toLowerCase().includes(searchQuery.toLowerCase());
+                stripDescriptionToPlainText(c.descriptions).toLowerCase().includes(searchQuery.toLowerCase());
             
             const matchesStatus = statusFilter === 'all' || 
                 (statusFilter === 'available' && (c.status === 'موجود' || c.stock_quantity > 0)) ||
@@ -320,14 +325,41 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
                                         const isLeasing = /لیزینگ|اقساط|قسطی|پیش/.test(`${cond.sale_type || ''} ${cond.pay_type || ''}`);
                                         const updatedMs = getConditionUpdatedMs(cond);
                                         const isExpanded = expandedConditionId === cond.id;
+                                        const hasExpandable = Boolean(
+                                            cond.descriptions ||
+                                            (canSeePartnerNotes && cond.partner_notes) ||
+                                            (canSeeOwnerInfo && (cond.owner_name || cond.contract_status || cond.attorney_status || cond.owner_notes))
+                                        );
                                         return (
                                             <React.Fragment key={cond.id}>
                                                 <tr
-                                                    onClick={() => cond.descriptions ? setExpandedConditionId(isExpanded ? null : cond.id) : undefined}
-                                                    className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors ${cond.descriptions ? 'cursor-pointer' : ''}`}
+                                                    onClick={() => hasExpandable ? setExpandedConditionId(isExpanded ? null : cond.id) : undefined}
+                                                    className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors ${hasExpandable ? 'cursor-pointer' : ''}`}
                                                 >
                                                     <td className="p-4 font-black text-slate-800 dark:text-white">
-                                                        {cond.car_model || '—'}
+                                                        <div>{cond.car_model || '—'}</div>
+                                                        <div className="flex flex-wrap gap-1 mt-1 font-normal">
+                                                            {canSeeOwnerInfo && cond.owner_name && (
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 font-bold">
+                                                                    مالک: {cond.owner_name}
+                                                                </span>
+                                                            )}
+                                                            {canSeeOwnerInfo && cond.contract_status && (
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                                    قولنامه: {cond.contract_status}
+                                                                </span>
+                                                            )}
+                                                            {canSeeOwnerInfo && cond.attorney_status && (
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                                    وکالت: {cond.attorney_status}
+                                                                </span>
+                                                            )}
+                                                            {canSeePartnerNotes && cond.partner_notes && (
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 font-bold">
+                                                                    ویژه همکار
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                     </td>
                                                     <td className="p-4 font-mono text-slate-600 dark:text-slate-300">
                                                         {cond.model || '—'}
@@ -357,15 +389,37 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
                                                         {updatedMs > 0 ? formatFaDateTime(updatedMs) : '—'}
                                                     </td>
                                                 </tr>
-                                                {isExpanded && cond.descriptions && (
+                                                {isExpanded && hasExpandable && (
                                                     <tr className="bg-slate-50/80 dark:bg-slate-900/60">
-                                                        <td colSpan={8} className="p-4">
-                                                            <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1">
-                                                                جزئیات بخشنامه ({cond.car_model}):
-                                                            </div>
-                                                            <pre className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap font-sans overflow-x-auto">
-                                                                {cond.descriptions}
-                                                            </pre>
+                                                        <td colSpan={8} className="p-4 space-y-3">
+                                                            {canSeeOwnerInfo && (cond.owner_name || cond.contract_status || cond.attorney_status || cond.owner_notes) && (
+                                                                <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/50 space-y-1.5">
+                                                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                                                                        {cond.owner_name && <span className="font-black text-sky-800 dark:text-sky-300">مالک: {cond.owner_name}</span>}
+                                                                        {cond.owner_phone && <span className="font-mono text-slate-700 dark:text-slate-200">{cond.owner_phone}</span>}
+                                                                        {cond.contract_status && <span className="font-bold text-slate-700 dark:text-slate-200">قولنامه: {cond.contract_status}</span>}
+                                                                        {cond.attorney_status && <span className="font-bold text-slate-700 dark:text-slate-200">وکالتنامه: {cond.attorney_status}</span>}
+                                                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 font-bold">فقط پرسنل فروش</span>
+                                                                    </div>
+                                                                    {cond.owner_notes && <RichDescription content={cond.owner_notes} compact />}
+                                                                </div>
+                                                            )}
+                                                            {cond.descriptions && (
+                                                                <div>
+                                                                    <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1">
+                                                                        جزئیات بخشنامه ({cond.car_model}):
+                                                                    </div>
+                                                                    <RichDescription content={cond.descriptions} compact />
+                                                                </div>
+                                                            )}
+                                                            {canSeePartnerNotes && cond.partner_notes && (
+                                                                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/50">
+                                                                    <div className="text-[11px] font-black text-amber-800 dark:text-amber-300 mb-1">
+                                                                        توضیحات ویژه همکار:
+                                                                    </div>
+                                                                    <RichDescription content={cond.partner_notes} compact />
+                                                                </div>
+                                                            )}
                                                         </td>
                                                     </tr>
                                                 )}

@@ -29,6 +29,11 @@ import {
     Building
 } from 'lucide-react';
 import Spinner from './Spinner';
+import ConditionDescriptionEditor from './ConditionDescriptionEditor';
+import {
+    CONTRACT_STATUS_PRESETS,
+    ATTORNEY_STATUS_PRESETS,
+} from '../utils/conditionAccess';
 
 interface ConditionModalProps {
     isOpen: boolean;
@@ -37,6 +42,8 @@ interface ConditionModalProps {
     condition: CarSaleCondition | null;
     cars: Car[];
     onCarCreated?: (car: Car) => void;
+    canSeeOwnerInfo?: boolean;
+    canSeePartnerNotes?: boolean;
 }
 
 const AVAILABLE_COLORS = ['سفید', 'مشکی', 'خاکستری', 'نوک مدادی', 'آبی', 'قرمز', 'نقره ای', 'قهوه ای', 'تیتانیوم', 'سایر'];
@@ -111,7 +118,16 @@ const numberToPersianWords = (num: number): string => {
     return result.trim();
 };
 
-const ConditionModal: React.FC<ConditionModalProps> = ({ isOpen, onClose, onSave, condition, cars: initialCars, onCarCreated }) => {
+const ConditionModal: React.FC<ConditionModalProps> = ({
+    isOpen,
+    onClose,
+    onSave,
+    condition,
+    cars: initialCars,
+    onCarCreated,
+    canSeeOwnerInfo = true,
+    canSeePartnerNotes = true,
+}) => {
     const [carsList, setCarsList] = useState<Car[]>(initialCars);
     
     // Add car modal state (exact same modal as CarsPage)
@@ -129,11 +145,15 @@ const ConditionModal: React.FC<ConditionModalProps> = ({ isOpen, onClose, onSave
         delivery_time: 'فوری',
         initial_deposit: 600000000,
         descriptions: '',
+        partner_notes: '',
         is_public: true,
         stock_quantity: 0,
         owner_id: null,
         owner_name: null,
         owner_phone: null,
+        contract_status: '',
+        attorney_status: '',
+        owner_notes: '',
         expert_report_id: null,
         expert_report_title: null,
     };
@@ -355,23 +375,39 @@ const ConditionModal: React.FC<ConditionModalProps> = ({ isOpen, onClose, onSave
             }
         }
 
-        // Merge descriptions without duplicate location stamps
+        // Merge descriptions without duplicate location stamps (preserve HTML table formatting cleanly)
         if (detailSections.length > 0) {
             const newDetailsText = detailSections.join('\n');
             if (compiledDescriptions.trim()) {
-                // If compiledDescriptions doesn't already have these notes, append them
                 if (!compiledDescriptions.includes('محل نگهداری خودرو:')) {
-                    compiledDescriptions = `${compiledDescriptions.trim()}\n---\n${newDetailsText}`;
+                    if (/<table\b/i.test(compiledDescriptions)) {
+                        const htmlSuffix = detailSections
+                            .map((line) => `<p>${line.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`)
+                            .join('\n');
+                        compiledDescriptions = `${compiledDescriptions.trim()}\n${htmlSuffix}`;
+                    } else {
+                        compiledDescriptions = `${compiledDescriptions.trim()}\n---\n${newDetailsText}`;
+                    }
                 }
             } else {
                 compiledDescriptions = newDetailsText;
             }
         }
 
-        onSave({
+        const payload: Omit<CarSaleCondition, 'id'> = {
             ...formState,
-            descriptions: compiledDescriptions
-        });
+            descriptions: compiledDescriptions,
+            partner_notes: canSeePartnerNotes ? (formState.partner_notes || '') : undefined,
+        };
+        if (!canSeeOwnerInfo) {
+            delete payload.owner_id;
+            delete payload.owner_name;
+            delete payload.owner_phone;
+            delete payload.contract_status;
+            delete payload.attorney_status;
+            delete payload.owner_notes;
+        }
+        onSave(payload);
     };
 
     // Handler to create a new CRM User and select them as owner
@@ -1033,7 +1069,8 @@ const ConditionModal: React.FC<ConditionModalProps> = ({ isOpen, onClose, onSave
                         )}
                     </div>
 
-                    {/* ---------------- SECTION 5: Owner (Optional: Predefined / CRM) ---------------- */}
+                    {/* ---------------- SECTION 5: Owner (Optional: Predefined / CRM - Sales Staff Only) ---------------- */}
+                    {canSeeOwnerInfo && (
                     <div className="bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 rounded-2xl border border-slate-200/70 dark:border-slate-700/60 space-y-4">
                         <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2 text-xs font-black text-indigo-700 dark:text-indigo-400">
@@ -1215,27 +1252,133 @@ const ConditionModal: React.FC<ConditionModalProps> = ({ isOpen, onClose, onSave
                             </div>
                         )}
 
-                        {/* Selected Owner Badge */}
+                        {/* Selected Owner Badge & Free-Sale Legal Status (قولنامه / وکالتنامه / توضیحات مالک) */}
                         {formState.owner_name && (
-                            <div className="bg-emerald-50 dark:bg-emerald-950/20 p-3 rounded-xl border border-emerald-200 dark:border-emerald-900/40 flex items-center justify-between text-xs">
-                                <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                                    <span>مالک تعیین شده: <span className="underline">{formState.owner_name}</span> {formState.owner_phone ? `(${formState.owner_phone})` : ''}</span>
+                            <div className="space-y-3">
+                                <div className="bg-emerald-50 dark:bg-emerald-950/20 p-3 rounded-xl border border-emerald-200 dark:border-emerald-900/40 flex items-center justify-between text-xs">
+                                    <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
+                                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                                        <span>مالک تعیین شده: <span className="underline">{formState.owner_name}</span> {formState.owner_phone ? `(${formState.owner_phone})` : ''}</span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setFormState(prev => ({
+                                                ...prev,
+                                                owner_name: null,
+                                                owner_id: null,
+                                                owner_phone: null,
+                                                contract_status: '',
+                                                attorney_status: '',
+                                                owner_notes: '',
+                                            }));
+                                            setSelectedPredefinedOwner('');
+                                            setOwnerSearch('');
+                                        }}
+                                        className="text-xs text-slate-400 hover:text-red-500 font-bold"
+                                    >
+                                        حذف مالک
+                                    </button>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setFormState(prev => ({ ...prev, owner_name: null, owner_id: null, owner_phone: null }));
-                                        setSelectedPredefinedOwner('');
-                                        setOwnerSearch('');
-                                    }}
-                                    className="text-xs text-slate-400 hover:text-red-500 font-bold"
-                                >
-                                    حذف مالک
-                                </button>
+
+                                <div className="p-4 rounded-xl bg-sky-50/60 dark:bg-sky-950/20 border border-sky-200/80 dark:border-sky-800/50 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5 text-xs font-black text-sky-800 dark:text-sky-300">
+                                            <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                                            <span>وضعیت قولنامه، وکالتنامه و توضیحات مالک (آماده فروش آزاد)</span>
+                                        </div>
+                                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                                            محرمانه — فقط پرسنل فروش
+                                        </span>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                                وضعیت قولنامه
+                                            </label>
+                                            <select
+                                                value={
+                                                    CONTRACT_STATUS_PRESETS.includes((formState.contract_status || '') as any)
+                                                        ? (formState.contract_status || '')
+                                                        : formState.contract_status
+                                                        ? '__custom__'
+                                                        : ''
+                                                }
+                                                onChange={(e) => {
+                                                    if (e.target.value !== '__custom__') {
+                                                        handleChange('contract_status', e.target.value);
+                                                    }
+                                                }}
+                                                className="w-full px-3 py-2 text-xs font-bold border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 dark:text-white"
+                                            >
+                                                <option value="">-- انتخاب وضعیت قولنامه --</option>
+                                                {CONTRACT_STATUS_PRESETS.map((preset) => (
+                                                    <option key={preset} value={preset}>{preset}</option>
+                                                ))}
+                                                <option value="__custom__">سایر / متن دلخواه</option>
+                                            </select>
+                                            <input
+                                                type="text"
+                                                value={formState.contract_status || ''}
+                                                onChange={(e) => handleChange('contract_status', e.target.value)}
+                                                placeholder="یا وضعیت دلخواه قولنامه را بنویسید..."
+                                                className="w-full mt-1.5 px-3 py-1.5 text-[11px] border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 dark:text-white"
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                                وضعیت وکالتنامه
+                                            </label>
+                                            <select
+                                                value={
+                                                    ATTORNEY_STATUS_PRESETS.includes((formState.attorney_status || '') as any)
+                                                        ? (formState.attorney_status || '')
+                                                        : formState.attorney_status
+                                                        ? '__custom__'
+                                                        : ''
+                                                }
+                                                onChange={(e) => {
+                                                    if (e.target.value !== '__custom__') {
+                                                        handleChange('attorney_status', e.target.value);
+                                                    }
+                                                }}
+                                                className="w-full px-3 py-2 text-xs font-bold border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 dark:text-white"
+                                            >
+                                                <option value="">-- انتخاب وضعیت وکالتنامه --</option>
+                                                {ATTORNEY_STATUS_PRESETS.map((preset) => (
+                                                    <option key={preset} value={preset}>{preset}</option>
+                                                ))}
+                                                <option value="__custom__">سایر / متن دلخواه</option>
+                                            </select>
+                                            <input
+                                                type="text"
+                                                value={formState.attorney_status || ''}
+                                                onChange={(e) => handleChange('attorney_status', e.target.value)}
+                                                placeholder="مثلاً: وکالت فروش تا پایان دی‌ماه..."
+                                                className="w-full mt-1.5 px-3 py-1.5 text-[11px] border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 dark:text-white"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                            توضیحات مالک
+                                        </label>
+                                        <textarea
+                                            rows={2}
+                                            value={formState.owner_notes || ''}
+                                            onChange={(e) => handleChange('owner_notes', e.target.value)}
+                                            placeholder="توضیحات تکمیلی درباره شرایط مالک، تاریخ و دفترخانه وکالتنامه، هماهنگی تسویه یا تحویل..."
+                                            className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 dark:text-white leading-relaxed"
+                                        />
+                                    </div>
+                                </div>
                             </div>
                         )}
                     </div>
+                    )}
 
                     {/* ---------------- SECTION 6: Stock & Visibility & Notes ---------------- */}
                     <div className="bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 rounded-2xl border border-slate-200/70 dark:border-slate-700/60 space-y-4">
@@ -1306,19 +1449,30 @@ const ConditionModal: React.FC<ConditionModalProps> = ({ isOpen, onClose, onSave
                             </div>
                         </div>
 
-                        {/* General Descriptions */}
-                        <div>
-                            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                                توضیحات و شرایط تکمیلی بخشنامه فروش
-                            </label>
-                            <textarea 
-                                rows={3} 
-                                value={formState.descriptions || ''} 
-                                onChange={(e) => handleChange('descriptions', e.target.value)}
-                                placeholder="توضیحات و شرایط تکمیلی را وارد کنید (اطلاعات اقساط، پیش‌فروش و محل نگهداری نیز به صورت خودکار ثبت خواهند شد)..."
-                                className="w-full px-3.5 py-2.5 text-xs border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 dark:text-white leading-relaxed" 
+                        {/* General Descriptions with Email/Clipboard Table Paste */}
+                        <ConditionDescriptionEditor
+                            label="توضیحات و شرایط تکمیلی بخشنامه فروش (عمومی)"
+                            value={formState.descriptions || ''}
+                            onChange={(val) => handleChange('descriptions', val)}
+                            rows={4}
+                            accent="indigo"
+                            placeholder="متن یا جدول را مستقیم از ایمیل، اکسل یا کلیپبورد اینجا Paste کنید..."
+                            helperText="اگر اطلاعات را به صورت جدول از ایمیل یا اکسل کپی کنید، ساختار جدول حفظ می‌شود و فونت‌ها، رنگ‌ها و استایل‌های اضافه خودکار حذف می‌شوند."
+                        />
+
+                        {/* Partner-Only Notes */}
+                        {canSeePartnerNotes && (
+                            <ConditionDescriptionEditor
+                                label="توضیحات ویژه همکار"
+                                badgeText="فقط همکاران و پرسنل فروش"
+                                value={formState.partner_notes || ''}
+                                onChange={(val) => handleChange('partner_notes', val)}
+                                rows={3}
+                                accent="amber"
+                                placeholder="توضیحات محرمانه همکاری، کمیسیون همکاری، شرایط تسویه همکار یا جدول نرخ‌های ویژه همکار..."
+                                helperText="این بخش برای مشتریان عادی و وب‌سایت عمومی ارسال و نمایش داده نمی‌شود و فقط برای همکاران و پرسنل فروش قابل مشاهده است."
                             />
-                        </div>
+                        )}
                     </div>
 
                     {/* Actions Footer */}

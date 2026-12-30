@@ -100,11 +100,15 @@ export interface CarSaleCondition {
     delivery_time: string; // e.g., '30 روز کاری'
     initial_deposit: number;
     descriptions?: string;
+    partner_notes?: string | null;
     is_public: boolean;
     stock_quantity: number;
     owner_id?: number | null;
     owner_name?: string | null;
     owner_phone?: string | null;
+    contract_status?: string | null;
+    attorney_status?: string | null;
+    owner_notes?: string | null;
     expert_report_id?: number | null;
     expert_report_title?: string | null;
     created_by?: string | null;

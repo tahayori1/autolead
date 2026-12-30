@@ -3,10 +3,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
     getConditions, 
     updateCondition, 
-    getCars 
+    getCars,
+    getMyProfile
 } from '../services/api';
 import { ConditionStatus, SaleType, PayType } from '../types';
-import type { CarSaleCondition, Car } from '../types';
+import type { CarSaleCondition, Car, MyProfile } from '../types';
+import RichDescription from '../components/RichDescription';
+import { canViewPartnerNotes, canViewSalesOwnerInfo } from '../utils/conditionAccess';
+import { stripDescriptionToPlainText, getDescriptionPreview, descriptionHasTable } from '../utils/conditionDescription';
 import Spinner from '../components/Spinner';
 import Toast from '../components/Toast';
 import PersianDatePicker from '../components/PersianDatePicker';
@@ -48,12 +52,29 @@ const DEFAULT_DEALERSHIP_FOOTER = `☎️تماس بگیرید:
 📌 آدرس نمایندگی ۲۶۰۶:
  شیراز، چهارراه بنفشه، نرسیده به فلکه هنگ، روبروی کوچه ۱۸`;
 
-const InventoryPage: React.FC = () => {
+interface InventoryPageProps {
+    loggedInUser?: MyProfile | null;
+}
+
+const InventoryPage: React.FC<InventoryPageProps> = ({ loggedInUser = null }) => {
     const [conditions, setConditions] = useState<CarSaleCondition[]>([]);
     const [cars, setCars] = useState<Car[]>([]);
+    const [profile, setProfile] = useState<MyProfile | null>(loggedInUser);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
     const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+    const [expandedDetailId, setExpandedDetailId] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (loggedInUser) {
+            setProfile(loggedInUser);
+        } else {
+            getMyProfile().then((p) => setProfile(p && 'username' in p ? (p as MyProfile) : null)).catch(() => {});
+        }
+    }, [loggedInUser]);
+
+    const canSeeOwnerInfo = canViewSalesOwnerInfo(profile);
+    const canSeePartnerNotes = canViewPartnerNotes(profile);
 
     // Tab state - Default to Warehouse and Showroom inventory
     const [activeTab, setActiveTab] = useState<ActiveTab>('warehouse');
@@ -214,7 +235,8 @@ const InventoryPage: React.FC = () => {
         const term = (searchTerm || '').toLowerCase();
         const filtered = conditions.filter(c => {
             const matchesSearch = (c?.car_model || '').toLowerCase().includes(term) ||
-                                 (c?.descriptions && c.descriptions.toLowerCase().includes(term));
+                                 (c?.descriptions && stripDescriptionToPlainText(c.descriptions).toLowerCase().includes(term)) ||
+                                 (activeTab !== 'customer' && canSeePartnerNotes && c?.partner_notes && stripDescriptionToPlainText(c.partner_notes).toLowerCase().includes(term));
             
             // Status condition (Strictly available by default)
             let matchesStatus = true;
@@ -1022,19 +1044,47 @@ const InventoryPage: React.FC = () => {
                                                         const isHigh = (condition.stock_quantity || 0) >= 3 && isAvailable;
 
                                                         return (
+                                                            <React.Fragment key={condition.id}>
                                                             <tr 
-                                                                key={condition.id} 
                                                                 className="hover:bg-slate-50/70 dark:hover:bg-slate-900/30 transition-colors"
                                                             >
                                                                 {/* ID & Description */}
                                                                 <td className="p-3">
-                                                                    <div className="space-y-0.5">
-                                                                        <div className="font-mono font-bold text-slate-500 text-[11px]">
-                                                                            #{condition.id}
+                                                                    <div className="space-y-1">
+                                                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                                                            <span className="font-mono font-bold text-slate-500 text-[11px]">
+                                                                                #{condition.id}
+                                                                            </span>
+                                                                            {(condition.descriptions || (activeTab !== 'customer' && canSeePartnerNotes && condition.partner_notes) || (activeTab !== 'customer' && canSeeOwnerInfo && (condition.owner_name || condition.contract_status || condition.attorney_status || condition.owner_notes))) && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => setExpandedDetailId(expandedDetailId === condition.id ? null : condition.id)}
+                                                                                    className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 hover:bg-indigo-100 transition cursor-pointer"
+                                                                                >
+                                                                                    {expandedDetailId === condition.id ? 'بستن جزئیات' : descriptionHasTable(condition.descriptions) || (activeTab !== 'customer' && canSeePartnerNotes && descriptionHasTable(condition.partner_notes)) ? 'مشاهده جدول' : 'جزئیات'}
+                                                                                </button>
+                                                                            )}
                                                                         </div>
                                                                         {condition.descriptions && (
-                                                                            <div className="text-[10px] text-slate-400 line-clamp-1 max-w-[180px]">
-                                                                                {condition.descriptions}
+                                                                            <div className="text-[10px] text-slate-400 line-clamp-1 max-w-[200px]">
+                                                                                {getDescriptionPreview(condition.descriptions, 80)}
+                                                                            </div>
+                                                                        )}
+                                                                        {activeTab !== 'customer' && canSeeOwnerInfo && condition.owner_name && (
+                                                                            <div className="flex flex-wrap gap-1">
+                                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 font-bold">
+                                                                                    مالک: {condition.owner_name}
+                                                                                </span>
+                                                                                {condition.contract_status && (
+                                                                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                                                        قولنامه: {condition.contract_status}
+                                                                                    </span>
+                                                                                )}
+                                                                                {condition.attorney_status && (
+                                                                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                                                        وکالت: {condition.attorney_status}
+                                                                                    </span>
+                                                                                )}
                                                                             </div>
                                                                         )}
                                                                     </div>
@@ -1164,6 +1214,41 @@ const InventoryPage: React.FC = () => {
                                                                     )}
                                                                 </td>
                                                             </tr>
+                                                            {expandedDetailId === condition.id && (
+                                                                <tr key={`${condition.id}-detail`} className="bg-slate-50/90 dark:bg-slate-900/60">
+                                                                    <td colSpan={activeTab === 'customer' ? 8 : 9} className="p-4 space-y-3">
+                                                                        {activeTab !== 'customer' && canSeeOwnerInfo && (condition.owner_name || condition.contract_status || condition.attorney_status || condition.owner_notes) && (
+                                                                            <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/50 space-y-1.5">
+                                                                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                                                                                    {condition.owner_name && <span className="font-black text-sky-800 dark:text-sky-300">مالک: {condition.owner_name}</span>}
+                                                                                    {condition.owner_phone && <span className="font-mono text-slate-700 dark:text-slate-200">{condition.owner_phone}</span>}
+                                                                                    {condition.contract_status && <span className="font-bold text-slate-700 dark:text-slate-200">قولنامه: {condition.contract_status}</span>}
+                                                                                    {condition.attorney_status && <span className="font-bold text-slate-700 dark:text-slate-200">وکالتنامه: {condition.attorney_status}</span>}
+                                                                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 font-bold">فقط پرسنل فروش</span>
+                                                                                </div>
+                                                                                {condition.owner_notes && <RichDescription content={condition.owner_notes} compact />}
+                                                                            </div>
+                                                                        )}
+                                                                        {condition.descriptions && (
+                                                                            <div>
+                                                                                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1">
+                                                                                    توضیحات بخشنامه ({condition.car_model}):
+                                                                                </div>
+                                                                                <RichDescription content={condition.descriptions} compact />
+                                                                            </div>
+                                                                        )}
+                                                                        {activeTab !== 'customer' && canSeePartnerNotes && condition.partner_notes && (
+                                                                            <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/50">
+                                                                                <div className="text-[11px] font-black text-amber-800 dark:text-amber-300 mb-1">
+                                                                                    توضیحات ویژه همکار (فقط همکاران و پرسنل فروش):
+                                                                                </div>
+                                                                                <RichDescription content={condition.partner_notes} compact />
+                                                                            </div>
+                                                                        )}
+                                                                    </td>
+                                                                </tr>
+                                                            )}
+                                                            </React.Fragment>
                                                         );
                                                     })}
                                                 </tbody>
@@ -1236,7 +1321,8 @@ const InventoryPage: React.FC = () => {
                                     const isHighStock = (condition.stock_quantity || 0) >= 3 && isAvailable;
 
                                     return (
-                                        <tr key={condition.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors">
+                                        <React.Fragment key={condition.id}>
+                                        <tr className="hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors">
                                             {/* Car Model with Smart Badges */}
                                             <td className="p-4">
                                                 <div className="space-y-1">
@@ -1268,7 +1354,36 @@ const InventoryPage: React.FC = () => {
                                                                 اتمام موجودی
                                                             </span>
                                                         )}
+
+                                                        {(condition.descriptions || (activeTab !== 'customer' && canSeePartnerNotes && condition.partner_notes) || (activeTab !== 'customer' && canSeeOwnerInfo && (condition.owner_name || condition.contract_status || condition.attorney_status || condition.owner_notes))) && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setExpandedDetailId(expandedDetailId === condition.id ? null : condition.id)}
+                                                                className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 hover:bg-indigo-100 transition cursor-pointer"
+                                                            >
+                                                                {expandedDetailId === condition.id ? 'بستن جزئیات' : descriptionHasTable(condition.descriptions) ? 'مشاهده جدول' : 'جزئیات'}
+                                                            </button>
+                                                        )}
                                                     </div>
+                                                    {activeTab !== 'customer' && canSeeOwnerInfo && (condition.owner_name || condition.contract_status || condition.attorney_status) && (
+                                                        <div className="flex flex-wrap gap-1 pt-0.5">
+                                                            {condition.owner_name && (
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 font-bold">
+                                                                    مالک: {condition.owner_name}
+                                                                </span>
+                                                            )}
+                                                            {condition.contract_status && (
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                                    قولنامه: {condition.contract_status}
+                                                                </span>
+                                                            )}
+                                                            {condition.attorney_status && (
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                                    وکالت: {condition.attorney_status}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </td>
                                             
@@ -1388,6 +1503,41 @@ const InventoryPage: React.FC = () => {
                                                 )}
                                             </td>
                                         </tr>
+                                        {expandedDetailId === condition.id && (
+                                            <tr className="bg-slate-50/90 dark:bg-slate-900/60">
+                                                <td colSpan={activeTab === 'customer' ? 8 : 9} className="p-4 space-y-3">
+                                                    {activeTab !== 'customer' && canSeeOwnerInfo && (condition.owner_name || condition.contract_status || condition.attorney_status || condition.owner_notes) && (
+                                                        <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/50 space-y-1.5">
+                                                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                                                                {condition.owner_name && <span className="font-black text-sky-800 dark:text-sky-300">مالک: {condition.owner_name}</span>}
+                                                                {condition.owner_phone && <span className="font-mono text-slate-700 dark:text-slate-200">{condition.owner_phone}</span>}
+                                                                {condition.contract_status && <span className="font-bold text-slate-700 dark:text-slate-200">قولنامه: {condition.contract_status}</span>}
+                                                                {condition.attorney_status && <span className="font-bold text-slate-700 dark:text-slate-200">وکالتنامه: {condition.attorney_status}</span>}
+                                                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 font-bold">فقط پرسنل فروش</span>
+                                                            </div>
+                                                            {condition.owner_notes && <RichDescription content={condition.owner_notes} compact />}
+                                                        </div>
+                                                    )}
+                                                    {condition.descriptions && (
+                                                        <div>
+                                                            <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-1">
+                                                                توضیحات بخشنامه ({condition.car_model}):
+                                                            </div>
+                                                            <RichDescription content={condition.descriptions} compact />
+                                                        </div>
+                                                    )}
+                                                    {activeTab !== 'customer' && canSeePartnerNotes && condition.partner_notes && (
+                                                        <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/50">
+                                                            <div className="text-[11px] font-black text-amber-800 dark:text-amber-300 mb-1">
+                                                                توضیحات ویژه همکار (فقط همکاران و پرسنل فروش):
+                                                            </div>
+                                                            <RichDescription content={condition.partner_notes} compact />
+                                                        </div>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        )}
+                                        </React.Fragment>
                                     );
                                 })}
                                 

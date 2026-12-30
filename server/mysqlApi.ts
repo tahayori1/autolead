@@ -457,12 +457,163 @@ export const ensureAllMysqlTables = async () => {
     console.warn("Settings schema ensure skip:", err?.code || err?.message);
   }
   try {
+    await ensureConditionsSchema(db);
+  } catch (err: any) {
+    console.warn("Conditions schema ensure skip:", err?.code || err?.message);
+  }
+  try {
     await ensureReportIndexes(db);
   } catch (err: any) {
     console.warn("Report indexes skip:", err?.code || err?.message);
   }
   legacyAuditEnsured = true;
   return res;
+};
+
+const CONDITIONS_EXTRA_COLUMN_DEFS: ReadonlyArray<[string, string]> = [
+  ["partner_notes", "TEXT NULL"],
+  ["contract_status", "VARCHAR(120) NULL"],
+  ["attorney_status", "VARCHAR(120) NULL"],
+  ["owner_notes", "TEXT NULL"],
+];
+
+let conditionsSchemaEnsured = false;
+let conditionsSchemaPromise: Promise<void> | null = null;
+
+const ensureConditionsSchema = async (db: Pool): Promise<void> => {
+  if (conditionsSchemaEnsured) return;
+  if (conditionsSchemaPromise) return conditionsSchemaPromise;
+  conditionsSchemaPromise = (async () => {
+    const actualTable = await resolveActualTableName(db, "conditions");
+    try {
+      const [cols] = await db.execute<RowDataPacket[]>(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+        [actualTable]
+      );
+      if (cols.length > 0) {
+        const existingLower = new Set(cols.map((c) => String(c.COLUMN_NAME).toLowerCase()));
+        let addedAny = false;
+        for (const [colName, colDef] of CONDITIONS_EXTRA_COLUMN_DEFS) {
+          if (!existingLower.has(colName.toLowerCase())) {
+            try {
+              await db.query(`ALTER TABLE \`${actualTable}\` ADD COLUMN \`${colName}\` ${colDef}`);
+              addedAny = true;
+            } catch (err: any) {
+              if (err?.code !== "ER_DUP_FIELDNAME") {
+                console.warn(`Conditions column add skip (${colName}):`, err?.code || err?.message);
+              }
+            }
+          }
+        }
+        if (addedAny) {
+          tableColumnsCache.delete("conditions");
+          tableColumnsCache.delete(actualTable);
+        }
+        conditionsSchemaEnsured = true;
+      }
+    } catch (err: any) {
+      console.warn("Conditions schema inspection skip:", err?.code || err?.message);
+    }
+  })().finally(() => {
+    conditionsSchemaPromise = null;
+  });
+  return conditionsSchemaPromise;
+};
+
+const CONDITION_OWNER_FIELDS = [
+  "owner_id",
+  "owner_name",
+  "owner_phone",
+  "contract_status",
+  "attorney_status",
+  "owner_notes",
+] as const;
+
+const ALLOWED_CONDITION_HTML_TAGS = new Set([
+  "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+  "p", "br", "ul", "ol", "li", "strong", "b",
+]);
+
+const sanitizeConditionRichText = (raw: any): string => {
+  if (raw === null || raw === undefined) return "";
+  const input = String(raw);
+  if (!input.trim()) return "";
+  if (!/<[a-z][\s\S]*>/i.test(input)) return input.trim();
+
+  // Drop dangerous container tags with contents
+  let s = input
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|head|title|iframe|object|embed|applet|svg|math|noscript|form|select|textarea|button)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|meta|link|iframe|object|embed|img|input|source|video|audio)\b[^>]*\/?>/gi, "");
+
+  // Keep only strictly allowlisted semantic tags and safe numeric colspan/rowspan attributes
+  s = s.replace(/<\/?([a-z][a-z0-9:_-]*)\b([^>]*)>/gi, (full, tagRaw, attrsRaw) => {
+    const tag = String(tagRaw).toLowerCase();
+    const isClosing = full.startsWith("</");
+    if (!ALLOWED_CONDITION_HTML_TAGS.has(tag)) return "";
+    if (isClosing) return tag === "br" ? "" : `</${tag}>`;
+    if (tag === "br") return "<br />";
+    if (tag === "td" || tag === "th") {
+      const attrs: string[] = [];
+      const cs = String(attrsRaw || "").match(/\bcolspan\s*=\s*["']?(\d{1,2})["']?/i);
+      const rs = String(attrsRaw || "").match(/\browspan\s*=\s*["']?(\d{1,2})["']?/i);
+      if (cs && Number(cs[1]) > 1) attrs.push(`colspan="${Math.min(Number(cs[1]), 20)}"`);
+      if (rs && Number(rs[1]) > 1) attrs.push(`rowspan="${Math.min(Number(rs[1]), 20)}"`);
+      return `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>`;
+    }
+    return `<${tag}>`;
+  });
+
+  return s.trim();
+};
+
+const resolveConditionAccessScope = async (
+  session: SessionPayload | null
+): Promise<"pub" | "partner" | "sales"> => {
+  if (!session) return "pub";
+  if (session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 10) {
+    return "sales";
+  }
+  const perm = await loadUserPermissionProfile(session.username, session.isAdmin, session.permissionLevel);
+  if (perm.isFullAccess) return "sales";
+
+  const roleId = String(perm.roleId || "").trim().toLowerCase();
+  const roleTitle = String(perm.roleTitle || "").trim().toLowerCase();
+
+  const isExternalPartner =
+    roleId.includes("partner") ||
+    roleId.includes("colleague") ||
+    roleId.includes("dealer") ||
+    roleId.includes("showroom") ||
+    roleTitle.includes("همکار") ||
+    roleTitle.includes("نمایشگاه همکار") ||
+    roleTitle.includes("واسطه");
+
+  if (isExternalPartner) return "partner";
+
+  const salesRoles = new Set([
+    "software-author",
+    "management",
+    "sales-manager",
+    "sales-supervisor",
+    "sales-expert",
+    "customer-affairs",
+  ]);
+  if (
+    salesRoles.has(roleId) ||
+    roleTitle.includes("مدیر کل") ||
+    roleTitle.includes("مدیریت") ||
+    roleTitle.includes("مدیر فروش") ||
+    roleTitle.includes("سرپرست فروش") ||
+    roleTitle.includes("کارشناس فروش") ||
+    roleTitle.includes("پرسنل فروش") ||
+    roleTitle.includes("فروش") ||
+    roleTitle.includes("امور مشتریان")
+  ) {
+    return "sales";
+  }
+
+  return "partner";
 };
 
 const SETTINGS_COLUMN_DEFS: ReadonlyArray<[string, string]> = [
@@ -1367,12 +1518,16 @@ const COLS = {
     "delivery_time",
     "initial_deposit",
     "descriptions",
+    "partner_notes",
     "rowNumber",
     "stock_quantity",
     "is_public",
     "owner_id",
     "owner_name",
     "owner_phone",
+    "contract_status",
+    "attorney_status",
+    "owner_notes",
     "expert_report_id",
     "expert_report_title",
     "created_by",
@@ -2139,27 +2294,46 @@ export const createMysqlApiRouter = (): express.Router => {
   router.get(
     "/conditions",
     asyncHandler(async (req, res) => {
+      const db = getPool();
+      await ensureConditionsSchema(db);
       const session = extractSession(req);
+      const scope = await resolveConditionAccessScope(session);
       const carModel = String(req.query.CarModel || "").trim();
-      const cacheKey = `pub_conditions_${session ? "auth" : "pub"}_${carModel.toLowerCase()}`;
+      const cacheKey = `pub_conditions_${scope}_${carModel.toLowerCase()}`;
       const rows = await getCachedReport(cacheKey, 20_000, false, async () => {
-        const db = getPool();
         const params: any[] = [];
         let where = "WHERE 1=1";
-        if (!session) {
+        if (scope === "pub") {
           where += " AND (is_public = 1 OR is_public IS NULL)";
         }
         if (carModel) {
           where += " AND car_model LIKE ?";
           params.push(`%${carModel}%`);
         }
-        const cols = session
-          ? "*"
-          : "id, status, car_model, model, sale_type, pay_type, colors, indeed_status, delivery_time, initial_deposit, descriptions, stock_quantity, is_public, updated_at, updatedAt, rowNumber";
+        const cols =
+          scope === "pub"
+            ? "id, status, car_model, model, sale_type, pay_type, colors, indeed_status, delivery_time, initial_deposit, descriptions, stock_quantity, is_public, updated_at, updatedAt, rowNumber"
+            : "*";
         const [r] = await db.execute<RowDataPacket[]>(
           `SELECT ${cols} FROM conditions ${where} ORDER BY id DESC`,
           params
         );
+        if (scope === "partner") {
+          // Colleagues/partners can read partner_notes but NEVER owner or contract/attorney details
+          return r.map((row) => {
+            const copy = { ...row };
+            for (const f of CONDITION_OWNER_FIELDS) delete copy[f];
+            return copy;
+          });
+        }
+        if (scope === "pub") {
+          return r.map((row) => {
+            const copy = { ...row };
+            delete copy.partner_notes;
+            for (const f of CONDITION_OWNER_FIELDS) delete copy[f];
+            return copy;
+          });
+        }
         return r;
       });
       res.json(rows);
@@ -2170,7 +2344,18 @@ export const createMysqlApiRouter = (): express.Router => {
     "/conditions",
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { row } = await insertRow("conditions", COLS.conditions, req.body, (req as any).session);
+      const db = getPool();
+      await ensureConditionsSchema(db);
+      const session: SessionPayload = (req as any).session;
+      const scope = await resolveConditionAccessScope(session);
+      const body: Record<string, any> = { ...(req.body || {}) };
+      if ("descriptions" in body) body.descriptions = sanitizeConditionRichText(body.descriptions);
+      if ("partner_notes" in body) body.partner_notes = sanitizeConditionRichText(body.partner_notes);
+      if ("owner_notes" in body) body.owner_notes = sanitizeConditionRichText(body.owner_notes);
+      if (scope !== "sales") {
+        for (const f of CONDITION_OWNER_FIELDS) delete body[f];
+      }
+      const { row } = await insertRow("conditions", COLS.conditions, body, session);
       invalidateReportCachePrefix("pub_conditions");
       res.status(201).json(row);
     })
@@ -2182,10 +2367,20 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه شرایط فروش الزامی است." });
+      const db = getPool();
+      await ensureConditionsSchema(db);
       const session: SessionPayload = (req as any).session;
-      await updateRowById("conditions", "id", id, COLS.conditions, req.body, session);
+      const scope = await resolveConditionAccessScope(session);
+      const body: Record<string, any> = { ...(req.body || {}) };
+      if ("descriptions" in body) body.descriptions = sanitizeConditionRichText(body.descriptions);
+      if ("partner_notes" in body) body.partner_notes = sanitizeConditionRichText(body.partner_notes);
+      if ("owner_notes" in body) body.owner_notes = sanitizeConditionRichText(body.owner_notes);
+      if (scope !== "sales") {
+        for (const f of CONDITION_OWNER_FIELDS) delete body[f];
+      }
+      await updateRowById("conditions", "id", id, COLS.conditions, body, session);
       invalidateReportCachePrefix("pub_conditions");
-      res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
+      res.json({ ...body, id, updated_by: session.username, updated_by_name: session.fullName });
     })
   );
 

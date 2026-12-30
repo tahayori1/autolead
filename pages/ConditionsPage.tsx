@@ -14,6 +14,7 @@ import {
 } from '../services/api';
 import { SaleType, ConditionStatus } from '../types';
 import type { CarSaleCondition, Car, MyProfile, StaffUser } from '../types';
+import { canViewPartnerNotes, canViewSalesOwnerInfo } from '../utils/conditionAccess';
 import ConditionTable from '../components/ConditionTable';
 import FilterPanel from '../components/FilterPanel';
 import ConditionModal from '../components/ConditionModal';
@@ -33,14 +34,27 @@ type SortConfig = { key: keyof CarSaleCondition; direction: 'ascending' | 'desce
 
 export interface ConditionsPageProps {
     isSubPage?: boolean;
+    loggedInUser?: MyProfile | null;
 }
 
-const ConditionsPage: React.FC<ConditionsPageProps> = ({ isSubPage = false }) => {
+const ConditionsPage: React.FC<ConditionsPageProps> = ({ isSubPage = false, loggedInUser = null }) => {
     const [conditions, setConditions] = useState<CarSaleCondition[]>([]);
     const [cars, setCars] = useState<Car[]>([]);
     const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
+    const [profile, setProfile] = useState<MyProfile | null>(loggedInUser);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (loggedInUser) {
+            setProfile(loggedInUser);
+        } else {
+            getMyProfile().then((p) => setProfile(p && 'username' in p ? (p as MyProfile) : null)).catch(() => {});
+        }
+    }, [loggedInUser]);
+
+    const canSeeOwnerInfo = canViewSalesOwnerInfo(profile);
+    const canSeePartnerNotes = canViewPartnerNotes(profile);
 
     const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
     const [currentCondition, setCurrentCondition] = useState<CarSaleCondition | null>(null);
@@ -464,6 +478,8 @@ const ConditionsPage: React.FC<ConditionsPageProps> = ({ isSubPage = false }) =>
                     selectedIds={selectedIds}
                     onSelectionChange={handleSelectionChange}
                     onSelectAll={handleSelectAll}
+                    canSeeOwnerInfo={canSeeOwnerInfo}
+                    canSeePartnerNotes={canSeePartnerNotes}
                 />
             )}
 
@@ -515,6 +531,8 @@ const ConditionsPage: React.FC<ConditionsPageProps> = ({ isSubPage = false }) =>
                     condition={currentCondition}
                     cars={cars}
                     onCarCreated={(newCar) => setCars(prev => [newCar, ...prev])}
+                    canSeeOwnerInfo={canSeeOwnerInfo}
+                    canSeePartnerNotes={canSeePartnerNotes}
                 />
             )}
 
@@ -523,6 +541,8 @@ const ConditionsPage: React.FC<ConditionsPageProps> = ({ isSubPage = false }) =>
                     isOpen={isViewModalOpen}
                     onClose={() => setIsViewModalOpen(false)}
                     condition={conditionToView}
+                    canSeeOwnerInfo={canSeeOwnerInfo}
+                    canSeePartnerNotes={canSeePartnerNotes}
                 />
             )}
             

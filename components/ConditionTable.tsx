@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { formatConditionDateTime, getConditionDateInfo, resolveUserFullName } from '../services/api';
 import type { StaffUser } from '../types';
+import { getDescriptionPreview, descriptionHasTable } from '../utils/conditionDescription';
 
 interface ConditionTableProps {
     conditions: CarSaleCondition[];
@@ -25,6 +26,8 @@ interface ConditionTableProps {
     selectedIds: Set<number>;
     onSelectionChange: (id: number) => void;
     onSelectAll: (all: boolean) => void;
+    canSeeOwnerInfo?: boolean;
+    canSeePartnerNotes?: boolean;
 }
 
 const statusColorMap: Record<ConditionStatus, string> = {
@@ -35,7 +38,9 @@ const statusColorMap: Record<ConditionStatus, string> = {
 
 const ConditionTable: React.FC<ConditionTableProps> = ({ 
     conditions, staffUsers, onEdit, onDelete, onView, onDuplicate, onSort, sortConfig,
-    selectedIds, onSelectionChange, onSelectAll
+    selectedIds, onSelectionChange, onSelectAll,
+    canSeeOwnerInfo = false,
+    canSeePartnerNotes = false,
 }) => {
     // Default to 'grid' (2-column layout) as requested: "ردیف های بخشنامه های فروش را دو ردیفه کن که عرض ردیفها کم شود"
     const [viewMode, setViewMode] = useState<'grid' | 'table'>(() => {
@@ -239,11 +244,57 @@ const ConditionTable: React.FC<ConditionTableProps> = ({
                                         </div>
                                     </div>
 
-                                    {/* Description Preview (if any) */}
+                                    {/* Sales-only Owner & Legal Status Strip */}
+                                    {canSeeOwnerInfo && (condition.owner_name || condition.contract_status || condition.attorney_status) && (
+                                        <div className="p-2.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200/70 dark:border-sky-800/50 text-[11px] space-y-1">
+                                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                                <span className="font-black text-sky-800 dark:text-sky-300">
+                                                    مالک: {condition.owner_name || '—'}
+                                                </span>
+                                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                                    فقط فروش
+                                                </span>
+                                            </div>
+                                            {(condition.contract_status || condition.attorney_status) && (
+                                                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                                                    {condition.contract_status && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-sky-100 dark:border-sky-900/50 font-bold">
+                                                            قولنامه: {condition.contract_status}
+                                                        </span>
+                                                    )}
+                                                    {condition.attorney_status && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-sky-100 dark:border-sky-900/50 font-bold">
+                                                            وکالتنامه: {condition.attorney_status}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* Description Preview (clean plain text, indicates when a table exists) */}
                                     {condition.descriptions && condition.descriptions.trim() && (
-                                        <div className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-800/30 text-[11px] text-amber-900 dark:text-amber-300 leading-relaxed line-clamp-2">
+                                        <div className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-900/50 border border-slate-200/70 dark:border-slate-700/60 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-2">
                                             <span className="font-bold ml-1">توضیحات:</span>
-                                            {condition.descriptions}
+                                            {descriptionHasTable(condition.descriptions) && (
+                                                <span className="inline-block ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 text-[9px] font-black">
+                                                    جدول دارد
+                                                </span>
+                                            )}
+                                            {getDescriptionPreview(condition.descriptions, 130)}
+                                        </div>
+                                    )}
+
+                                    {/* Partner-only Notes Preview */}
+                                    {canSeePartnerNotes && condition.partner_notes && condition.partner_notes.trim() && (
+                                        <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-800/40 text-[11px] text-amber-900 dark:text-amber-300 leading-relaxed line-clamp-2">
+                                            <span className="font-black ml-1">ویژه همکار:</span>
+                                            {descriptionHasTable(condition.partner_notes) && (
+                                                <span className="inline-block ml-1 px-1.5 py-0.5 rounded bg-amber-200/70 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 text-[9px] font-black">
+                                                    جدول دارد
+                                                </span>
+                                            )}
+                                            {getDescriptionPreview(condition.partner_notes, 110)}
                                         </div>
                                     )}
 
@@ -382,8 +433,32 @@ const ConditionTable: React.FC<ConditionTableProps> = ({
                                                 </span>
                                             </td>
                                             <td className="px-5 py-4 font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                                                {condition.car_model}
-                                                {condition.model ? <span className="text-xs text-slate-400 font-normal mr-1.5 font-mono">({condition.model})</span> : null}
+                                                <div>
+                                                    {condition.car_model}
+                                                    {condition.model ? <span className="text-xs text-slate-400 font-normal mr-1.5 font-mono">({condition.model})</span> : null}
+                                                </div>
+                                                <div className="flex flex-wrap gap-1 mt-1 font-normal">
+                                                    {canSeeOwnerInfo && condition.owner_name && (
+                                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 font-bold">
+                                                            مالک: {condition.owner_name}
+                                                        </span>
+                                                    )}
+                                                    {canSeeOwnerInfo && condition.contract_status && (
+                                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                            قولنامه: {condition.contract_status}
+                                                        </span>
+                                                    )}
+                                                    {canSeeOwnerInfo && condition.attorney_status && (
+                                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                                            وکالت: {condition.attorney_status}
+                                                        </span>
+                                                    )}
+                                                    {canSeePartnerNotes && condition.partner_notes && (
+                                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 font-bold">
+                                                            توضیحات همکار
+                                                        </span>
+                                                    )}
+                                                </div>
                                             </td>
                                             <td className="px-5 py-4 font-mono font-bold text-slate-900 dark:text-white text-sm whitespace-nowrap">
                                                 {formatPrice(condition.initial_deposit)} <span className="text-[11px] font-sans font-normal text-slate-500 dark:text-slate-400">تومان</span>
