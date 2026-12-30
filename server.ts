@@ -54,6 +54,7 @@ import {
   ensureAllMysqlTables,
   isMysqlConfigured,
 } from "./server/mysqlApi";
+import { mountMcpServerRoutes } from "./server/mcpServer";
 
 const DEFAULT_API_BASE_URL = "";
 const DEFAULT_AI_CHAT_WEBHOOK_URL = "";
@@ -319,7 +320,7 @@ async function startServer() {
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization, Accept, X-Requested-With"
+      "Content-Type, Authorization, Accept, X-Requested-With, X-MCP-API-Key"
     );
     if (req.method === "OPTIONS") {
       return res.sendStatus(204);
@@ -483,6 +484,9 @@ async function startServer() {
     }
     forwardToUpstream(aiChatWebhookUrl, req, res);
   });
+
+  // Model Context Protocol (MCP) Streamable HTTP Server & Admin APIs
+  mountMcpServerRoutes(app);
 
   // Live Bama Car Review Scraper Proxy (SSRF-safe: strictly restricted to https://bama.ir/car-reviews/...)
   app.get("/api/bama/refresh-review", async (req, res) => {

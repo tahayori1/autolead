@@ -60,7 +60,7 @@ const LEGACY_AUDIT_TABLES: readonly string[] = [
 
 const tableColumnsCache = new Map<string, Set<string>>();
 
-const getTableColumns = async (table: string): Promise<Set<string>> => {
+export const getTableColumns = async (table: string): Promise<Set<string>> => {
   const cached = tableColumnsCache.get(table);
   if (cached) return cached;
   const db = getPool();
@@ -789,7 +789,7 @@ let actualTableNamesCache: Map<string, string> | null = null;
 let actualTableNamesTs = 0;
 const TABLE_CACHE_TTL_MS = 5 * 60 * 1000;
 
-const resolveActualTableName = async (db: Pool, requested: string): Promise<string> => {
+export const resolveActualTableName = async (db: Pool, requested: string): Promise<string> => {
   const now = Date.now();
   if (!actualTableNamesCache || now - actualTableNamesTs > TABLE_CACHE_TTL_MS) {
     try {
@@ -1259,7 +1259,7 @@ const verifyToken = (token: string): SessionPayload | null => {
   }
 };
 
-const extractSession = (req: express.Request): SessionPayload | null => {
+export const extractSession = (req: express.Request): SessionPayload | null => {
   const auth = String(req.headers.authorization || "");
   if (!auth.toLowerCase().startsWith("bearer ")) return null;
   return verifyToken(auth.slice(7).trim());
@@ -1340,7 +1340,7 @@ const getPositiveLimit = (raw: unknown, defaultLimit: number, maxLimit: number):
   return Math.min(Math.floor(n), maxLimit);
 };
 
-const isFullAccessUserRow = (user: Record<string, any>): boolean => {
+export const isFullAccessUserRow = (user: Record<string, any>): boolean => {
   const isAdm = user.isAdmin === 1 || user.isAdmin === true || String(user.isAdmin) === "1";
   if (isAdm) return true;
   const pl = Number(user.permission_level);
@@ -1355,7 +1355,7 @@ const isRoleOrResetPermRow = (row: RowDataPacket): boolean => {
   return false;
 };
 
-const loadUserPermissionProfile = async (
+export const loadUserPermissionProfile = async (
   username: string,
   isAdminFlag: boolean,
   legacyPermLevel: number
@@ -1403,7 +1403,7 @@ const loadUserPermissionProfile = async (
 };
 
 // Table-name-validated CRUD helpers (identifiers come strictly from code constants)
-const insertRow = async (
+export const insertRow = async (
   table: string,
   allowedCols: readonly string[],
   body: Record<string, any>,
@@ -1432,7 +1432,7 @@ const insertRow = async (
   return { insertId: result.insertId, row: { ...data, id: result.insertId || data.id } };
 };
 
-const updateRowById = async (
+export const updateRowById = async (
   table: string,
   pkCol: string,
   idVal: string | number,
