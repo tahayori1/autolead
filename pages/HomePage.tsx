@@ -2,11 +2,11 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
     LayoutGrid, TrendingUp, 
     Users, Megaphone, Calendar, ArrowLeft, Landmark, FileText,
-    Car, Clock, ShieldCheck, Sparkles, Layers, CheckCircle2
+    Car, Clock, ShieldCheck, Sparkles, Layers, CheckCircle2, Search, Filter, AlertCircle, Package
 } from 'lucide-react';
 import type { ActiveView } from '../App';
-import { getAnnouncements } from '../services/api';
-import type { Announcement } from '../types';
+import { getConditions, getAnnouncements } from '../services/api';
+import type { CarSaleCondition, Announcement } from '../types';
 import AnnouncementViewModal from '../components/AnnouncementViewModal';
 
 interface HomePageProps {
@@ -15,26 +15,34 @@ interface HomePageProps {
 }
 
 const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
+    const [conditions, setConditions] = useState<CarSaleCondition[]>([]);
     const [announcements, setAnnouncements] = useState<Announcement[]>([]);
     const [loading, setLoading] = useState(true);
     const [fetchError, setFetchError] = useState<string | null>(null);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [statusFilter, setStatusFilter] = useState<string>('all');
     const [viewingAnnouncement, setViewingAnnouncement] = useState<Announcement | null>(null);
 
-    const loadAnnouncements = () => {
+    const loadData = () => {
         setLoading(true);
         setFetchError(null);
-        getAnnouncements()
-            .then(data => setAnnouncements(Array.isArray(data) ? data : []))
+        Promise.all([
+            getConditions().catch(() => [] as CarSaleCondition[]),
+            getAnnouncements().catch(() => [] as Announcement[])
+        ])
+            .then(([condData, annData]) => {
+                setConditions(Array.isArray(condData) ? condData : []);
+                setAnnouncements(Array.isArray(annData) ? annData : []);
+            })
             .catch(err => {
-                console.warn("Could not load announcements:", err?.message || err);
-                setFetchError('دریافت اطلاعیه‌ها از سرور با خطا مواجه شد.');
-                setAnnouncements([]);
+                console.warn("Could not load homepage inventory/announcements:", err);
+                setFetchError('دریافت اطلاعات موجودی از سرور با خطا مواجه شد.');
             })
             .finally(() => setLoading(false));
     };
 
     useEffect(() => {
-        loadAnnouncements();
+        loadData();
     }, []);
 
     const persianDate = useMemo(() => {
@@ -47,37 +55,45 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
         }
     }, []);
 
-    const getCategoryDetails = (cat: string, urgent: boolean) => {
-        if (urgent) {
-            return { label: 'فوری و مهم', badgeStyle: 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 border-red-200 dark:border-red-800/60' };
-        }
-        switch (cat) {
-            case 'CIRCULAR': return { label: 'بخشنامه رسمی', badgeStyle: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60' };
-            case 'ALERT': return { label: 'دستورالعمل', badgeStyle: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border-amber-200 dark:border-amber-800/60' };
-            case 'SYSTEM': return { label: 'سیستمی', badgeStyle: 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300 border-sky-200 dark:border-sky-800/60' };
-            default: return { label: 'خبر داخلی', badgeStyle: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60' };
-        }
-    };
+    const filteredConditions = useMemo(() => {
+        return conditions.filter(c => {
+            const matchesQuery = !searchQuery.trim() || 
+                String(c.car_model || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                String(c.colors || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                String(c.descriptions || '').toLowerCase().includes(searchQuery.toLowerCase());
+            
+            const matchesStatus = statusFilter === 'all' || 
+                (statusFilter === 'available' && (c.status === 'موجود' || c.stock_quantity > 0)) ||
+                (statusFilter === 'sold' && c.status === 'فروخته شد') ||
+                (statusFilter === 'full' && c.status === 'تکمیل ظرفیت');
 
-    const getCleanSummary = (ann: Announcement): string => {
-        const raw = ann.content || ann.htmlContent || '';
-        if (!raw || !raw.trim()) return 'بدون شرح متن';
-        return raw.replace(/<[^>]*>?/gm, '').trim();
-    };
+            return matchesQuery && matchesStatus;
+        });
+    }, [conditions, searchQuery, statusFilter]);
 
     const userName = loggedInUser?.full_name || loggedInUser?.username || 'همکار گرامی';
 
     const quickLinks = [
+        { id: 'inventory' as ActiveView, label: 'موجودی انبار', desc: 'لیست کامل و فیلترها', icon: Car, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/60 dark:border-emerald-800/40' },
         { id: 'users' as ActiveView, label: 'مدیریت مشتریان (CRM)', desc: 'پیگیری و ثبت سرنخ‌ها', icon: Users, color: 'text-sky-600 dark:text-sky-400', bg: 'bg-sky-50 dark:bg-sky-950/40 border-sky-200/60 dark:border-sky-800/40' },
         { id: 'car-prices' as ActiveView, label: 'قیمت روز خودرو', desc: 'استعلام لحظه‌ای و آمار', icon: TrendingUp, color: 'text-rose-600 dark:text-rose-400', bg: 'bg-rose-50 dark:bg-rose-950/40 border-rose-200/60 dark:border-rose-800/40' },
         { id: 'conditions' as ActiveView, label: 'بخشنامه‌های فروش', desc: 'شرایط اقساطی و نقدی', icon: FileText, color: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200/60 dark:border-indigo-800/40' },
         { id: 'bank-letter' as ActiveView, label: 'قرارداد صلح و بانک', desc: 'صدور نامه‌ها و قرارداد', icon: Landmark, color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-950/40 border-amber-200/60 dark:border-amber-800/40' },
-        { id: 'inventory' as ActiveView, label: 'موجودی خودروها', desc: 'وضعیت فیزیکی انبار', icon: Car, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/60 dark:border-emerald-800/40' },
         { id: 'announcements' as ActiveView, label: 'تابلو اعلانات', desc: 'اخبار و ابلاغیه‌ها', icon: Megaphone, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-950/40 border-purple-200/60 dark:border-purple-800/40' },
     ];
 
+    const getStatusBadge = (status: string, stock: number) => {
+        if (status === 'موجود' || stock > 0) {
+            return <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">موجود ({stock || 1})</span>;
+        }
+        if (status === 'تکمیل ظرفیت') {
+            return <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">تکمیل ظرفیت</span>;
+        }
+        return <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700">{status || 'نامشخص'}</span>;
+    };
+
     return (
-        <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8 animate-fade-in max-w-7xl">
+        <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8 animate-fade-in max-w-7xl" dir="rtl">
             {/* Hero Welcome Banner */}
             <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-3xl p-6 sm:p-8 shadow-xl border border-indigo-900/40 relative overflow-hidden text-white">
                 <div className="absolute top-0 right-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/3 pointer-events-none"></div>
@@ -99,18 +115,18 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
                             خوش آمدید، {userName}
                         </h1>
                         <p className="text-slate-300 text-xs sm:text-sm font-medium max-w-2xl leading-relaxed">
-                            پیشخوان جامع مدیریت فروش، پیگیری سرنخ‌های مشتریان، استعلام لحظه‌ای قیمت خودروها و بخشنامه‌های رسمی.
+                            پیشخوان جامع مدیریت موجودی خودروها، شرایط فروش، قیمت‌های لحظه‌ای و پیگیری سرنخ‌های مشتریان.
                         </p>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5 sm:self-center">
                         <div className="flex items-center gap-2 bg-white/10 backdrop-blur-md px-3.5 py-2 rounded-2xl border border-white/10 text-xs">
                             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                            <span className="font-bold">ارتباط با سرور فعال</span>
+                            <span className="font-bold">ارتباط با دیتابیس فعال</span>
                         </div>
                         <div className="flex items-center gap-2 bg-white/10 backdrop-blur-md px-3.5 py-2 rounded-2xl border border-white/10 text-xs">
-                            <Layers className="w-4 h-4 text-sky-400" />
-                            <span className="font-bold">همگام‌سازی لحظه‌ای</span>
+                            <Package className="w-4 h-4 text-sky-400" />
+                            <span className="font-bold">{conditions.length} رکورد موجودی</span>
                         </div>
                     </div>
                 </div>
@@ -158,95 +174,121 @@ const HomePage: React.FC<HomePageProps> = ({ onNavigate, loggedInUser }) => {
                 </div>
             </section>
 
-            {/* Internal Announcements List Feed (آخرین اخبار و اطلاعیه‌های داخلی) */}
+            {/* Inventory List Section (لیست موجودی خودروها - AutoLead) */}
             <section className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                     <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-2xl bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shadow-sm">
-                            <Megaphone className="w-4.5 h-4.5" />
+                        <div className="w-9 h-9 rounded-2xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shadow-sm">
+                            <Car className="w-4.5 h-4.5" />
                         </div>
                         <div>
                             <h2 className="text-lg font-black text-slate-800 dark:text-white">
-                                آخرین اخبار و اطلاعیه‌های داخلی
+                                لیست موجودی خودروها و شرایط فروش (AutoLead)
                             </h2>
-                            <p className="text-xs text-slate-400">فهرست اطلاعیه‌ها، بخشنامه‌های فروش و ابلاغیه‌های سازمانی</p>
+                            <p className="text-xs text-slate-400">بارگذاری مستقیم اطلاعات از دیتابیس آتولید</p>
                         </div>
                     </div>
-                    <button
-                        onClick={() => onNavigate('announcements')}
-                        className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 flex items-center gap-1.5 px-3 py-1.5 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
-                    >
-                        <span>مشاهده همه آرشیو</span>
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative">
+                            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                            <input
+                                type="text"
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                placeholder="جستجوی مدل خودرو، رنگ..."
+                                className="w-full sm:w-60 pr-9 pl-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                            />
+                        </div>
+
+                        <select
+                            value={statusFilter}
+                            onChange={(e) => setStatusFilter(e.target.value)}
+                            className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                        >
+                            <option value="all">همه وضعیت‌ها</option>
+                            <option value="available">موجود در انبار</option>
+                            <option value="full">تکمیل ظرفیت</option>
+                            <option value="sold">فروخته شده</option>
+                        </select>
+
+                        <button
+                            type="button"
+                            onClick={() => onNavigate('inventory')}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-xs"
+                        >
+                            <span>مدیریت کامل انبار</span>
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                        </button>
+                    </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-850 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-5 sm:p-7">
+                <div className="bg-white dark:bg-slate-850 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
                     {loading ? (
-                        <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-400 text-xs">
-                            <div className="w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin"></div>
-                            <span>در حال بارگذاری اطلاعیه‌های سازمانی...</span>
+                        <div className="py-24 flex flex-col items-center justify-center gap-3 text-slate-400 text-xs">
+                            <div className="w-8 h-8 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin"></div>
+                            <span>در حال بارگذاری لیست موجودی خودروها از آتولید...</span>
                         </div>
                     ) : fetchError ? (
-                        <div className="py-14 text-center text-slate-500 dark:text-slate-400 text-xs space-y-3">
-                            <Megaphone className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                        <div className="py-16 text-center text-slate-500 dark:text-slate-400 text-xs space-y-3">
+                            <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
                             <p>{fetchError}</p>
                             <button
                                 type="button"
-                                onClick={loadAnnouncements}
-                                className="px-4 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300 font-bold border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
+                                onClick={loadData}
+                                className="px-4 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-600 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-800 transition-colors"
                             >
                                 تلاش مجدد
                             </button>
                         </div>
-                    ) : announcements.length === 0 ? (
-                        <div className="py-16 text-center text-slate-400 text-xs space-y-2">
-                            <Megaphone className="w-8 h-8 text-slate-300 mx-auto" />
-                            <p>هیچ اطلاعیه‌ای در سیستم ثبت نشده است.</p>
+                    ) : filteredConditions.length === 0 ? (
+                        <div className="py-20 text-center text-slate-400 text-xs space-y-2">
+                            <Car className="w-8 h-8 text-slate-300 mx-auto" />
+                            <p>هیچ خودرو یا شرط فروشی مطابق با جستجوی شما یافت نشد.</p>
                         </div>
                     ) : (
-                        <div className="space-y-3">
-                            {announcements.slice(0, 6).map((ann) => {
-                                const cat = getCategoryDetails(ann.category, Boolean(ann.isUrgent));
-                                const cleanSummary = getCleanSummary(ann);
-
-                                return (
-                                    <div
-                                        key={ann.id}
-                                        onClick={() => setViewingAnnouncement(ann)}
-                                        className="p-4 sm:p-5 rounded-2xl bg-slate-50/80 dark:bg-slate-900/60 hover:bg-slate-100/90 dark:hover:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800 cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group shadow-xs hover:shadow-md"
-                                    >
-                                        <div className="space-y-1.5 flex-1">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${cat.badgeStyle}`}>
-                                                    {cat.label}
-                                                </span>
-                                                {Boolean(ann.isUrgent) && (
-                                                    <span className="flex items-center gap-1 text-[10px] font-bold text-red-600 dark:text-red-400">
-                                                        <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
-                                                        فوری
-                                                    </span>
-                                                )}
-                                                <span className="text-[10px] text-slate-400 flex items-center gap-1 font-mono">
-                                                    <Calendar className="w-3 h-3 text-slate-400" />
-                                                    {ann.createdAt}
-                                                </span>
-                                            </div>
-                                            <h3 className="text-sm font-black text-slate-800 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                                                {ann.title || 'بدون عنوان'}
-                                            </h3>
-                                            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
-                                                {cleanSummary}
-                                            </p>
-                                        </div>
-
-                                        <div className="shrink-0 flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 self-end sm:self-center">
-                                            <span>مشاهده جزئیات</span>
-                                            <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
-                                        </div>
-                                    </div>
-                                );
-                            })}
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-right text-xs">
+                                <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                                    <tr>
+                                        <th className="p-4 font-bold">مدل خودرو</th>
+                                        <th className="p-4 font-bold">سال ساخت</th>
+                                        <th className="p-4 font-bold">نوع فروش / پرداخت</th>
+                                        <th className="p-4 font-bold">رنگ‌های موجود</th>
+                                        <th className="p-4 font-bold">تحویل</th>
+                                        <th className="p-4 font-bold">موجودی / تعداد</th>
+                                        <th className="p-4 font-bold">وضعیت</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                    {filteredConditions.slice(0, 15).map((cond) => (
+                                        <tr key={cond.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                                            <td className="p-4 font-black text-slate-800 dark:text-white">
+                                                {cond.car_model || '—'}
+                                            </td>
+                                            <td className="p-4 font-mono text-slate-600 dark:text-slate-300">
+                                                {cond.model || '—'}
+                                            </td>
+                                            <td className="p-4 text-slate-700 dark:text-slate-300">
+                                                <div className="font-bold">{cond.sale_type || 'نقدی'}</div>
+                                                <div className="text-[11px] text-slate-400">{cond.pay_type || '—'}</div>
+                                            </td>
+                                            <td className="p-4 text-slate-600 dark:text-slate-300">
+                                                {Array.isArray(cond.colors) ? cond.colors.join('، ') : cond.colors || '—'}
+                                            </td>
+                                            <td className="p-4 text-slate-600 dark:text-slate-300">
+                                                {cond.delivery_time || 'فوری'}
+                                            </td>
+                                            <td className="p-4 font-mono font-bold text-slate-800 dark:text-white">
+                                                {cond.stock_quantity ?? 1} دستگاه
+                                            </td>
+                                            <td className="p-4">
+                                                {getStatusBadge(cond.status, cond.stock_quantity)}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
                         </div>
                     )}
                 </div>

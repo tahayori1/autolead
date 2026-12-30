@@ -722,12 +722,13 @@ export const sendViaSmsPanel = async (
     }
 
     if (cfg.smsProvider === "melipayamak") {
+      const apiKey = encodeURIComponent(cfg.smsApiKey);
       const endpoint = params.otp && cfg.smsOtpPatternCode
-        ? `https://console.melipayamak.com/api/send/shared/${encodeURIComponent(cfg.smsApiKey)}`
-        : `https://console.melipayamak.com/api/send/simple/${encodeURIComponent(cfg.smsApiKey)}`;
+        ? `https://console.melipayamak.com/api/send/otp/${encodeURIComponent(cfg.smsOtpPatternCode)}`
+        : `https://console.melipayamak.com/api/send/advanced/${apiKey}`;
       const payload = params.otp && cfg.smsOtpPatternCode
-        ? { bodyId: Number(cfg.smsOtpPatternCode), to: phoneNormalized, args: [params.otp] }
-        : { from: cfg.smsSender, to: phoneNormalized, text: params.message };
+        ? { to: phoneNormalized, otp: params.otp }
+        : { from: cfg.smsSender || "", to: [phoneNormalized], text: params.message, udh: "" };
       const resp = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -742,7 +743,8 @@ export const sendViaSmsPanel = async (
           phoneNormalized,
         };
       }
-      return { ok: true, messageId: data?.recId ? String(data.recId) : undefined, phoneNormalized };
+      const msgId = Array.isArray(data?.recIds) ? String(data.recIds[0]) : (data?.recId || data?.receiptId ? String(data.recId || data.receiptId) : undefined);
+      return { ok: true, messageId: msgId, phoneNormalized };
     }
 
     if (cfg.smsProvider === "ippanel") {
@@ -1652,6 +1654,50 @@ export const mountMessagingAndOtpRoutes = (
       let failed = 0;
       const results: Array<{ phone: string; name: string; ok: boolean; error?: string }> = [];
 
+      if (cfg.smsProvider === "melipayamak" && batch.length > 0 && cfg.smsApiKey) {
+        const apiKey = encodeURIComponent(cfg.smsApiKey);
+        const endpoint = `https://console.melipayamak.com/api/send/advanced/${apiKey}`;
+        const phoneList = batch.map((r) => normalizeLocalPhone(r.phone)).filter(Boolean) as string[];
+        const sampleMsg = renderTemplate(textTemplate, { id: "bulk", name: batch[0]?.name || "مخاطب", phone: phoneList[0] || "" });
+        try {
+          const resp = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              from: cfg.smsSender || "",
+              to: phoneList,
+              text: sampleMsg,
+              udh: "",
+            }),
+          });
+          const data = safeJsonParse(await resp.text(), {});
+          const recIds = Array.isArray(data?.recIds) ? data.recIds : [];
+          const success = resp.ok && !data?.status;
+          for (let i = 0; i < batch.length; i++) {
+            const r = batch[i];
+            const pNorm = phoneList[i] || r.phone;
+            const ok = success;
+            if (ok) sent++; else failed++;
+            results.push({ phone: pNorm, name: r.name || "", ok, error: data?.status });
+            await recordDeliveryLog(db, {
+              channel: "SMS",
+              kind: "BULK",
+              recipientName: r.name || null,
+              recipientPhone: pNorm,
+              messagePreview: sampleMsg,
+              providerMessageId: recIds[i] ? String(recIds[i]) : undefined,
+              status: ok ? "SENT" : "FAILED",
+              errorMessage: data?.status,
+              sentBy: session.username,
+              sentByName: session.fullName,
+            });
+          }
+          return res.json({ success: true, total: batch.length, sent, failed, results });
+        } catch {
+          // fallback to individual loop
+        }
+      }
+
       for (const r of batch) {
         const msg = renderTemplate(textTemplate, {
           id: r.phone,
@@ -1678,6 +1724,80 @@ export const mountMessagingAndOtpRoutes = (
       }
 
       res.json({ success: true, total: batch.length, sent, failed, results });
+    })
+  );
+
+  router.post(
+    "/sms/schedule",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      await ensureMessagingTables(getPool);
+      const session = (req as any).session as MessagingActor;
+      const db = getPool();
+      const cfg = await loadMessagingConfig(db, deps.resolveActualTableName);
+      const body = req.body || {};
+
+      const phone = normalizeLocalPhone(body.phone || body.to);
+      const message = String(body.message || body.text || "").trim();
+      const dateStr = String(body.date || "").trim();
+      const period = body.period !== undefined ? Number(body.period) : undefined;
+
+      if (!phone || !message || !dateStr) {
+        return res.status(400).json({ message: "شماره گیرنده، متن پیام و تاریخ زمان‌بندی الزامی است." });
+      }
+      if (!cfg.smsApiKey) {
+        return res.status(400).json({ message: "کلید API پنل پیامکی تنظیم نشده است." });
+      }
+
+      const apiKey = encodeURIComponent(cfg.smsApiKey);
+      const endpoint = `https://console.melipayamak.com/api/send/schedule/${apiKey}`;
+      const payload: Record<string, any> = {
+        message,
+        from: cfg.smsSender || "",
+        to: phone,
+        date: dateStr,
+      };
+      if (period !== undefined && Number.isFinite(period) && period > 0) {
+        payload.period = period;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const resp = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        const data = safeJsonParse(await resp.text(), {});
+        clearTimeout(timer);
+
+        if (!resp.ok || data?.status) {
+          return res.status(502).json({
+            ok: false,
+            message: data?.status ? `خطای زمان‌بندی ملی‌پیامک: ${String(data.status)}` : `خطای زمان‌بندی (کد ${resp.status})`,
+          });
+        }
+
+        const scheduleId = data?.id ? Number(data.id) : undefined;
+        await recordDeliveryLog(db, {
+          channel: "SMS",
+          kind: "BULK",
+          recipientName: body.name || null,
+          recipientPhone: phone,
+          messagePreview: `[زمان‌بندی شده: ${dateStr}] ${message}`,
+          providerMessageId: scheduleId ? String(scheduleId) : undefined,
+          status: "SENT",
+          sentBy: session.username,
+          sentByName: session.fullName,
+        });
+
+        res.json({ ok: true, scheduleId, message: "پیامک با موفقیت زمان‌بندی شد." });
+      } catch (err: any) {
+        clearTimeout(timer);
+        res.status(500).json({ ok: false, message: `خطا در ارتباط با وب‌سرویس ملی‌پیامک: ${err?.message || "نامشخص"}` });
+      }
     })
   );
 
