@@ -1294,10 +1294,10 @@ export const AdvertisingPage: React.FC<AdvertisingPageProps> = ({ loggedInUser, 
                                     <div className="space-y-3">
                                         <div className="flex items-center justify-between">
                                             <span className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
-                                                camp.platform === 'INSTAGRAM' ? 'bg-pink-100 text-pink-700' :
-                                                camp.platform === 'TELEGRAM' ? 'bg-sky-100 text-sky-700' :
-                                                camp.platform === 'SMS' ? 'bg-orange-100 text-orange-700' :
-                                                camp.platform === 'WHATSAPP' ? 'bg-emerald-100 text-emerald-700' :
+                                                (camp.platform as string) === 'INSTAGRAM' ? 'bg-pink-100 text-pink-700' :
+                                                (camp.platform as string) === 'TELEGRAM' ? 'bg-sky-100 text-sky-700' :
+                                                (camp.platform as string) === 'SMS' ? 'bg-orange-100 text-orange-700' :
+                                                (camp.platform as string) === 'WHATSAPP' ? 'bg-emerald-100 text-emerald-700' :
                                                 'bg-slate-100 text-slate-700'
                                             }`}>
                                                 {camp.platform}

@@ -67,7 +67,7 @@ export const CarArbitrageSection: React.FC<CarArbitrageSectionProps> = ({
     const [copiedCardId, setCopiedCardId] = useState<string | null>(null);
 
     // Active Tab inside Arbitrage Section
-    const [activeSubTab, setActiveSubTab] = useState<'opportunities' | 'calculator'>('opportunities');
+    const [activeSubTab, setActiveSubTab] = useState<'opportunities' | 'calculator' | 'matrix'>('opportunities');
 
     // Selected Target City for Inquiry (all, shiraz, tehran, or isfahan)
     const [selectedInquiryCity, setSelectedInquiryCity] = useState<'all' | ArbitrageCityKey>('all');

@@ -27,6 +27,8 @@ import {
   resolveCommissionAccessForSession,
   SENSITIVE_ORDER_FIELDS,
 } from "./commissionApi";
+import { mountWordpressApiRoutes } from "./wordpressApi";
+import { mountPwaNotificationRoutes } from "./pwaNotifications";
 
 const LEGACY_AUDIT_TABLES: readonly string[] = [
   "cars",
@@ -5322,6 +5324,12 @@ export const createMysqlApiRouter = (): express.Router => {
     findColumnCI,
     loadUserPermissionProfile,
   });
+
+  // Mount WordPress REST API management and inventory sync
+  mountWordpressApiRoutes(router);
+
+  // Mount intranet PWA browser notifications and inbox
+  mountPwaNotificationRoutes(router);
 
   // WhatsApp outbound gateway (not configured in direct MySQL mode)
   router.post("/whatsapp/send", requireAuth, (_req: express.Request, res: express.Response) => {

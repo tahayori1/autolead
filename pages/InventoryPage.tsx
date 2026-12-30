@@ -241,12 +241,12 @@ const InventoryPage: React.FC<InventoryPageProps> = ({ loggedInUser = null }) =>
             // Status condition (Strictly available by default)
             let matchesStatus = true;
             if (selectedStatus === ConditionStatus.AVAILABLE) {
-                matchesStatus = (c.status === ConditionStatus.AVAILABLE || c.status === 'موجود') && 
+                matchesStatus = ((c.status as string) === ConditionStatus.AVAILABLE || (c.status as string) === 'موجود') && 
                                (c.stock_quantity === undefined || c.stock_quantity === null || c.stock_quantity > 0);
             } else if (selectedStatus === ConditionStatus.CAPACITY_FULL) {
-                matchesStatus = c.status === ConditionStatus.CAPACITY_FULL || c.status === 'تکمیل ظرفیت';
+                matchesStatus = (c.status as string) === ConditionStatus.CAPACITY_FULL || (c.status as string) === 'تکمیل ظرفیت';
             } else if (selectedStatus === ConditionStatus.SOLD_OUT) {
-                matchesStatus = c.status === ConditionStatus.SOLD_OUT || c.status === 'فروخته شد' || (c.stock_quantity !== undefined && c.stock_quantity !== null && c.stock_quantity <= 0);
+                matchesStatus = (c.status as string) === ConditionStatus.SOLD_OUT || (c.status as string) === 'فروخته شد' || (c.stock_quantity !== undefined && c.stock_quantity !== null && c.stock_quantity <= 0);
             } else if (selectedStatus === 'all') {
                 matchesStatus = true;
             } else {

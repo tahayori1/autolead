@@ -1580,7 +1580,7 @@ export const AttendancePage: React.FC<Props> = ({ isAdmin = true, loggedInUser =
                                                                     {sheet.records.length} روز
                                                                 </td>
                                                                 <td className="p-3 text-center font-mono font-bold text-slate-800 dark:text-slate-200">
-                                                                    {sheet.summary.totalPresentTime || '—'}
+                                                                    {sheet.summary.totalPresence || '—'}
                                                                 </td>
                                                                 <td className="p-3 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">
                                                                     {sheet.summary.totalOvertime ? `+${sheet.summary.totalOvertime}` : '۰'}

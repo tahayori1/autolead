@@ -107,7 +107,7 @@ export const SalesManagerAssistantPanel: React.FC<SalesManagerAssistantPanelProp
             if (c.model) set.add(String(c.model).trim());
         });
         (allCarsCatalog || []).forEach(car => {
-            if (car.model) set.add(String(car.model).trim());
+            if ((car as any).model) set.add(String((car as any).model).trim());
         });
         return Array.from(set).filter(Boolean).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
     }, [conditions, allCarsCatalog]);

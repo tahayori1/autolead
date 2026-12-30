@@ -64,9 +64,18 @@ export const broadcastPwaNotification = async (
   }
 };
 
-export const mountPwaNotificationRoutes = (app: express.Express): void => {
+export const mountPwaNotificationRoutes = (app: express.Express | express.Router): void => {
+  const register = (
+    method: "get" | "post" | "put" | "patch" | "delete",
+    path: string,
+    ...handlers: express.RequestHandler[]
+  ) => {
+    (app as any)[method](`/api/pwa${path}`, ...handlers);
+    (app as any)[method](`/pwa${path}`, ...handlers);
+  };
+
   // SSE Real-time browser notification stream (intranet-friendly, zero external services)
-  app.get("/api/pwa/notifications/stream", async (req, res) => {
+  register("get", "/notifications/stream", async (req, res) => {
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -109,7 +118,7 @@ export const mountPwaNotificationRoutes = (app: express.Express): void => {
   });
 
   // Fetch inbox notifications
-  app.get("/api/pwa/notifications", async (req, res) => {
+  register("get", "/notifications", async (req, res) => {
     try {
       const session = extractSession(req);
       const username = String(req.query.username || session?.username || "").trim().toLowerCase();
@@ -129,7 +138,7 @@ export const mountPwaNotificationRoutes = (app: express.Express): void => {
   });
 
   // Mark notification as read
-  app.post("/api/pwa/notifications/mark-read", async (req, res) => {
+  register("post", "/notifications/mark-read", async (req, res) => {
     try {
       const session = extractSession(req);
       const username = String(req.body?.username || session?.username || "").trim().toLowerCase();

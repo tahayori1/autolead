@@ -351,7 +351,7 @@ const CarOrderModal: React.FC<CarOrderModalProps> = ({
                         const cond = conditionsData.find(c => c.id === editOrder.conditionId);
                         if (cond) {
                             setSelectedConditionObj(cond);
-                            if (cond.model) setSelectedPriceYear(cond.model);
+                            if (cond.model) setSelectedPriceYear(String(cond.model));
                         }
                     }
                 })
@@ -689,7 +689,7 @@ const CarOrderModal: React.FC<CarOrderModalProps> = ({
         }
 
         if (selectedConditionObj?.model) {
-            const condModelClean = selectedConditionObj.model.trim();
+            const condModelClean = String(selectedConditionObj.model).trim();
             const found = matchedCarPriceGroup.variants.find(v => v.year === condModelClean || v.rawModelName.includes(condModelClean));
             if (found) return found;
         }
@@ -896,7 +896,7 @@ const CarOrderModal: React.FC<CarOrderModalProps> = ({
     // Handle Condition Selection
     const handleSelectCondition = (c: CarSaleCondition) => {
         setSelectedConditionObj(c);
-        if (c.model) setSelectedPriceYear(c.model);
+        if (c.model) setSelectedPriceYear(String(c.model));
         const conditionText = `بخشنامه ${c.id}: ${c.sale_type} - ${c.pay_type} | مدل ${c.model} | تحویل ${c.delivery_time} | ${c.pay_type === PayType.CASH ? 'قیمت' : 'پیش‌پرداخت'} ${c.initial_deposit.toLocaleString('fa-IR')} تومان`;
         
         setFormData(prev => ({
@@ -3174,7 +3174,7 @@ const CarOrderModal: React.FC<CarOrderModalProps> = ({
                                                     </label>
                                                     <input 
                                                         type="text" 
-                                                        required={formData.sellerType !== 'COMPANY_WAREHOUSE'}
+                                                        required={(formData.sellerType as string) !== 'COMPANY_WAREHOUSE'}
                                                         className="w-full px-4 py-2.5 border rounded-xl dark:bg-slate-700 dark:border-slate-600 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500 font-bold" 
                                                         value={formData.sellerName} 
                                                         onChange={e => setFormData({...formData, sellerName: e.target.value})} 

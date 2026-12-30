@@ -45,6 +45,7 @@ import MarketingStrategyPage from './pages/MarketingStrategyPage';
 import OrgChartPage from './pages/OrgChartPage';
 import ActivityManagementPage from './pages/ActivityManagementPage';
 import McpCenterPage from './pages/McpCenterPage';
+import WordpressManagerPage from './pages/WordpressManagerPage';
 import Spinner from './components/Spinner';
 import { LogoutIcon } from './components/icons/LogoutIcon';
 import { SettingsIcon } from './components/icons/SettingsIcon';
@@ -82,7 +83,7 @@ import OfflineStatusBanner from './components/OfflineStatusBanner';
 import type { MyProfile } from './types';
 import AutoRefreshWidget, { REFRESH_OPTIONS, formatRemainingTime } from './components/AutoRefreshWidget';
 
-export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
+export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'wordpress-manager' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
 
 interface MenuItemProps {
     label: string;
@@ -366,10 +367,11 @@ const App: React.FC = () => {
         'operator-scores': 'reports',
         'access-control': 'access-control',
         'mcp-server': 'settings',
+        'wordpress-manager': 'settings',
         settings: 'settings',
     };
 
-    const ADMIN_ONLY_VIEWS: ActiveView[] = ['access-control', 'settings', 'mcp-server', 'advertising-campaigns'];
+    const ADMIN_ONLY_VIEWS: ActiveView[] = ['access-control', 'settings', 'mcp-server', 'wordpress-manager', 'advertising-campaigns'];
 
     const isFullAccessUser = useMemo(() => {
         if (!currentUser) return false;
@@ -384,7 +386,7 @@ const App: React.FC = () => {
         if (view === 'home' || view === 'my-profile' || view === 'about' || view === 'ai-assistant') {
             return true;
         }
-        if (view === 'mcp-server') return isFullAccessUser;
+        if (view === 'mcp-server' || view === 'wordpress-manager') return isFullAccessUser;
         if (isFullAccessUser) return true;
         const userPerms = Array.isArray(currentUser?.permissions) ? currentUser!.permissions! : [];
         if (userPerms.length > 0) {
@@ -576,6 +578,7 @@ const App: React.FC = () => {
                 ] : []),
                 ...(isFullAccessUser ? [
                     { view: 'mcp-server' as ActiveView, label: 'سرور MCP (اتصال ایجنت‌ها)', icon: <Plug className="w-5 h-5 text-sky-500" /> },
+                    { view: 'wordpress-manager' as ActiveView, label: 'مدیریت سایت وردپرس', icon: <Globe className="w-5 h-5 text-emerald-500" /> },
                 ] : [])
             ]
         },
@@ -947,6 +950,7 @@ const App: React.FC = () => {
                 {activeView === 'operator-scores' && <OperatorCallScoresPage />}
                 {activeView === 'settings' && <SettingsPage />}
                 {activeView === 'mcp-server' && isFullAccessUser && <McpCenterPage />}
+                {activeView === 'wordpress-manager' && isFullAccessUser && <WordpressManagerPage loggedInUser={currentUser} />}
 
                 {activeView === 'commission' && <CommissionPage loggedInUser={currentUser} />}
                 {activeView === 'corrective-actions' && <CorrectiveActionsPage />}

@@ -807,22 +807,107 @@ export const buildPriceListDigest = async (db: Pool, resolveActualTableName: (db
   }
 };
 
-export const buildInventoryListDigest = async (db: Pool, resolveActualTableName: (db: Pool, n: string) => Promise<string>): Promise<string> => {
-  try {
-    const condTable = await resolveActualTableName(db, "conditions");
-    const [rows] = await db.query<RowDataPacket[]>(
-      `SELECT name, carName, company, price, color, delivery, status FROM \`${condTable}\` WHERE status IS NULL OR status = '' OR status LIKE '%فعال%' OR status LIKE '%موجود%' ORDER BY id DESC LIMIT 15`
+export interface ParsedInventoryItem {
+  id: number;
+  carName: string;
+  modelYear: string;
+  saleType: string;
+  payType: string;
+  colors: string;
+  deliveryTime: string;
+  initialDeposit: number;
+  priceFormatted: string;
+  status: string;
+  stockQuantity: number;
+  descriptions: string;
+}
+
+export const getInventoryItems = async (
+  db: Pool,
+  resolveActualTableName: (db: Pool, n: string) => Promise<string>,
+  limit = 25
+): Promise<ParsedInventoryItem[]> => {
+  const condTable = await resolveActualTableName(db, "conditions");
+  let [rows] = await db.query<RowDataPacket[]>(
+    `SELECT * FROM \`${condTable}\` WHERE (status IS NULL OR status = '' OR status LIKE '%فعال%' OR status LIKE '%موجود%' OR LOWER(status) = 'available' OR LOWER(status) = 'active') AND (is_public = 1 OR is_public IS NULL) ORDER BY id DESC LIMIT ?`,
+    [limit]
+  );
+  if (!rows || rows.length === 0) {
+    const [allRows] = await db.query<RowDataPacket[]>(
+      `SELECT * FROM \`${condTable}\` WHERE (is_public = 1 OR is_public IS NULL) ORDER BY id DESC LIMIT ?`,
+      [limit]
     );
-    if (!rows.length) return "در حال حاضر موجودی فعالی ثبت نشده است.";
-    const lines = rows.map((r) => {
-      const name = String(r.carName || r.name || "خودرو").trim();
-      const price = formatPriceToman(r.price);
-      const color = r.color ? ` (${String(r.color).trim()})` : "";
-      const delivery = r.delivery ? ` | ${String(r.delivery).trim()}` : "";
-      return `• ${name}${color}: ${price}${delivery}`;
+    rows = allRows;
+  }
+  if (!rows || rows.length === 0) {
+    const [fallbackRows] = await db.query<RowDataPacket[]>(
+      `SELECT * FROM \`${condTable}\` ORDER BY id DESC LIMIT ?`,
+      [limit]
+    );
+    rows = fallbackRows;
+  }
+
+  return rows.map((r) => {
+    const carName = String(r.car_model || r.carName || r.name || r.car || "خودرو").trim();
+    const modelYear = r.model ? String(r.model).trim() : "";
+    const saleType = String(r.sale_type || "").trim();
+    const payType = String(r.pay_type || "").trim();
+    let colors = "";
+    if (Array.isArray(r.colors)) {
+      colors = r.colors.join("، ");
+    } else if (typeof r.colors === "string") {
+      colors = r.colors.replace(/[\[\]"']/g, "").trim();
+    }
+    const deliveryTime = String(r.delivery_time || r.delivery || "").trim();
+    const initialDeposit = Number(r.initial_deposit || r.price || r.marketPrice || 0);
+    const priceFormatted =
+      initialDeposit > 0
+        ? formatPriceToman(initialDeposit)
+        : r.initial_deposit
+          ? `${r.initial_deposit} تومان`
+          : "تماس بگیرید";
+    const status = String(r.status || "موجود").trim();
+    const stockQuantity = Number(r.stock_quantity || 0);
+    const descriptions = String(r.descriptions || r.description || "").trim();
+
+    return {
+      id: Number(r.id),
+      carName,
+      modelYear,
+      saleType,
+      payType,
+      colors,
+      deliveryTime,
+      initialDeposit,
+      priceFormatted,
+      status,
+      stockQuantity,
+      descriptions,
+    };
+  });
+};
+
+export const buildInventoryListDigest = async (
+  db: Pool,
+  resolveActualTableName: (db: Pool, n: string) => Promise<string>
+): Promise<string> => {
+  try {
+    const items = await getInventoryItems(db, resolveActualTableName, 25);
+    if (!items.length) {
+      return "در حال حاضر بخشنامه فروش یا موجودی فعالی ثبت نشده است.";
+    }
+
+    const lines = items.map((item, idx) => {
+      const num = (idx + 1).toLocaleString("fa-IR");
+      const year = item.modelYear ? ` (مدل ${item.modelYear})` : "";
+      const sale = item.saleType ? ` [${item.saleType}]` : "";
+      const delivery = item.deliveryTime ? ` | تحویل: ${item.deliveryTime}` : "";
+      const color = item.colors ? ` | رنگ: ${item.colors}` : "";
+      return `${num}. ${item.carName}${year}${sale}: ${item.priceFormatted}${delivery}${color}`;
     });
     return lines.join("\n");
-  } catch {
+  } catch (err: any) {
+    console.error("buildInventoryListDigest error:", err?.message || err);
     return "در حال حاضر امکان تهیه لیست موجودی وجود ندارد.";
   }
 };

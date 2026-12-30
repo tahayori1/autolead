@@ -752,7 +752,7 @@ const SalaryAdvancePage: React.FC = () => {
                 <div className="fixed inset-0 bg-black/60 dark:bg-black/80 flex items-center justify-center p-4 z-50 animate-fade-in">
                     <div className="bg-white dark:bg-slate-800 rounded-2xl w-full max-w-md shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden">
                         
-                        <div className={`px-6 py-4 text-white flex justify-between items-center ${reviewAction === 'APPROVED' ? 'bg-emerald-600' : 'bg-rose-600'}`}>
+                        <div className={`px-6 py-4 text-white flex justify-between items-center ${reviewAction === 'APPROVE' ? 'bg-emerald-600' : 'bg-rose-600'}`}>
                             <h3 className="font-extrabold text-sm flex items-center gap-2">
                                 {reviewAction === 'APPROVE' ? <Check className="w-5 h-5" /> : <X className="w-5 h-5" />}
                                 <span>بررسی نهایی درخواست مساعده {selectedRequestForReview.requesterName}</span>
@@ -791,10 +791,10 @@ const SalaryAdvancePage: React.FC = () => {
                                     type="button"
                                     onClick={handleConfirmReview}
                                     className={`flex-1 py-2.5 px-4 text-white font-bold text-xs rounded-xl transition-all shadow-sm ${
-                                        reviewAction === 'APPROVED' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
+                                        reviewAction === 'APPROVE' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
                                     }`}
                                 >
-                                    {reviewAction === 'APPROVED' ? 'تایید و ابلاغ مالی' : 'رد قطعی درخواست'}
+                                    {reviewAction === 'APPROVE' ? 'تایید و ابلاغ مالی' : 'رد قطعی درخواست'}
                                 </button>
                                 <button
                                     type="button"
