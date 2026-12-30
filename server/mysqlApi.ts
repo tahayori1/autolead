@@ -7,6 +7,7 @@ import {
   ensureAuditColumnsOnTable,
   mountAppStoreRoutes,
 } from "./mysqlAppStore";
+import { mountMessagingAndOtpRoutes } from "./messagingService";
 
 const LEGACY_AUDIT_TABLES: readonly string[] = [
   "cars",
@@ -263,16 +264,43 @@ const TRANSIENT_MYSQL_CODES = new Set([
   "ER_CON_COUNT_ERROR",
   "PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR",
   "PROTOCOL_ENQUEUE_AFTER_QUIT",
+  "POOL_CLOSED",
   "1040",
   "2006",
   "2013",
 ]);
 
+const extractMysqlErrorCode = (err: any): string => {
+  const direct = err?.code || err?.errno;
+  if (direct) return String(direct);
+  const causeCode = err?.cause?.code || err?.cause?.errno;
+  if (causeCode) return String(causeCode);
+  if (Array.isArray(err?.errors)) {
+    for (const sub of err.errors) {
+      const subCode = sub?.code || sub?.errno;
+      if (subCode) return String(subCode);
+    }
+  }
+  const msg = String(err?.message || "").toLowerCase();
+  if (msg.includes("pool is closed") || msg.includes("pool is already closed")) {
+    return "POOL_CLOSED";
+  }
+  if (msg.includes("econnrefused")) return "ECONNREFUSED";
+  if (msg.includes("etimedout")) return "ETIMEDOUT";
+  if (msg.includes("econnreset")) return "ECONNRESET";
+  if (msg.includes("connection lost") || msg.includes("closed state")) {
+    return "PROTOCOL_CONNECTION_LOST";
+  }
+  return "UNKNOWN";
+};
+
 const isTransientConnectionError = (err: any): boolean => {
-  const code = String(err?.code || err?.errno || "");
+  const code = extractMysqlErrorCode(err);
   if (TRANSIENT_MYSQL_CODES.has(code)) return true;
   const msg = String(err?.message || "").toLowerCase();
   return (
+    msg.includes("pool is closed") ||
+    msg.includes("pool is already closed") ||
     msg.includes("connection lost") ||
     msg.includes("closed state") ||
     msg.includes("econnreset") ||
@@ -749,11 +777,21 @@ const buildPool = (
   });
 };
 
+const schedulePoolClose = (oldPool: Pool | null | undefined, delayMs = 12_000) => {
+  if (!oldPool) return;
+  const timer = setTimeout(() => {
+    oldPool.end().catch(() => {});
+  }, delayMs);
+  if (typeof (timer as any).unref === "function") {
+    (timer as any).unref();
+  }
+};
+
 const rotatePoolAuthMode = (err: any): boolean => {
   const key = poolKey || getCurrentPoolKey();
   if (!key) return false;
   const current = activeAuthModeByKey.get(key) || getPreferredInitialMode(key);
-  const code = String(err?.code || err?.errno || "");
+  const code = extractMysqlErrorCode(err);
   let nextMode: PoolAuthMode | null = null;
 
   if (code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED") {
@@ -772,7 +810,7 @@ const rotatePoolAuthMode = (err: any): boolean => {
   const oldPool = pool;
   pool = null;
   poolKey = "";
-  if (oldPool) oldPool.end().catch(() => {});
+  schedulePoolClose(oldPool);
   console.warn(`MySQL pool switched auth mode: ${current} -> ${nextMode} (reason: ${code || "auth"})`);
   return true;
 };
@@ -797,7 +835,7 @@ export const getPool = (): Pool => {
     activeAuthModeByKey.set(key, desiredMode);
     actualTableNamesCache = null;
     tableColumnsCache.clear();
-    if (oldPool) oldPool.end().catch(() => {});
+    schedulePoolClose(oldPool);
   }
   return pool;
 };
@@ -806,13 +844,14 @@ let lastPoolRecycleAt = 0;
 const recyclePoolIfSame = (failedPool: Pool | null) => {
   const now = Date.now();
   // Debounce so concurrent failing requests do not thrash the pool
-  if (now - lastPoolRecycleAt < 1500) return;
+  if (now - lastPoolRecycleAt < 3000) return;
   if (!pool || (failedPool && pool !== failedPool)) return;
   lastPoolRecycleAt = now;
   const oldPool = pool;
   pool = null;
   poolKey = "";
-  oldPool.end().catch(() => {});
+  // Drain gracefully so sibling in-flight queries do not throw "Pool is closed."
+  schedulePoolClose(oldPool);
 };
 
 const runWithAuthFallback = async <T>(fn: (db: Pool) => Promise<T>): Promise<T> => {
@@ -825,7 +864,7 @@ const runWithAuthFallback = async <T>(fn: (db: Pool) => Promise<T>): Promise<T> 
       return await fn(getPool());
     } catch (err: any) {
       if (!isAuthOrSslRetryableError(err) || i === 2) throw err;
-      const code = String(err?.code || err?.errno || "");
+      const code = extractMysqlErrorCode(err);
       const nextMode: PoolAuthMode | null =
         code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED"
           ? mode === "tls"
@@ -842,14 +881,17 @@ const runWithAuthFallback = async <T>(fn: (db: Pool) => Promise<T>): Promise<T> 
       const oldPool = pool;
       pool = null;
       poolKey = "";
-      if (oldPool) oldPool.end().catch(() => {});
+      schedulePoolClose(oldPool);
     }
   }
   return fn(getPool());
 };
 
 const classifyMysqlError = (err: any): { code: string; message: string } => {
-  const code = String(err?.code || err?.errno || "UNKNOWN");
+  const code = extractMysqlErrorCode(err);
+  if (code === "POOL_CLOSED") {
+    return { code, message: "ارتباط با استخر دیتابیس موقتاً در حال بازتنظیم است؛ لطفاً لحظه‌ای دیگر تلاش کنید." };
+  }
   if (code === "ERR_INVALID_URL" || code === "ER_PARSE_ERROR") {
     return { code, message: "فرمت رشته اتصال دیتابیس (DATABASE_URL) نامعتبر است." };
   }
@@ -1566,6 +1608,7 @@ export const createMysqlApiRouter = (): express.Router => {
     "ER_BAD_DB_ERROR",
     "ER_CON_COUNT_ERROR",
     "ERR_INVALID_URL",
+    "POOL_CLOSED",
     "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED",
     "HANDSHAKE_NO_SSL_SUPPORT",
     "1040",
@@ -1586,22 +1629,27 @@ export const createMysqlApiRouter = (): express.Router => {
               return execute(authRetryLeft - 1, netRetryCount);
             }
           }
-          if (netRetryCount < 2 && !res.headersSent && isTransientConnectionError(err)) {
-            const code = String(err?.code || err?.errno || "");
+          if (netRetryCount < 3 && !res.headersSent && isTransientConnectionError(err)) {
+            const code = extractMysqlErrorCode(err);
+            // Only replace the pool on pool-level fatal states; mysql2 handles single dropped sockets automatically
             if (
-              code === "PROTOCOL_CONNECTION_LOST" ||
-              code === "ECONNRESET" ||
+              code === "POOL_CLOSED" ||
               code === "PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR" ||
               code === "PROTOCOL_ENQUEUE_AFTER_QUIT"
             ) {
               recyclePoolIfSame(poolSnapshot);
             }
-            const delayMs = netRetryCount === 0 ? 250 : 700;
-            await sleepMs(delayMs);
+            const baseDelays = [350, 900, 1800];
+            const jitter = Math.floor(Math.random() * 180);
+            await sleepMs((baseDelays[netRetryCount] ?? 1800) + jitter);
             return execute(authRetryLeft, netRetryCount + 1);
           }
           const info = classifyMysqlError(err);
-          console.error("MySQL API error:", req.path, info.code);
+          if (info.code === "UNKNOWN") {
+            console.error("MySQL API error:", req.path, info.code, String(err?.message || "").slice(0, 160));
+          } else {
+            console.error("MySQL API error:", req.path, info.code);
+          }
           if (!res.headersSent) {
             const status = CONNECTION_ERROR_CODES.has(info.code) ? 503 : 500;
             res.status(status).json({
@@ -2078,28 +2126,27 @@ export const createMysqlApiRouter = (): express.Router => {
   // ---------------- Car Prices & Quotes (211k rows optimized) ----------------
 
   const fetchLatestPriceQuotes = async (): Promise<RowDataPacket[]> => {
-    if (cachedLatestQuotes && Date.now() - cachedLatestQuotes.ts < QUOTES_CACHE_TTL_MS) {
-      return cachedLatestQuotes.rows;
-    }
-    const db = getPool();
-    // Fast PK range scan over recent quotes instead of full 211k-row scan
-    const [maxRows] = await db.query<RowDataPacket[]>("SELECT MAX(id) AS max_id FROM price_quotes");
-    const maxId = Number(maxRows[0]?.max_id || 0);
-    const minScanId = Math.max(1, maxId - 45000);
-    const [rows] = await db.execute<RowDataPacket[]>(`
-      SELECT q.id, q.source_name, q.model_name, q.price_text, q.price_rial, q.status, q.captured_at
-      FROM price_quotes q
-      INNER JOIN (
-        SELECT source_name, model_name, MAX(id) AS max_id
-        FROM price_quotes
-        WHERE id >= ?
-        GROUP BY source_name, model_name
-        LIMIT 3000
-      ) latest ON q.id = latest.max_id
-      ORDER BY q.captured_at DESC
-    `, [minScanId]);
-    cachedLatestQuotes = { ts: Date.now(), rows };
-    return rows;
+    return getCachedReport("pub_car_price_quotes", QUOTES_CACHE_TTL_MS, false, async () => {
+      const db = getPool();
+      // Fast PK range scan over recent quotes instead of full 211k-row scan
+      const [maxRows] = await db.query<RowDataPacket[]>("SELECT MAX(id) AS max_id FROM price_quotes");
+      const maxId = Number(maxRows[0]?.max_id || 0);
+      const minScanId = Math.max(1, maxId - 45000);
+      const [rows] = await db.execute<RowDataPacket[]>(`
+        SELECT q.id, q.source_name, q.model_name, q.price_text, q.price_rial, q.status, q.captured_at
+        FROM price_quotes q
+        INNER JOIN (
+          SELECT source_name, model_name, MAX(id) AS max_id
+          FROM price_quotes
+          WHERE id >= ?
+          GROUP BY source_name, model_name
+          LIMIT 3000
+        ) latest ON q.id = latest.max_id
+        ORDER BY q.captured_at DESC
+      `, [minScanId]);
+      cachedLatestQuotes = { ts: Date.now(), rows };
+      return rows;
+    });
   };
 
   const buildPriceStatsFromQuotes = async (): Promise<Array<{
@@ -4190,17 +4237,27 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler,
   });
 
-  // Clear notice for external outbound messaging gateways (not backed by database tables)
-  const messagingNotConfigured = (_req: express.Request, res: express.Response) => {
+  // Mount real Bale Safir v3, Bale Bot API, SMS panel, OTP auth, and conditional smart messaging rules
+  mountMessagingAndOtpRoutes(router, {
+    getPool,
+    requireAuth,
+    requireAdmin,
+    asyncHandler,
+    resolveActualTableName,
+    getTableColumns,
+    findColumnCI,
+    signToken,
+    isFullAccessUserRow,
+    loadUserPermissionProfile,
+  });
+
+  // WhatsApp outbound gateway (not configured in direct MySQL mode)
+  router.post("/whatsapp/send", requireAuth, (_req: express.Request, res: express.Response) => {
     res.status(503).json({
-      error: "درگاه ارسال پیام خارجی (پیامک/واتساپ/بله) در حالت اتصال مستقیم به دیتابیس پیکربندی نشده است.",
-      message: "درگاه ارسال پیام خارجی (پیامک/واتساپ/بله) در حالت اتصال مستقیم به دیتابیس پیکربندی نشده است.",
+      error: "درگاه ارسال واتساپ پیکربندی نشده است. لطفاً از پیام‌رسان بله یا پنل پیامکی استفاده کنید.",
+      message: "درگاه ارسال واتساپ پیکربندی نشده است. لطفاً از پیام‌رسان بله یا پنل پیامکی استفاده کنید.",
     });
-  };
-  router.post("/whatsapp/send", requireAuth, messagingNotConfigured);
-  router.post("/sms/send", requireAuth, messagingNotConfigured);
-  router.post("/sms/bulksend", requireAuth, messagingNotConfigured);
-  router.post("/bale/send", requireAuth, messagingNotConfigured);
+  });
 
   // Fallback notice when MySQL mode is active for unsupported routes
   router.all("/{*splat}", (req, res) => {

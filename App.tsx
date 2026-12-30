@@ -950,7 +950,7 @@ const App: React.FC = () => {
                 {activeView === 'anonymous-feedback' && <AnonymousFeedbackPage />}
                 {activeView === 'zero-car-delivery' && <ZeroCarDeliveryPage />}
                 {activeView === 'my-profile' && <MyProfilePage />}
-                {activeView === 'notification-center' && <NotificationCenterPage />}
+                {activeView === 'notification-center' && <NotificationCenterPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
                 {activeView === 'used-cars' && <UsedCarPage />}
                 {activeView === 'marketing-planning' && (
                     <MarketingStrategyPage

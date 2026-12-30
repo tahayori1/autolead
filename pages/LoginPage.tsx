@@ -2,10 +2,11 @@
 import React, { useState, useEffect } from 'react';
 import { login, createUserAccount, submitPasswordResetRequest } from '../services/api';
 import type { PasswordResetRequest } from '../services/api';
+import { getOtpOptions, requestLoginOtp, verifyLoginOtp, type OtpOptions } from '../services/messagingClient';
 import PwaInstallModal from '../components/PwaInstallModal';
 import IntranetServerConfigModal from '../components/IntranetServerConfigModal';
 import { sha256Hex } from '../utils/runtimeConfig';
-import { Eye, EyeOff, KeyRound, X, CheckCircle2, Copy, Check, AlertCircle, ArrowRight } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, X, CheckCircle2, Copy, Check, AlertCircle, ArrowRight, Bot, MessageSquare, ShieldCheck } from 'lucide-react';
 
 interface LoginPageProps {
     onLoginSuccess: (token: string, id: number, remember: boolean) => void;
@@ -36,6 +37,16 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
     const [forgotResult, setForgotResult] = useState<PasswordResetRequest | null>(null);
     const [copiedForgot, setCopiedForgot] = useState(false);
 
+    // OTP Login State
+    const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
+    const [otpOptions, setOtpOptions] = useState<OtpOptions | null>(null);
+    const [otpChannel, setOtpChannel] = useState<'bale' | 'sms'>('bale');
+    const [otpIdentifier, setOtpIdentifier] = useState('');
+    const [otpStep, setOtpStep] = useState<'request' | 'verify'>('request');
+    const [otpCode, setOtpCode] = useState('');
+    const [otpMaskedPhone, setOtpMaskedPhone] = useState('');
+    const [otpCountdown, setOtpCountdown] = useState(0);
+
     useEffect(() => {
         const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
         const wasDismissed = sessionStorage.getItem('pwaInstallModalDismissed') === 'true';
@@ -47,6 +58,34 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
             return () => clearTimeout(timer);
         }
     }, []);
+
+    useEffect(() => {
+        let active = true;
+        getOtpOptions()
+            .then((opts) => {
+                if (!active) return;
+                setOtpOptions(opts);
+                if (opts.defaultChannel === 'sms' && opts.channels.sms) {
+                    setOtpChannel('sms');
+                } else if (opts.channels.bale) {
+                    setOtpChannel('bale');
+                } else if (opts.channels.sms) {
+                    setOtpChannel('sms');
+                }
+            })
+            .catch(() => {
+                // Keep password login functional even if OTP options cannot be loaded
+            });
+        return () => {
+            active = false;
+        };
+    }, []);
+
+    useEffect(() => {
+        if (otpCountdown <= 0) return;
+        const timer = setTimeout(() => setOtpCountdown((c) => Math.max(0, c - 1)), 1000);
+        return () => clearTimeout(timer);
+    }, [otpCountdown]);
 
     const hashPassword = async (pwd: string): Promise<string> => {
         return sha256Hex(pwd);
@@ -172,8 +211,56 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
         }
     };
 
+    const handleRequestOtp = async (e?: React.FormEvent) => {
+        if (e) e.preventDefault();
+        if (!otpIdentifier.trim()) {
+            setError('شماره موبایل یا نام کاربری را وارد کنید.');
+            return;
+        }
+        setLoading(true);
+        setError(null);
+        setSuccessMessage(null);
+        try {
+            const res = await requestLoginOtp(otpIdentifier.trim(), otpChannel);
+            setOtpMaskedPhone(res.maskedPhone || otpIdentifier.trim());
+            setOtpStep('verify');
+            setOtpCode('');
+            setOtpCountdown(60);
+            setSuccessMessage(
+                res.message ||
+                    `کد تایید از طریق ${otpChannel === 'bale' ? 'پیام‌رسان بله' : 'پنل پیامکی'} ارسال شد.`
+            );
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'خطا در ارسال کد یکبار مصرف.');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleVerifyOtp = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!/^\d{4,8}$/.test(otpCode.trim())) {
+            setError('کد یکبار مصرف را به‌صورت عددی وارد کنید.');
+            return;
+        }
+        setLoading(true);
+        setError(null);
+        setSuccessMessage(null);
+        try {
+            const response = await verifyLoginOtp(otpIdentifier.trim(), otpCode.trim());
+            onLoginSuccess(response.token, response.id, rememberMe);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'کد وارد شده نامعتبر یا منقضی شده است.');
+        } finally {
+            setLoading(false);
+        }
+    };
+
     const toggleView = () => {
         setIsLoginView(!isLoginView);
+        setLoginMethod('password');
+        setOtpStep('request');
+        setOtpCode('');
         setUsername('');
         setPassword('');
         setConfirmPassword('');
@@ -208,7 +295,43 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
                      <p className="text-slate-500 dark:text-slate-400 mt-2">{subTitle}</p>
                 </div>
                 <div className="bg-white dark:bg-slate-800 p-8 rounded-2xl shadow-lg transition-colors duration-300">
-                    <h2 className="text-xl font-semibold text-center text-slate-700 dark:text-slate-200 mb-6">{title}</h2>
+                    <h2 className="text-xl font-semibold text-center text-slate-700 dark:text-slate-200 mb-5">{title}</h2>
+
+                    {isLoginView && (
+                        <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl mb-5">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setLoginMethod('password');
+                                    setError(null);
+                                    setSuccessMessage(null);
+                                }}
+                                className={`py-2 rounded-lg text-xs font-bold transition ${
+                                    loginMethod === 'password'
+                                        ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs'
+                                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+                                }`}
+                            >
+                                ورود با رمز عبور
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setLoginMethod('otp');
+                                    setError(null);
+                                    setSuccessMessage(null);
+                                }}
+                                className={`py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 ${
+                                    loginMethod === 'otp'
+                                        ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs'
+                                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+                                }`}
+                            >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>ورود با کد OTP</span>
+                            </button>
+                        </div>
+                    )}
 
                     {successMessage && (
                         <div className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded-lg text-center text-sm mb-4" role="alert">
@@ -222,6 +345,157 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
                         </div>
                     )}
 
+                    {isLoginView && loginMethod === 'otp' ? (
+                        otpOptions && !otpOptions.enabled ? (
+                            <div className="text-center p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                                ورود با رمز یکبار مصرف (OTP) در حال حاضر توسط مدیر سیستم غیرفعال است. لطفاً با رمز عبور وارد شوید.
+                            </div>
+                        ) : otpStep === 'request' ? (
+                            <form onSubmit={handleRequestOtp} className="space-y-4">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+                                        روش دریافت کد یکبار مصرف
+                                    </label>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button
+                                            type="button"
+                                            disabled={otpOptions !== null && !otpOptions.channels.bale}
+                                            onClick={() => setOtpChannel('bale')}
+                                            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl border text-xs font-bold transition disabled:opacity-45 disabled:cursor-not-allowed ${
+                                                otpChannel === 'bale'
+                                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                                                    : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                            }`}
+                                        >
+                                            <Bot className="w-4 h-4" />
+                                            <span>پیام‌رسان بله</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={otpOptions !== null && !otpOptions.channels.sms}
+                                            onClick={() => setOtpChannel('sms')}
+                                            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl border text-xs font-bold transition disabled:opacity-45 disabled:cursor-not-allowed ${
+                                                otpChannel === 'sms'
+                                                    ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-500 text-sky-700 dark:text-sky-300'
+                                                    : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                            }`}
+                                        >
+                                            <MessageSquare className="w-4 h-4" />
+                                            <span>پنل پیامکی</span>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label htmlFor="otp-identifier" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+                                        شماره موبایل یا نام کاربری
+                                    </label>
+                                    <input
+                                        id="otp-identifier"
+                                        type="text"
+                                        value={otpIdentifier}
+                                        onChange={(e) => setOtpIdentifier(e.target.value)}
+                                        placeholder="09123456789 یا username"
+                                        required
+                                        dir="ltr"
+                                        disabled={loading}
+                                        className="w-full px-4 py-2.5 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
+                                    />
+                                </div>
+                                <div className="flex items-center">
+                                    <input
+                                        id="remember-me-otp"
+                                        type="checkbox"
+                                        checked={rememberMe}
+                                        onChange={handleRememberChange}
+                                        className="h-4 w-4 text-sky-600 focus:ring-sky-500 border-slate-300 rounded ml-2"
+                                    />
+                                    <label htmlFor="remember-me-otp" className="text-sm text-slate-600 dark:text-slate-400">
+                                        مرا به خاطر بسپار
+                                    </label>
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={loading}
+                                    className="w-full flex justify-center items-center gap-2 bg-sky-600 text-white font-semibold px-6 py-3 rounded-lg hover:bg-sky-700 transition-colors shadow disabled:bg-sky-400 disabled:cursor-not-allowed"
+                                >
+                                    {loading ? (
+                                        <>
+                                            <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                                            <span>در حال ارسال کد...</span>
+                                        </>
+                                    ) : (
+                                        <span>ارسال کد تایید</span>
+                                    )}
+                                </button>
+                            </form>
+                        ) : (
+                            <form onSubmit={handleVerifyOtp} className="space-y-4">
+                                <div className="text-center text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
+                                    کد ۶ رقمی ارسال‌شده از طریق{' '}
+                                    <span className="font-bold">{otpChannel === 'bale' ? 'پیام‌رسان بله' : 'پیامک'}</span>{' '}
+                                    به شماره <span className="font-mono font-bold" dir="ltr">{otpMaskedPhone}</span> را وارد کنید.
+                                </div>
+                                <div>
+                                    <label htmlFor="otp-code" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
+                                        کد یکبار مصرف
+                                    </label>
+                                    <input
+                                        id="otp-code"
+                                        type="text"
+                                        inputMode="numeric"
+                                        autoComplete="one-time-code"
+                                        value={otpCode}
+                                        onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
+                                        placeholder="------"
+                                        required
+                                        dir="ltr"
+                                        disabled={loading}
+                                        className="w-full px-4 py-3 text-center text-xl font-mono tracking-[0.45em] border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-sky-500 outline-none transition"
+                                    />
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={loading}
+                                    className="w-full flex justify-center items-center gap-2 bg-sky-600 text-white font-semibold px-6 py-3 rounded-lg hover:bg-sky-700 transition-colors shadow disabled:bg-sky-400 disabled:cursor-not-allowed"
+                                >
+                                    {loading ? (
+                                        <>
+                                            <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                                            <span>در حال بررسی کد...</span>
+                                        </>
+                                    ) : (
+                                        <span>تایید و ورود به سامانه</span>
+                                    )}
+                                </button>
+                                <div className="flex items-center justify-between text-xs pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setOtpStep('request');
+                                            setOtpCode('');
+                                            setError(null);
+                                            setSuccessMessage(null);
+                                        }}
+                                        className="text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 font-bold"
+                                    >
+                                        تغییر شماره یا کانال
+                                    </button>
+                                    {otpCountdown > 0 ? (
+                                        <span className="text-slate-400 font-bold">ارسال مجدد تا {otpCountdown} ثانیه دیگر</span>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            disabled={loading}
+                                            onClick={() => handleRequestOtp()}
+                                            className="text-sky-600 dark:text-sky-400 font-bold hover:underline"
+                                        >
+                                            ارسال مجدد کد
+                                        </button>
+                                    )}
+                                </div>
+                            </form>
+                        )
+                    ) : (
                     <form onSubmit={isLoginView ? handleLoginSubmit : handleSignUpSubmit} className="space-y-5">
                         <div>
                             <label htmlFor="username" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
@@ -329,6 +603,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onBackToHome }) =
                             </button>
                         </div>
                     </form>
+                    )}
                      <div className="text-center mt-6">
                         <button onClick={toggleView} className="text-sm text-sky-600 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 hover:underline">
                             {isLoginView ? 'حساب کاربری ندارید؟ ایجاد کنید' : 'حساب کاربری دارید؟ وارد شوید'}
