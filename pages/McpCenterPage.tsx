@@ -89,19 +89,10 @@ const SCOPE_PRESETS: Array<{ id: string; label: string; scopes: string[]; admin?
     },
 ];
 
+import { formatTehranDateTime } from '../utils/tehranTime';
+
 const formatDateTime = (iso: string | null | undefined): string => {
-    if (!iso) return '—';
-    try {
-        return new Date(iso).toLocaleString('fa-IR', {
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-        });
-    } catch {
-        return String(iso);
-    }
+    return formatTehranDateTime(iso);
 };
 
 const McpCenterPage: React.FC = () => {

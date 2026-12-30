@@ -96,13 +96,10 @@ const generateOtpCode = (): string => {
     return String(Math.floor(100000 + Date.now() % 900000));
 };
 
+import { formatTehranDateTime } from '../utils/tehranTime';
+
 const formatDateTime = (iso?: string | null) => {
-    if (!iso) return '—';
-    try {
-        return new Date(iso).toLocaleString('fa-IR');
-    } catch {
-        return iso;
-    }
+    return formatTehranDateTime(iso);
 };
 
 const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin = false, loggedInUser }) => {
