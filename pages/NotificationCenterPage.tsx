@@ -22,6 +22,14 @@ import { RulesBuilderTab } from '../components/messaging/RulesBuilderTab';
 import { MessagingSettingsTab } from '../components/messaging/MessagingSettingsTab';
 import { SystemAlertsTab } from '../components/messaging/SystemAlertsTab';
 import {
+    fetchPwaInbox,
+    markPwaNotificationRead,
+    requestBrowserNotificationPermission,
+    showDesktopNotification,
+    type PwaNotificationItem,
+} from '../services/pwaNotificationClient';
+import { getApiBaseUrl } from '../utils/runtimeConfig';
+import {
     Bell,
     Bot,
     CheckCircle2,
@@ -49,7 +57,7 @@ interface NotificationCenterPageProps {
     loggedInUser?: MyProfile | null;
 }
 
-type ActiveTab = 'SEND' | 'SYSTEM_ALERTS' | 'RULES' | 'LOGS' | 'TEMPLATES' | 'SETTINGS';
+type ActiveTab = 'SEND' | 'SYSTEM_ALERTS' | 'PWA_NOTIFICATIONS' | 'RULES' | 'LOGS' | 'TEMPLATES' | 'SETTINGS';
 type SendChannel = 'bale' | 'sms' | 'both';
 type SendMode = 'single' | 'bulk' | 'otp';
 type SendAudience = 'custom' | 'crm_customers' | 'staff';
@@ -106,6 +114,86 @@ const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin
     const [templates, setTemplates] = useState<ServerMessageTemplate[]>([]);
     const [logs, setLogs] = useState<ServerMessageLog[]>([]);
     const [loadingMeta, setLoadingMeta] = useState(false);
+
+    // PWA Notification Center & Intranet Stream state
+    const [pwaInbox, setPwaInbox] = useState<PwaNotificationItem[]>([]);
+    const [browserPerm, setBrowserPerm] = useState<NotificationPermission>(
+        typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default'
+    );
+    const [pwaFilter, setPwaFilter] = useState<string>('ALL');
+    const [loadingPwa, setLoadingPwa] = useState<boolean>(false);
+
+    const loadPwaInbox = useCallback(async () => {
+        const username = loggedInUser?.username || '';
+        if (!username) return;
+        setLoadingPwa(true);
+        try {
+            const items = await fetchPwaInbox(username);
+            setPwaInbox(items);
+        } catch {
+            // ignore
+        } finally {
+            setLoadingPwa(false);
+        }
+    }, [loggedInUser?.username]);
+
+    useEffect(() => {
+        void loadPwaInbox();
+        const username = loggedInUser?.username || '';
+        if (!username) return;
+
+        const base = getApiBaseUrl();
+        const es = new EventSource(`${base}/pwa/notifications/stream?username=${encodeURIComponent(username)}`);
+
+        es.onmessage = (event) => {
+            try {
+                const data = JSON.parse(event.data);
+                if (data && data.title && data.body) {
+                    const newItem: PwaNotificationItem = {
+                        id: data.id || `pwan-${Date.now()}`,
+                        channel: data.channel || 'SYSTEM',
+                        title: data.title,
+                        body: data.body,
+                        isRead: false,
+                        createdAt: data.createdAt || new Date().toISOString(),
+                    };
+                    setPwaInbox((prev) => [newItem, ...prev]);
+                    showDesktopNotification(newItem.title, newItem.body);
+                }
+            } catch {
+                // heartbeat or ping
+            }
+        };
+
+        return () => {
+            es.close();
+        };
+    }, [loggedInUser?.username, loadPwaInbox]);
+
+    const handleEnableBrowserPerm = async () => {
+        const granted = await requestBrowserNotificationPermission();
+        setBrowserPerm(typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default');
+        if (granted) {
+            showToast('اعلان‌های مرورگر با موفقیت فعال شد.', 'success');
+        } else {
+            showToast('اجازه دسترسی به اعلان‌ها صادر نشد یا مسدود است.', 'error');
+        }
+    };
+
+    const handleMarkPwaRead = async (id?: string, markAll?: boolean) => {
+        const username = loggedInUser?.username || '';
+        if (!username) return;
+        try {
+            await markPwaNotificationRead(username, id, markAll);
+            if (markAll) {
+                setPwaInbox((prev) => prev.map((i) => ({ ...i, isRead: true })));
+            } else if (id) {
+                setPwaInbox((prev) => prev.map((i) => (i.id === id ? { ...i, isRead: true } : i)));
+            }
+        } catch {
+            // ignore
+        }
+    };
 
     // Send Tab state
     const [channel, setChannel] = useState<SendChannel>('bale');
@@ -561,6 +649,7 @@ const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin
 
     const tabs: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number; adminOnly?: boolean }> = [
         { id: 'SEND', label: 'ارسال تکی، انبوه و OTP', icon: <Send className="w-4 h-4" /> },
+        { id: 'PWA_NOTIFICATIONS', label: 'اعلان‌های مرورگر (PWA)', icon: <Bell className="w-4 h-4 text-sky-500" />, badge: pwaInbox.filter((i) => !i.isRead).length || undefined },
         { id: 'SYSTEM_ALERTS', label: 'هشدارهای سیستم و نظرسنجی تماس', icon: <Bell className="w-4 h-4" />, adminOnly: true },
         { id: 'RULES', label: 'قوانین و شرط‌های هوشمند', icon: <SlidersHorizontal className="w-4 h-4" />, badge: rules.length || undefined },
         { id: 'LOGS', label: 'تاریخچه ارسال‌ها', icon: <Clock className="w-4 h-4" /> },
@@ -1450,6 +1539,156 @@ const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin
                                     </p>
                                 </div>
                             ))
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* PWA BROWSER NOTIFICATIONS TAB */}
+            {activeTab === 'PWA_NOTIFICATIONS' && (
+                <div className="space-y-4">
+                    <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 space-y-4 shadow-xs">
+                        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                            <div>
+                                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                                    مرکز اعلان‌های پاپ‌آپ PWA و بستر اینترانت
+                                </h2>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                                    دریافت آنی پیام‌های بله، پیامک و هشدارهای سیستم به صورت دسکتاپ/مرورگر بدون نیاز به سرویس‌های ابری خارجی (مانند Firebase).
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => void loadPwaInbox()}
+                                    disabled={loadingPwa}
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200"
+                                >
+                                    <RefreshCw className={`w-3.5 h-3.5 ${loadingPwa ? 'animate-spin' : ''}`} />
+                                    <span>بروزرسانی</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => void handleMarkPwaRead(undefined, true)}
+                                    className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-xs font-bold text-slate-700 dark:text-slate-200"
+                                >
+                                    علامت‌گذاری همه به عنوان خوانده‌شده
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Permission Banner */}
+                        <div className="p-4 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                            <div className="text-xs space-y-1">
+                                <div className="font-bold text-sky-900 dark:text-sky-200">
+                                    وضعیت دسترسی مرورگر: {browserPerm === 'granted' ? 'فعال و مجاز ✅' : browserPerm === 'denied' ? 'مسدود شده ❌' : 'در انتظار تایید ⚠️'}
+                                </div>
+                                <div className="text-sky-700 dark:text-sky-300">
+                                    {browserPerm === 'granted'
+                                        ? 'مرورگر شما اجازه نمایش نوتیفیکیشن‌های پاپ‌آپ را صادر کرده است.'
+                                        : 'برای دریافت هشدارها حتی زمانی که برنامه در پس‌زمینه است، دسترسی اعلان‌ها را فعال کنید.'}
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                                {browserPerm !== 'granted' && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleEnableBrowserPerm()}
+                                        className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs"
+                                    >
+                                        فعال‌سازی اعلان‌های مرورگر
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => showDesktopNotification('تست اعلان پاپ‌آپ AutoLead', 'این یک پیام آزمایشی از مرکز اعلان‌های اینترانت است.')}
+                                    className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-xs font-bold"
+                                >
+                                    ارسال تست پاپ‌آپ
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Filter Bar */}
+                        <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-700">
+                            {['ALL', 'UNREAD', 'BALE', 'SMS', 'SYSTEM'].map((fKey) => (
+                                <button
+                                    key={fKey}
+                                    type="button"
+                                    onClick={() => setPwaFilter(fKey)}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                                        pwaFilter === fKey
+                                            ? 'bg-sky-600 text-white'
+                                            : 'bg-slate-100 dark:bg-slate-700/60 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                                    }`}
+                                >
+                                    {fKey === 'ALL' && 'همه'}
+                                    {fKey === 'UNREAD' && 'فقط خوانده‌نشده'}
+                                    {fKey === 'BALE' && 'بله'}
+                                    {fKey === 'SMS' && 'پیامک'}
+                                    {fKey === 'SYSTEM' && 'سیستم'}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* Inbox List */}
+                    <div className="space-y-2.5">
+                        {pwaInbox
+                            .filter((item) => {
+                                if (pwaFilter === 'UNREAD') return !item.isRead;
+                                if (pwaFilter === 'BALE') return item.channel === 'BALE';
+                                if (pwaFilter === 'SMS') return item.channel === 'SMS';
+                                if (pwaFilter === 'SYSTEM') return item.channel === 'SYSTEM';
+                                return true;
+                            })
+                            .map((item) => (
+                                <div
+                                    key={item.id}
+                                    className={`bg-white dark:bg-slate-800 rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+                                        item.isRead
+                                            ? 'border-slate-200 dark:border-slate-700 opacity-85'
+                                            : 'border-sky-300 dark:border-sky-700 bg-sky-50/40 dark:bg-sky-950/20 shadow-xs'
+                                    }`}
+                                >
+                                    <div className="space-y-1 min-w-0">
+                                        <div className="flex items-center gap-2">
+                                            <span
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                                    item.channel === 'BALE'
+                                                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300'
+                                                        : item.channel === 'SMS'
+                                                        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300'
+                                                        : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                                                }`}
+                                            >
+                                                {item.channel}
+                                            </span>
+                                            <h3 className="text-sm font-bold text-slate-900 dark:text-white">{item.title}</h3>
+                                            {!item.isRead && (
+                                                <span className="w-2 h-2 rounded-full bg-sky-600 shrink-0" title="خوانده نشده" />
+                                            )}
+                                        </div>
+                                        <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                                            {item.body}
+                                        </p>
+                                        <div className="text-[11px] text-slate-400">{formatDateTime(item.createdAt)}</div>
+                                    </div>
+                                    {!item.isRead && (
+                                        <button
+                                            type="button"
+                                            onClick={() => void handleMarkPwaRead(item.id)}
+                                            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 shrink-0 self-start sm:self-auto"
+                                        >
+                                            علامت‌گذاری به‌عنوان خوانده‌شده
+                                        </button>
+                                    )}
+                                </div>
+                            ))}
+                        {pwaInbox.length === 0 && (
+                            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-12 text-center text-xs text-slate-400">
+                                هیچ اعلانی در صندوق پستی شما وجود ندارد.
+                            </div>
                         )}
                     </div>
                 </div>

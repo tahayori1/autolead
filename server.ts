@@ -55,6 +55,7 @@ import {
   isMysqlConfigured,
 } from "./server/mysqlApi";
 import { mountMcpServerRoutes } from "./server/mcpServer";
+import { mountPwaNotificationRoutes } from "./server/pwaNotifications";
 
 const DEFAULT_API_BASE_URL = "";
 const DEFAULT_AI_CHAT_WEBHOOK_URL = "";
@@ -487,6 +488,9 @@ async function startServer() {
 
   // Model Context Protocol (MCP) Streamable HTTP Server & Admin APIs
   mountMcpServerRoutes(app);
+
+  // Intranet-friendly PWA Browser Notification Stream & Inbox API
+  mountPwaNotificationRoutes(app);
 
   // Live Bama Car Review Scraper Proxy (SSRF-safe: strictly restricted to https://bama.ir/car-reviews/...)
   app.get("/api/bama/refresh-review", async (req, res) => {

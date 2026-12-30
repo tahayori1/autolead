@@ -10,6 +10,7 @@ import {
   sendViaBaleSafir,
   sendViaSmsPanel,
 } from "./messagingService";
+import { broadcastPwaNotification } from "./pwaNotifications";
 
 export type NotificationChannelMode = "bale" | "sms" | "both";
 export type NotificationTargetMode =
@@ -908,6 +909,16 @@ export const dispatchSystemEvent = async (
       });
       sent += res.sentCount;
       failed += res.failedCount;
+
+      if (rec.username) {
+        void broadcastPwaNotification(rec.username, {
+          id: `pwan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          channel: rule.channels.toUpperCase(),
+          title: rule.label,
+          body: message,
+          createdAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
     }
     return { sent, failed, skipped: false };
   } catch (err: any) {
