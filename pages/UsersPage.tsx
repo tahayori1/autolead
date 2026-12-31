@@ -23,7 +23,7 @@ import BroadcastModal from '../components/BroadcastModal';
 import CarOrderModal from '../components/CarOrderModal';
 import { BroadcastIcon } from '../components/icons/BroadcastIcon';
 import { CloseIcon } from '../components/icons/CloseIcon';
-import UserFilterPanel, { type UserFilters, type ItemsLimitType } from '../components/UserFilterPanel';
+import UserFilterPanel, { type UserFilters, type ItemsLimitType, type StaffCoverageStats } from '../components/UserFilterPanel';
 import { PlusIcon } from '../components/icons/PlusIcon';
 import { ExportIcon } from '../components/icons/ExportIcon';
 import { CopyIcon } from '../components/icons/CopyIcon';
@@ -157,6 +157,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         reference: 'all', 
         status: 'all', 
         myLeadsOnly: false, 
+        hideUnanswered: false,
+        reportCoverageFilter: 'all',
         staffUserId: 'all',
         activityFilter: 'all',
         meetingFilter: 'all',
@@ -565,8 +567,18 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         if (filters.surveyFilter && filters.surveyFilter !== 'all') {
             loadSurveyData(false);
         }
+        if (filters.myLeadsOnly) {
+            loadActivityData();
+            loadMeetingData();
+            loadSurveyData(false);
+        }
+        if (filters.reportCoverageFilter && filters.reportCoverageFilter !== 'all') {
+            loadActivityData();
+        }
         if (filters.staffUserId && filters.staffUserId !== 'all') {
             loadActivityData();
+            loadMeetingData();
+            loadSurveyData(false);
             loadAdvancedFilterOptions();
         }
         if (filters.reference && filters.reference !== 'all') {
@@ -576,7 +588,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             loadActivityData();
             loadMeetingData();
         }
-    }, [filters.activityFilter, filters.meetingFilter, filters.surveyFilter, filters.staffUserId, filters.reference, filters.datePreset, loadActivityData, loadMeetingData, loadSurveyData, loadAdvancedFilterOptions]);
+    }, [filters.activityFilter, filters.meetingFilter, filters.surveyFilter, filters.myLeadsOnly, filters.reportCoverageFilter, filters.staffUserId, filters.reference, filters.datePreset, loadActivityData, loadMeetingData, loadSurveyData, loadAdvancedFilterOptions]);
 
     // Auto-refresh timer mappings
     const getIntervalSeconds = useCallback(() => {
@@ -1001,20 +1013,77 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         return result;
     }, [telephonyLogsByPhone10, staffUsers, aliasRevision, callLogs, activeDateRange]);
 
-    const filteredUsers = useMemo(() => {
+    const { filteredUsers, staffCoverageStats } = useMemo<{
+        filteredUsers: User[];
+        staffCoverageStats: StaffCoverageStats | undefined;
+    }>(() => {
         const lowercasedQuery = filters.query.toLowerCase();
+        const normToken = (v: unknown): string =>
+            String(v ?? '')
+                .replace(/ي/g, 'ی')
+                .replace(/ك/g, 'ک')
+                .replace(/\u200c/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
 
-        // 1. Sets for Activity (Call logs & Journals)
+        const aliases = getResponderAliases();
+        const buildTargetTokens = (opts: { id?: string | number | null; username?: string | null; fullName?: string | null; mobile?: string | null }) => {
+            const tokens = new Set<string>();
+            if (opts.username) tokens.add(normToken(opts.username));
+            if (opts.fullName) tokens.add(normToken(opts.fullName));
+            if (opts.mobile) {
+                const p10 = normalizePhone10(opts.mobile);
+                if (p10) tokens.add(p10);
+            }
+            // Add VoIP responder alias keys & display names mapped to this staff member
+            if (aliases && typeof aliases === 'object') {
+                Object.entries(aliases).forEach(([aliasKey, displayVal]) => {
+                    const ak = normToken(aliasKey);
+                    const dv = normToken(displayVal);
+                    if (dv && (tokens.has(dv) || (opts.fullName && dv.includes(normToken(opts.fullName))) || (opts.username && ak === normToken(opts.username)))) {
+                        if (ak) tokens.add(ak);
+                        if (dv) tokens.add(dv);
+                    }
+                });
+            }
+            tokens.delete('');
+            return tokens;
+        };
+
+        const matchesTokens = (tokens: Set<string>, ...candidates: unknown[]): boolean => {
+            if (tokens.size === 0) return false;
+            for (const cand of candidates) {
+                const k = normToken(cand);
+                if (!k) continue;
+                if (tokens.has(k)) return true;
+                for (const tk of tokens) {
+                    if (tk.length >= 4 && k.length >= 4 && (k.includes(tk) || tk.includes(k))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+
+        // 1. Global Activity sets (Call logs & Journals)
         const userIdsWithActivity = new Set<number>();
         const userNumbersWithActivity = new Set<string>();
+        const userPhone10WithActivity = new Set<string>();
 
         customerJournals.forEach(j => {
             if (j.userId) userIdsWithActivity.add(Number(j.userId));
+            const p10 = normalizePhone10(j.customerNumber || j.number);
+            if (p10) userPhone10WithActivity.add(p10);
         });
 
         callLogs.forEach(c => {
             if (c.userId) userIdsWithActivity.add(Number(c.userId));
-            if (c.customerNumber) userNumbersWithActivity.add(String(c.customerNumber).trim());
+            if (c.customerNumber) {
+                userNumbersWithActivity.add(String(c.customerNumber).trim());
+                const p10 = normalizePhone10(c.customerNumber);
+                if (p10) userPhone10WithActivity.add(p10);
+            }
         });
 
         // 2. Sets for In-Person Meetings
@@ -1032,65 +1101,133 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             }
         });
 
-        // Find all user IDs that current user worked on
-        const workedLeadIds = new Set<number>();
-        
-        const currentFullName = loggedInUser?.full_name || (loggedInUser as any)?.FullName || '';
-        const currentUsername = loggedInUser?.username || '';
-        const currentFullNameAlt = loggedInUser?.full_name || '';
+        // Helper: collect all leads a staff member interacted with AND which ones they logged a report/activity on
+        const collectStaffScope = (target: { id?: string | number | null; username?: string | null; fullName?: string | null; mobile?: string | null }) => {
+            const tokens = buildTargetTokens(target);
+            const interactedIds = new Set<number>();
+            const interactedPhone10 = new Set<string>();
+            const reportedIds = new Set<number>();
+            const reportedPhone10 = new Set<string>();
+            const answeredCallsByPhone10 = new Map<string, number>();
 
-        // 1. From Customer Journals
-        customerJournals.forEach(j => {
-            const isMatch = (currentFullName && j.author === currentFullName) ||
-                            (currentUsername && j.author === currentUsername) ||
-                            (currentFullNameAlt && j.author === currentFullNameAlt);
-            if (isMatch) {
-                workedLeadIds.add(Number(j.userId));
-            }
-        });
-
-        // 2. From Call Logs
-        callLogs.forEach(c => {
-            const isMatch = (currentFullName && c.agentName === currentFullName) ||
-                            (currentUsername && c.agentName === currentUsername) ||
-                            (currentFullNameAlt && c.agentName === currentFullNameAlt);
-            if (isMatch) {
-                const found = users.find(u => u.Number === c.customerNumber);
-                if (found) {
-                    workedLeadIds.add(Number(found.id));
+            // Journals authored by staff (counts as both interacted AND reported)
+            customerJournals.forEach(j => {
+                if (!matchesTokens(tokens, j.author, (j as any).createdBy, (j as any).username)) return;
+                if (j.userId) {
+                    const uid = Number(j.userId);
+                    interactedIds.add(uid);
+                    reportedIds.add(uid);
                 }
-            }
-        });
+                const p10 = normalizePhone10(j.customerNumber || j.number);
+                if (p10) {
+                    interactedPhone10.add(p10);
+                    reportedPhone10.add(p10);
+                }
+            });
 
-        // Find all user IDs that selected staff user worked on
-        const staffWorkedLeadIds = new Set<number>();
+            // CRM Call Logs logged by staff (counts as both interacted AND reported)
+            callLogs.forEach(c => {
+                if (!matchesTokens(tokens, c.agentName, (c as any).operator, (c as any).username)) return;
+                if (c.userId) {
+                    const uid = Number(c.userId);
+                    interactedIds.add(uid);
+                    reportedIds.add(uid);
+                }
+                const p10 = normalizePhone10(c.customerNumber);
+                if (p10) {
+                    interactedPhone10.add(p10);
+                    reportedPhone10.add(p10);
+                }
+            });
+
+            // In-Person Meetings handled by staff (counts as both interacted AND reported)
+            crmMeetings.forEach(m => {
+                if (!matchesTokens(tokens, (m as any).agentName, (m as any).agent_name, (m as any).createdBy)) return;
+                if (m.userId) {
+                    const uid = Number(m.userId);
+                    interactedIds.add(uid);
+                    reportedIds.add(uid);
+                }
+                const p10 = normalizePhone10(m.customerNumber);
+                if (p10) {
+                    interactedPhone10.add(p10);
+                    reportedPhone10.add(p10);
+                }
+            });
+
+            // Surveys where staff participated (author or documentStaffName)
+            Object.entries(surveyIndex.byUserId).forEach(([uidStr, prof]) => {
+                const hit = (prof?.records || []).some((rec) =>
+                    matchesTokens(tokens, rec.author, rec.registration?.documentStaffName)
+                );
+                if (hit) {
+                    interactedIds.add(Number(uidStr));
+                }
+            });
+
+            // Answered VoIP calls ONLY (strictly excludes unanswered attempts!)
+            Object.entries(callAnalyticsByPhone10).forEach(([p10, summary]) => {
+                if (!summary || !summary.responders) return;
+                let answeredForStaff = 0;
+                for (const resp of summary.responders) {
+                    if (resp.answeredCallsCount > 0 && matchesTokens(tokens, resp.name, resp.rawIdentifier, resp.key)) {
+                        answeredForStaff += resp.answeredCallsCount;
+                    }
+                }
+                if (answeredForStaff > 0) {
+                    interactedPhone10.add(p10);
+                    answeredCallsByPhone10.set(p10, answeredForStaff);
+                }
+            });
+
+            const isOwnerOrEditor = (user: User): boolean => {
+                if (target.id !== undefined && target.id !== null && user.reservedByUserId && String(user.reservedByUserId) === String(target.id)) {
+                    return true;
+                }
+                return matchesTokens(tokens, user.reservedByUserName, user.crmPerson, user.lastEditedBy);
+            };
+
+            return {
+                tokens,
+                interactedIds,
+                interactedPhone10,
+                reportedIds,
+                reportedPhone10,
+                answeredCallsByPhone10,
+                isOwnerOrEditor,
+            };
+        };
+
+        const currentScope = loggedInUser
+            ? collectStaffScope({
+                  id: loggedInUser.id,
+                  username: loggedInUser.username,
+                  fullName: loggedInUser.full_name || (loggedInUser as any)?.FullName || '',
+                  mobile: loggedInUser.mobile,
+              })
+            : null;
+
         let selectedStaff: any = null;
+        let selectedStaffScope: ReturnType<typeof collectStaffScope> | null = null;
         if (filters.staffUserId && filters.staffUserId !== 'all') {
             selectedStaff = staffUsers.find(su => String(su.id) === String(filters.staffUserId));
             if (selectedStaff) {
-                const staffFullName = selectedStaff.fullName || '';
-                const staffUsername = selectedStaff.username || '';
-
-                customerJournals.forEach(j => {
-                    const isMatch = (staffFullName && j.author === staffFullName) ||
-                                    (staffUsername && j.author === staffUsername);
-                    if (isMatch) {
-                        staffWorkedLeadIds.add(Number(j.userId));
-                    }
-                });
-
-                callLogs.forEach(c => {
-                    const isMatch = (staffFullName && c.agentName === staffFullName) ||
-                                    (staffUsername && c.agentName === staffUsername);
-                    if (isMatch) {
-                        const found = users.find(u => u.Number === c.customerNumber);
-                        if (found) {
-                            staffWorkedLeadIds.add(Number(found.id));
-                        }
-                    }
+                selectedStaffScope = collectStaffScope({
+                    id: selectedStaff.id,
+                    username: selectedStaff.username,
+                    fullName: selectedStaff.fullName || selectedStaff.full_name || '',
+                    mobile: (selectedStaff as any).mobile,
                 });
             }
         }
+
+        // Determine active target scope for report-coverage tracking
+        const activeTargetScope = selectedStaffScope || (filters.myLeadsOnly ? currentScope : null);
+        const activeTargetLabel = selectedStaff
+            ? selectedStaff.fullName || selectedStaff.username
+            : filters.myLeadsOnly
+            ? loggedInUser?.full_name || loggedInUser?.username || 'من'
+            : 'کل تیم';
 
         // 3. Sets for Date Range filter from CRM Call Logs, Journals, and Meetings
         const userIdsInDateRange = new Set<number>();
@@ -1119,7 +1256,41 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             });
         }
 
-        return users.filter(user => {
+        // Track stats before applying reportCoverageFilter so buttons always show accurate counts
+        let statsTotalNumbers = 0;
+        let statsReportedCount = 0;
+        let statsUnreportedCount = 0;
+        let statsTotalAnsweredCalls = 0;
+        let statsReportedAnsweredCalls = 0;
+        let statsHiddenUnansweredCount = 0;
+
+        const hasUserReport = (user: User, p10: string): boolean => {
+            if (activeTargetScope) {
+                return activeTargetScope.reportedIds.has(Number(user.id)) || (p10 ? activeTargetScope.reportedPhone10.has(p10) : false);
+            }
+            const userNum = user.Number ? String(user.Number).trim() : '';
+            return (
+                userIdsWithActivity.has(Number(user.id)) ||
+                (userNum ? userNumbersWithActivity.has(userNum) : false) ||
+                (p10 ? userPhone10WithActivity.has(p10) : false)
+            );
+        };
+
+        const isUnansweredLead = (user: User, p10: string): boolean => {
+            if (user.leadStatus === LeadStatus.NO_ANSWER) return true;
+            if (p10) {
+                const sum = callAnalyticsByPhone10[p10];
+                if (sum && sum.totalCallAttempts > 0 && sum.answeredCallsCount === 0) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const result = users.filter(user => {
+            const uid = Number(user.id);
+            const p10 = normalizePhone10(user.Number);
+
             const queryMatch = !lowercasedQuery ||
                 (user.FullName?.toLowerCase() || '').includes(lowercasedQuery) ||
                 (user.Number || '').includes(lowercasedQuery) ||
@@ -1152,20 +1323,28 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             const lastEditedByMatch = !filters.lastEditedBy || filters.lastEditedBy === 'all' || 
                 user.lastEditedBy === filters.lastEditedBy;
 
-            const myLeadsMatch = !filters.myLeadsOnly || workedLeadIds.has(Number(user.id));
+            const myLeadsMatch = !filters.myLeadsOnly || (
+                currentScope
+                    ? currentScope.interactedIds.has(uid) ||
+                      (p10 ? currentScope.interactedPhone10.has(p10) : false) ||
+                      currentScope.isOwnerOrEditor(user)
+                    : false
+            );
 
             let staffMatch = true;
-            if (filters.staffUserId && filters.staffUserId !== 'all' && selectedStaff) {
-                const isReservedByStaff = (
-                    (user.reservedByUserId && String(user.reservedByUserId) === String(selectedStaff.id)) ||
-                    (user.reservedByUserName && (user.reservedByUserName === selectedStaff.fullName || user.reservedByUserName === selectedStaff.username))
-                );
-                staffMatch = staffWorkedLeadIds.has(Number(user.id)) || isReservedByStaff;
+            if (selectedStaffScope) {
+                staffMatch =
+                    selectedStaffScope.interactedIds.has(uid) ||
+                    (p10 ? selectedStaffScope.interactedPhone10.has(p10) : false) ||
+                    selectedStaffScope.isOwnerOrEditor(user);
             }
 
             // Activity Filter logic (No call log or journal activity)
             const userNum = user.Number ? String(user.Number).trim() : '';
-            const hasActivity = userIdsWithActivity.has(Number(user.id)) || (userNum ? userNumbersWithActivity.has(userNum) : false);
+            const hasActivity =
+                userIdsWithActivity.has(uid) ||
+                (userNum ? userNumbersWithActivity.has(userNum) : false) ||
+                (p10 ? userPhone10WithActivity.has(p10) : false);
 
             let activityMatch = true;
             if (filters.activityFilter === 'no_activity') {
@@ -1176,7 +1355,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
 
             // In-Person Meeting Filter logic
             const hasMeeting = (user.leadStatus === LeadStatus.MEETING) || 
-                               userIdsWithMeeting.has(Number(user.id)) || 
+                               userIdsWithMeeting.has(uid) || 
                                (userNum ? userNumbersWithMeeting.has(userNum) : false);
 
             let meetingMatch = true;
@@ -1189,9 +1368,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             // Date Filter logic (synced with VoIP telephony logs when loaded, plus CRM records & user timestamps)
             let dateMatch = true;
             if (activeDateRange) {
-                const p10 = normalizePhone10(user.Number);
                 const hasCrmRecordInRange =
-                    userIdsInDateRange.has(Number(user.id)) ||
+                    userIdsInDateRange.has(uid) ||
                     (p10 ? userNumbersInDateRange.has(p10) : false);
                 const rawVoip = p10 ? telephonyLogsByPhone10[p10] : undefined;
                 if (rawVoip && rawVoip.length > 0) {
@@ -1210,7 +1388,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             }
 
             // Survey Filter logic
-            const surveyProfile = surveyIndex.byUserId[Number(user.id)];
+            const surveyProfile = surveyIndex.byUserId[uid];
             let surveyMatch = true;
             if (filters.surveyFilter === 'has_survey') {
                 surveyMatch = Boolean(surveyProfile?.hasSurvey);
@@ -1223,7 +1401,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             }
 
             // Ticket / Complaint Filter logic
-            const ticketStat = ticketStatsByUserId[Number(user.id)];
+            const ticketStat = ticketStatsByUserId[uid];
             let ticketMatch = true;
             if (filters.ticketFilter === 'has_open_ticket') {
                 ticketMatch = Boolean(ticketStat && ticketStat.openCount > 0);
@@ -1231,9 +1409,69 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 ticketMatch = Boolean(ticketStat && ticketStat.overdueCount > 0);
             }
 
-            return queryMatch && carModelMatch && referenceMatch && statusMatch && provinceMatch && cityMatch && crmPersonMatch && lastEditedByMatch && myLeadsMatch && staffMatch && activityMatch && meetingMatch && dateMatch && surveyMatch && ticketMatch;
+            const baseMatch =
+                queryMatch &&
+                carModelMatch &&
+                referenceMatch &&
+                statusMatch &&
+                provinceMatch &&
+                cityMatch &&
+                crmPersonMatch &&
+                lastEditedByMatch &&
+                myLeadsMatch &&
+                staffMatch &&
+                activityMatch &&
+                meetingMatch &&
+                dateMatch &&
+                surveyMatch &&
+                ticketMatch;
+
+            if (!baseMatch) return false;
+
+            // Hide unanswered calls when enabled
+            if (filters.hideUnanswered && isUnansweredLead(user, p10)) {
+                statsHiddenUnansweredCount += 1;
+                return false;
+            }
+
+            // Count exact report coverage on matched non-unanswered numbers
+            const reported = hasUserReport(user, p10);
+            statsTotalNumbers += 1;
+            if (reported) statsReportedCount += 1;
+            else statsUnreportedCount += 1;
+
+            const answeredCount = activeTargetScope
+                ? (p10 ? activeTargetScope.answeredCallsByPhone10.get(p10) || 0 : 0)
+                : (p10 ? callAnalyticsByPhone10[p10]?.answeredCallsCount || 0 : 0);
+            if (answeredCount > 0) {
+                statsTotalAnsweredCalls += answeredCount;
+                if (reported) statsReportedAnsweredCalls += answeredCount;
+            }
+
+            // Report Coverage Filter
+            if (filters.reportCoverageFilter === 'reported' && !reported) return false;
+            if (filters.reportCoverageFilter === 'unreported' && reported) return false;
+
+            return true;
         });
-    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10, surveyIndex, ticketStatsByUserId]);
+
+        const coveragePercent =
+            statsTotalNumbers > 0 ? Math.round((statsReportedCount / statsTotalNumbers) * 100) : 0;
+
+        return {
+            filteredUsers: result,
+            staffCoverageStats: {
+                targetLabel: activeTargetLabel,
+                totalNumbers: statsTotalNumbers,
+                reportedCount: statsReportedCount,
+                unreportedCount: statsUnreportedCount,
+                totalAnsweredCalls: statsTotalAnsweredCalls,
+                reportedAnsweredCalls: statsReportedAnsweredCalls,
+                coveragePercent,
+                hiddenUnansweredCount: statsHiddenUnansweredCount,
+            },
+        };
+    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10, surveyIndex, ticketStatsByUserId, aliasRevision]);
 
     const sortedUsers = useMemo(() => {
         let usersCopy = [...filteredUsers];
@@ -2248,7 +2486,9 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                         statusCounts={statusCounts}
                         surveyCounts={surveyIndex.counts}
                         ticketCounts={ticketCounts}
+                        staffCoverageStats={staffCoverageStats}
                         isLoadingSurveyData={isLoadingSurveyData}
+                        isLoadingActivityData={isLoadingActivityData}
                         onOpenAdvanced={loadAdvancedFilterOptions}
                         isLoadingFilterOptions={isLoadingFilterOptions}
                         onNeedActivityData={loadActivityData}
@@ -2261,6 +2501,8 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                                 reference: 'all', 
                                 status: 'all', 
                                 myLeadsOnly: false, 
+                                hideUnanswered: false,
+                                reportCoverageFilter: 'all',
                                 staffUserId: 'all', 
                                 activityFilter: 'all', 
                                 meetingFilter: 'all',

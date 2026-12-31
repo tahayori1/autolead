@@ -31,6 +31,8 @@ import { mountWordpressApiRoutes } from "./wordpressApi";
 import { mountPwaNotificationRoutes } from "./pwaNotifications";
 import { mountOmnichannelRoutes } from "./omnichannelService";
 import { mountWhatsappRoutes } from "./whatsappService";
+import { mountStaffAnalyticsRoutes } from "./staffAnalyticsApi";
+import { mountCounterRotationRoutes } from "./counterRotationApi";
 
 const LEGACY_AUDIT_TABLES: readonly string[] = [
   "cars",
@@ -5479,6 +5481,30 @@ export const createMysqlApiRouter = (): express.Router => {
     resolveActualTableName,
     getTableColumns,
     findColumnCI,
+    loadUserPermissionProfile,
+  });
+
+  // Mount Staff 360 Activity & Profitability Monitoring API
+  mountStaffAnalyticsRoutes(router, {
+    getPool,
+    requireAuth,
+    asyncHandler,
+    resolveActualTableName,
+    getTableColumns,
+    getTableColumnTypes,
+    findColumnCI,
+    buildSqlTimestampExpr,
+    buildSqlNumberExpr,
+    loadUserPermissionProfile,
+    getCachedReport,
+  });
+
+  // Mount Counter Station Rotation & Fair Lottery API
+  mountCounterRotationRoutes(router, {
+    getPool,
+    requireAuth,
+    asyncHandler,
+    resolveActualTableName,
     loadUserPermissionProfile,
   });
 

@@ -35,10 +35,13 @@ import {
   SENSITIVE_ORDER_FIELDS,
 } from "./commissionApi";
 import { getDivarCities, searchDivarListings } from "./divarService";
+import { buildExtendedMcpTools } from "./mcpExtendedTools";
+import { ensureCounterTables, formatTehranDateIso, mapDrawRow, mapStationRow } from "./counterRotationApi";
+import { ensureWordpressTables } from "./wordpressApi";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 export const MCP_SERVER_NAME = "autolead-mcp";
-export const MCP_SERVER_VERSION = "1.0.0";
+export const MCP_SERVER_VERSION = "1.2.0";
 
 export const ALL_MCP_SCOPES = [
   { id: "inventory:read", label: "خواندن موجودی و بخشنامه فروش" },
@@ -51,12 +54,21 @@ export const ALL_MCP_SCOPES = [
   { id: "orders:write", label: "ثبت سفارش و تغییر وضعیت سفارش" },
   { id: "deliveries:read", label: "خواندن ورود و خروج خودروهای صفر" },
   { id: "contracts:read", label: "خواندن قراردادها، نامه بانکی و لیزینگ" },
-  { id: "hr:read", label: "خواندن مرخصی‌ها و اطلاعیه‌های داخلی" },
-  { id: "hr:write", label: "ثبت مرخصی، تایید/رد و ثبت اطلاعیه" },
+  { id: "hr:read", label: "خواندن مرخصی‌ها، کارکرد، اضافه‌کار، مساعده، صورتجلسات و چارت سازمانی" },
+  { id: "hr:write", label: "ثبت مرخصی، اضافه‌کار، مساعده، صورتجلسه، اقدام اصلاحی و اطلاعیه" },
+  { id: "counter:read", label: "خواندن برنامه نوبت‌دهی و قرعه‌کشی کانتر حضوری" },
+  { id: "counter:write", label: "مدیریت محل‌ها، اجرای قرعه‌کشی و جابجایی نوبت کانتر" },
+  { id: "wordpress:read", label: "خواندن مقالات وبلاگ، صفحات، محصولات، سفارشات و دیدگاه‌های وردپرس" },
+  { id: "wordpress:write", label: "مدیریت دیدگاه‌های وردپرس (فقط مدیر کل)" },
+  { id: "omnichannel:read", label: "خواندن مرکز پیام یکپارچه، کانال‌ها و قوانین پاسخگویی" },
+  { id: "omnichannel:write", label: "ارسال پاسخ در تلگرام، بله، واتساپ و چت سایت" },
+  { id: "operations:read", label: "خواندن انبار، همکاران، تیکت‌ها و نظرسنجی‌ها" },
+  { id: "operations:write", label: "ثبت تراکنش انبار و تغییر وضعیت تیکت" },
+  { id: "marketing:read", label: "خواندن کمپین‌های تبلیغاتی، پیامک، سرچ کنسول و بررسی باما" },
   { id: "messaging:send", label: "ارسال پیام بله، پیامک، لیست قیمت/موجودی و نظرسنجی" },
-  { id: "analytics:read", label: "خواندن آمار و گزارشات خلاصه" },
+  { id: "analytics:read", label: "خواندن آمار، گزارشات خلاصه و عملکرد ۳۶۰ درجه پرسنل" },
   { id: "market:read", label: "جستجو در بازار دیوار" },
-  { id: "admin:read", label: "خواندن کاربران، درخواست‌های ریست رمز و قوانین اعلان" },
+  { id: "admin:read", label: "خواندن کاربران، درخواست‌های ریست رمز، بازخورد ناشناس و قوانین اعلان" },
   { id: "admin:write", label: "مدیریت قوانین اطلاع‌رسانی و بستن درخواست ریست رمز" },
   { id: "commission:read", label: "خواندن کمیسیون و دوره‌ها (فقط مدیر کل)" },
 ] as const;
@@ -64,7 +76,7 @@ export const ALL_MCP_SCOPES = [
 export type McpScope = (typeof ALL_MCP_SCOPES)[number]["id"];
 const VALID_SCOPE_SET = new Set<string>(ALL_MCP_SCOPES.map((s) => s.id));
 
-const NON_GM_FORBIDDEN_SCOPES = new Set<string>(["commission:read", "admin:read", "admin:write"]);
+const NON_GM_FORBIDDEN_SCOPES = new Set<string>(["commission:read", "admin:read", "admin:write", "wordpress:write"]);
 
 interface McpAuthContext {
   authType: "api_key" | "session" | "master_token";
@@ -426,11 +438,34 @@ const authenticateMcpRequest = async (req: express.Request): Promise<McpAuthCont
         scopes.add("messaging:send");
       if (can(["reports"], "view")) scopes.add("analytics:read");
       if (can(["prices", "used-cars", "cars"], "view")) scopes.add("market:read");
+      // Universal read access to Counter Rotation schedule & published blog
+      scopes.add("counter:read");
+      scopes.add("wordpress:read");
+      if (profile.userLevel >= 6 || can(["counter-rotation"], "edit")) {
+        scopes.add("counter:write");
+      }
+      if (can(["omnichannel", "whatsapp", "smart-messenger", "notification-center"], "view")) {
+        scopes.add("omnichannel:read");
+      }
+      if (can(["omnichannel", "whatsapp", "smart-messenger"], "create") || can(["omnichannel", "whatsapp", "smart-messenger"], "edit")) {
+        scopes.add("omnichannel:write");
+      }
+      if (can(["storage-center", "collabration", "requests-hub", "survey"], "view")) {
+        scopes.add("operations:read");
+      }
+      if (can(["storage-center", "requests-hub"], "create") || can(["storage-center", "requests-hub"], "edit")) {
+        scopes.add("operations:write");
+      }
+      if (can(["advertising", "sms-campaigns", "marketing-strategy", "gsc-reports"], "view")) {
+        scopes.add("marketing:read");
+      }
     } else {
       // Safe read-only baseline for authenticated users without explicit permission rows
       scopes.add("inventory:read");
       scopes.add("prices:read");
       scopes.add("catalog:read");
+      scopes.add("counter:read");
+      scopes.add("wordpress:read");
     }
     return {
       authType: "session",
@@ -1755,7 +1790,10 @@ const buildTools = (): McpToolDef[] => [
   },
 ];
 
-const MCP_TOOLS = buildTools();
+const MCP_TOOLS: McpToolDef[] = [
+  ...buildTools(),
+  ...(buildExtendedMcpTools() as McpToolDef[]),
+];
 const MCP_TOOL_MAP = new Map<string, McpToolDef>(MCP_TOOLS.map((t) => [t.name, t]));
 
 // =====================================================================
@@ -1778,6 +1816,20 @@ const MCP_RESOURCES = [
     scope: "prices:read" as McpScope,
   },
   {
+    uri: "autolead://counter/today",
+    name: "Today's Counter Rotation",
+    description: "جایگاه و افراد حاضر در کانتر حضوری امروز",
+    mimeType: "application/json",
+    scope: "counter:read" as McpScope,
+  },
+  {
+    uri: "autolead://blog/latest",
+    name: "Latest Published Blog Posts",
+    description: "آخرین مقالات منتشرشده وبلاگ وردپرس",
+    mimeType: "application/json",
+    scope: "wordpress:read" as McpScope,
+  },
+  {
     uri: "autolead://system/capabilities",
     name: "AutoLead MCP Capabilities",
     description: "فهرست ابزارها و دسترسی‌های فعال این کلید یا نشست",
@@ -1796,6 +1848,19 @@ const MCP_PROMPTS = [
     name: "lead_followup_plan",
     description: "پیشنهاد برنامه پیگیری برای یک مشتری بر اساس شماره یا نام",
     arguments: [{ name: "customer", description: "نام یا شماره مشتری", required: true }],
+  },
+  {
+    name: "staff_performance_review",
+    description: "تحلیل عملکرد ۳۶۰ درجه پرسنل شامل تماس‌ها، ملاقات‌ها، گزارش‌های CRM، فروش و سودآوری",
+    arguments: [
+      { name: "startDate", description: "تاریخ شروع YYYY-MM-DD", required: false },
+      { name: "endDate", description: "تاریخ پایان YYYY-MM-DD", required: false },
+    ],
+  },
+  {
+    name: "counter_schedule_today",
+    description: "نمایش برنامه نوبت‌دهی و عدالت چرخش کانتر حضوری برای امروز",
+    arguments: [],
   },
 ];
 
@@ -1841,7 +1906,7 @@ const handleSingleRpc = async (
         version: MCP_SERVER_VERSION,
       },
       instructions:
-        "AutoLead MCP server exposing authorized CRM, sales inventory, prices, orders, deliveries, contracts, HR, messaging (Bale/SMS), analytics, Divar market, and admin workflows.",
+        "AutoLead MCP server exposing ALL AutoLead capabilities: inventory, prices, catalog, CRM (leads/meetings/journals/calls/tickets/surveys), orders, deliveries, contracts & leasing, HR (leave/overtime/advances/timesheets/minutes/corrective/activities/org chart), counter rotation & fair lottery, staff 360° analytics, WordPress/WooCommerce/blog, omnichannel smart messenger (Telegram/Bale/WhatsApp/chatbox), warehouse & partner showrooms, marketing/SMS/SEO, Divar market, admin, and GM-only commission.",
     });
   }
 
@@ -1959,6 +2024,31 @@ const handleSingleRpc = async (
       text = await buildInventoryListDigest(db, resolveActualTableName);
     } else if (uri === "autolead://prices/latest") {
       text = await buildPriceListDigest(db, resolveActualTableName);
+    } else if (uri === "autolead://counter/today") {
+      await ensureCounterTables(getPool);
+      const todayIso = formatTehranDateIso(new Date());
+      const [[stRows], [drawRows]] = await Promise.all([
+        db.query<RowDataPacket[]>("SELECT * FROM `counter_stations` ORDER BY sort_order ASC"),
+        db.query<RowDataPacket[]>("SELECT * FROM `counter_draws` ORDER BY start_date DESC, created_at DESC LIMIT 10"),
+      ]);
+      const draws = drawRows.map(mapDrawRow);
+      const activeDraw = draws.find((d) => d.startDate <= todayIso && d.endDate >= todayIso) || draws[0] || null;
+      text = JSON.stringify(
+        {
+          todayIso,
+          stations: stRows.map(mapStationRow),
+          todayAssignment: activeDraw?.assignments.find((a) => a.date === todayIso) || null,
+          fairnessScore: activeDraw?.fairnessScore ?? null,
+        },
+        null,
+        2
+      );
+    } else if (uri === "autolead://blog/latest") {
+      await ensureWordpressTables();
+      const [rows] = await db.query<RowDataPacket[]>(
+        "SELECT wp_id, title, slug, post_date, link, excerpt_html FROM `wp_posts_cache` WHERE status = 'publish' ORDER BY post_date DESC LIMIT 20"
+      );
+      text = JSON.stringify(rows, null, 2);
     } else {
       text = JSON.stringify(
         {
@@ -2007,6 +2097,36 @@ const handleSingleRpc = async (
             content: {
               type: "text",
               text: `اطلاعات مشتری «${customer}» را با ابزار crm_leads_list پیدا کن، موجودی و قیمت مناسب را با inventory_list و prices_list بررسی کن و یک پیام پیگیری حرفه‌ای فارسی آماده کن.`,
+            },
+          },
+        ],
+      });
+    }
+    if (name === "staff_performance_review") {
+      const s = String(params.arguments?.startDate || "").trim();
+      const e = String(params.arguments?.endDate || "").trim();
+      return jsonRpcOk(id, {
+        description: "تحلیل عملکرد ۳۶۰ درجه پرسنل",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: `با ابزار staff_analytics_overview عملکرد پرسنل${s || e ? ` در بازه ${s || "..."} تا ${e || "..."}` : ""} را بررسی کن و گزارش فارسی شامل تماس‌ها، ملاقات‌ها، گزارش‌های CRM، مرخصی، فروش و بهترین/ضعیف‌ترین عملکردها ارائه بده.`,
+            },
+          },
+        ],
+      });
+    }
+    if (name === "counter_schedule_today") {
+      return jsonRpcOk(id, {
+        description: "برنامه امروز نوبت‌دهی کانتر حضوری",
+        messages: [
+          {
+            role: "user",
+            content: {
+              type: "text",
+              text: "با ابزار counter_overview جایگاه امروز هر یک از پرسنل در محل‌های ورودی، برند وال، اتاق مدیر فروش و بالا را همراه با شاخص عدالت چرخش نمایش بده.",
             },
           },
         ],

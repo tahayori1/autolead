@@ -28,11 +28,25 @@ import {
     Globe,
     PenLine,
     ClipboardCheck,
-    MessageSquareWarning
+    MessageSquareWarning,
+    PhoneOff,
+    PhoneCall
 } from 'lucide-react';
 
 export type ItemsLimitType = 200 | 500 | 1000 | 2000 | 'all';
 export type TicketFilterMode = 'all' | 'has_open_ticket' | 'overdue_ticket';
+export type ReportCoverageFilterMode = 'all' | 'reported' | 'unreported';
+
+export interface StaffCoverageStats {
+    targetLabel: string;
+    totalNumbers: number;
+    reportedCount: number;
+    unreportedCount: number;
+    totalAnsweredCalls: number;
+    reportedAnsweredCalls: number;
+    coveragePercent: number;
+    hiddenUnansweredCount: number;
+}
 
 export interface UserFilters { 
     query: string; 
@@ -40,6 +54,8 @@ export interface UserFilters {
     reference: string; 
     status: LeadStatus | 'all' | 'in_progress'; 
     myLeadsOnly?: boolean; 
+    hideUnanswered?: boolean;
+    reportCoverageFilter?: ReportCoverageFilterMode;
     staffUserId?: string; 
     activityFilter?: 'all' | 'no_activity' | 'has_activity';
     meetingFilter?: 'all' | 'has_meeting' | 'no_meeting';
@@ -86,7 +102,9 @@ interface UserFilterPanelProps {
         totalOpen: number;
         overdue: number;
     };
+    staffCoverageStats?: StaffCoverageStats;
     isLoadingSurveyData?: boolean;
+    isLoadingActivityData?: boolean;
 
     // On-demand lazy loading callbacks to minimize initial CRM API calls
     onOpenAdvanced?: () => void;
@@ -133,7 +151,9 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
     statusCounts,
     surveyCounts,
     ticketCounts,
+    staffCoverageStats,
     isLoadingSurveyData = false,
+    isLoadingActivityData = false,
     onOpenAdvanced,
     isLoadingFilterOptions = false,
     onNeedActivityData,
@@ -227,6 +247,40 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
         onFilterChange(updated);
     };
 
+    const toggleMyLeadsOnly = () => {
+        const nextVal = !draftFilters.myLeadsOnly;
+        if (nextVal) {
+            onNeedActivityData?.();
+            onNeedMeetingData?.();
+            onNeedSurveyData?.();
+        }
+        const updated: UserFilters = {
+            ...draftFilters,
+            myLeadsOnly: nextVal,
+            // Automatically hide unanswered calls when switching into "شماره‌های من"
+            hideUnanswered: nextVal ? true : draftFilters.hideUnanswered,
+            reportCoverageFilter: nextVal ? (draftFilters.reportCoverageFilter || 'all') : 'all',
+        };
+        setDraftFilters(updated);
+        onFilterChange(updated);
+    };
+
+    const toggleHideUnanswered = () => {
+        const nextVal = !draftFilters.hideUnanswered;
+        const updated: UserFilters = { ...draftFilters, hideUnanswered: nextVal };
+        setDraftFilters(updated);
+        onFilterChange(updated);
+    };
+
+    const setReportCoverageFilter = (mode: ReportCoverageFilterMode) => {
+        onNeedActivityData?.();
+        const nextMode: ReportCoverageFilterMode =
+            draftFilters.reportCoverageFilter === mode && mode !== 'all' ? 'all' : mode;
+        const updated: UserFilters = { ...draftFilters, reportCoverageFilter: nextMode };
+        setDraftFilters(updated);
+        onFilterChange(updated);
+    };
+
     // Check if there are unapplied changes in draft
     const hasPendingChanges = useMemo(() => {
         return (
@@ -234,6 +288,9 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             draftFilters.carModel !== filters.carModel ||
             draftFilters.reference !== filters.reference ||
             draftFilters.status !== filters.status ||
+            Boolean(draftFilters.myLeadsOnly) !== Boolean(filters.myLeadsOnly) ||
+            Boolean(draftFilters.hideUnanswered) !== Boolean(filters.hideUnanswered) ||
+            (draftFilters.reportCoverageFilter || 'all') !== (filters.reportCoverageFilter || 'all') ||
             (draftFilters.province || '') !== (filters.province || '') ||
             (draftFilters.city || '') !== (filters.city || '') ||
             draftFilters.crmPerson !== filters.crmPerson ||
@@ -266,6 +323,9 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
         if (filters.city && filters.city !== 'all' && filters.city.trim() !== '') count++;
         if (filters.crmPerson && filters.crmPerson !== 'all' && filters.crmPerson.trim() !== '') count++;
         if (filters.lastEditedBy && filters.lastEditedBy !== 'all' && filters.lastEditedBy.trim() !== '') count++;
+        if (filters.myLeadsOnly) count++;
+        if (filters.hideUnanswered) count++;
+        if (filters.reportCoverageFilter && filters.reportCoverageFilter !== 'all') count++;
         if (filters.staffUserId && filters.staffUserId !== 'all') count++;
         if (filters.activityFilter && filters.activityFilter !== 'all') count++;
         if (filters.meetingFilter && filters.meetingFilter !== 'all') count++;
@@ -310,6 +370,8 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
             reference: 'all',
             status: 'all',
             myLeadsOnly: false,
+            hideUnanswered: false,
+            reportCoverageFilter: 'all',
             staffUserId: 'all',
             activityFilter: 'all',
             meetingFilter: 'all',
@@ -558,6 +620,47 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                         {filters.surveyFilter === 'has_survey' && <Check className="w-3 h-3" />}
                     </button>
 
+                    {/* 1-Click My Personal Numbers Filter */}
+                    <button
+                        type="button"
+                        onClick={toggleMyLeadsOnly}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+                            filters.myLeadsOnly
+                                ? 'bg-sky-600 border-sky-600 text-white shadow-xs'
+                                : 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-200/90 dark:border-sky-800/80 text-sky-800 dark:text-sky-200 hover:bg-sky-100/80 dark:hover:bg-sky-900/40'
+                        }`}
+                        title="فقط شماره‌هایی که روی آن‌ها فعالیت داشته‌اید، پاسخ داده‌اید، گزارش ثبت کرده‌اید یا در نظرسنجی نقش داشته‌اید"
+                    >
+                        {isLoadingActivityData && filters.myLeadsOnly ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                            <UserCheck className="w-3.5 h-3.5" />
+                        )}
+                        <span>شماره‌های من</span>
+                        {filters.myLeadsOnly && staffCoverageStats && (
+                            <span className="min-w-[20px] h-[18px] px-1.5 rounded-full text-[10px] font-mono font-black flex items-center justify-center tabular-nums bg-white/25 text-white">
+                                {staffCoverageStats.totalNumbers.toLocaleString('fa-IR')}
+                            </span>
+                        )}
+                        {filters.myLeadsOnly && <Check className="w-3 h-3" />}
+                    </button>
+
+                    {/* 1-Click Hide Unanswered Calls Filter */}
+                    <button
+                        type="button"
+                        onClick={toggleHideUnanswered}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-2 cursor-pointer ${
+                            filters.hideUnanswered
+                                ? 'bg-slate-800 dark:bg-slate-200 border-slate-800 dark:border-slate-200 text-white dark:text-slate-900 shadow-xs'
+                                : 'bg-white dark:bg-slate-800 border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-700/80'
+                        }`}
+                        title="مخفی‌سازی شماره‌ها و تماس‌های بی‌پاسخ"
+                    >
+                        <PhoneOff className="w-3.5 h-3.5" />
+                        <span>حذف بی‌پاسخ‌ها</span>
+                        {filters.hideUnanswered && <Check className="w-3 h-3" />}
+                    </button>
+
                     {hasPendingChanges && (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60">
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
@@ -591,6 +694,87 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                     )}
                 </div>
             </div>
+
+            {/* Staff Personal Activity & Call Report Coverage Bar */}
+            {staffCoverageStats && (filters.myLeadsOnly || (filters.staffUserId && filters.staffUserId !== 'all') || (filters.reportCoverageFilter && filters.reportCoverageFilter !== 'all')) && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/50 px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                        <div className="flex items-center gap-1.5 font-extrabold text-slate-800 dark:text-slate-100">
+                            <PhoneCall className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                            <span>پوشش گزارش تماس: {staffCoverageStats.targetLabel}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                            <span>شماره‌ها:</span>
+                            <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                                {staffCoverageStats.totalNumbers.toLocaleString('fa-IR')}
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+                            <span>دارای گزارش:</span>
+                            <span className="font-mono font-bold tabular-nums">
+                                {staffCoverageStats.reportedCount.toLocaleString('fa-IR')}
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                            <span>بدون گزارش:</span>
+                            <span className="font-mono font-bold tabular-nums">
+                                {staffCoverageStats.unreportedCount.toLocaleString('fa-IR')}
+                            </span>
+                        </div>
+                        {staffCoverageStats.totalAnsweredCalls > 0 && (
+                            <div className="flex items-center gap-1.5 text-sky-700 dark:text-sky-300">
+                                <span>تماس‌های پاسخ‌داده‌شده:</span>
+                                <span className="font-mono font-bold tabular-nums">
+                                    {staffCoverageStats.reportedAnsweredCalls.toLocaleString('fa-IR')} از {staffCoverageStats.totalAnsweredCalls.toLocaleString('fa-IR')}
+                                </span>
+                            </div>
+                        )}
+                        <div className="flex items-center gap-2">
+                            <div className="w-20 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                                <div
+                                    className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                                    style={{ width: `${Math.min(100, Math.max(0, staffCoverageStats.coveragePercent))}%` }}
+                                />
+                            </div>
+                            <span className="font-mono font-bold text-slate-800 dark:text-slate-100 tabular-nums">
+                                {staffCoverageStats.coveragePercent.toLocaleString('fa-IR')}%
+                            </span>
+                        </div>
+                        {filters.hideUnanswered && staffCoverageStats.hiddenUnansweredCount > 0 && (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                ({staffCoverageStats.hiddenUnansweredCount.toLocaleString('fa-IR')} بی‌پاسخ مخفی شد)
+                            </span>
+                        )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {([
+                            { id: 'all' as ReportCoverageFilterMode, label: 'همه شماره‌ها', count: staffCoverageStats.totalNumbers, activeCls: 'bg-slate-800 dark:bg-sky-600 text-white border-slate-800 dark:border-sky-600' },
+                            { id: 'reported' as ReportCoverageFilterMode, label: 'گزارش ثبت‌شده', count: staffCoverageStats.reportedCount, activeCls: 'bg-emerald-600 text-white border-emerald-600' },
+                            { id: 'unreported' as ReportCoverageFilterMode, label: 'بدون گزارش', count: staffCoverageStats.unreportedCount, activeCls: 'bg-amber-600 text-white border-amber-600' },
+                        ]).map((item) => {
+                            const isActive = (filters.reportCoverageFilter || 'all') === item.id;
+                            return (
+                                <button
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() => setReportCoverageFilter(item.id)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                                        isActive
+                                            ? item.activeCls
+                                            : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                                    }`}
+                                >
+                                    <span>{item.label}</span>
+                                    <span className={`font-mono text-[10px] tabular-nums ${isActive ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'}`}>
+                                        {item.count.toLocaleString('fa-IR')}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
 
             {/* Collapsible Quick Filters Drawer (Closed by Default, Clean & Calm Grouping) */}
             {isQuickFiltersOpen && (
@@ -1305,6 +1489,49 @@ const UserFilterPanel: React.FC<UserFilterPanelProps> = ({
                             <button
                                 type="button"
                                 onClick={() => handleRemoveSingleFilter('lastEditedBy', 'all')}
+                                className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
+                            >
+                                <X className="w-3 h-3" />
+                            </button>
+                        </span>
+                    )}
+
+                    {filters.myLeadsOnly && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[11px] font-bold">
+                            <span>شماره‌های من</span>
+                            <button
+                                type="button"
+                                onClick={() => handleRemoveSingleFilter('myLeadsOnly', false)}
+                                className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
+                            >
+                                <X className="w-3 h-3" />
+                            </button>
+                        </span>
+                    )}
+
+                    {filters.hideUnanswered && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 text-[11px] font-bold">
+                            <span>بدون بی‌پاسخ</span>
+                            <button
+                                type="button"
+                                onClick={() => handleRemoveSingleFilter('hideUnanswered', false)}
+                                className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
+                            >
+                                <X className="w-3 h-3" />
+                            </button>
+                        </span>
+                    )}
+
+                    {filters.reportCoverageFilter && filters.reportCoverageFilter !== 'all' && (
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                            filters.reportCoverageFilter === 'reported'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        }`}>
+                            <span>{filters.reportCoverageFilter === 'reported' ? 'دارای گزارش ثبت‌شده' : 'بدون گزارش ثبت‌شده'}</span>
+                            <button
+                                type="button"
+                                onClick={() => handleRemoveSingleFilter('reportCoverageFilter', 'all')}
                                 className="hover:text-rose-600 p-0.5 rounded cursor-pointer"
                             >
                                 <X className="w-3 h-3" />
