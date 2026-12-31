@@ -46,6 +46,7 @@ import OrgChartPage from './pages/OrgChartPage';
 import ActivityManagementPage from './pages/ActivityManagementPage';
 import McpCenterPage from './pages/McpCenterPage';
 import WordpressManagerPage from './pages/WordpressManagerPage';
+import SocialMediaDashboardPage from './pages/SocialMediaDashboardPage';
 import Spinner from './components/Spinner';
 import { LogoutIcon } from './components/icons/LogoutIcon';
 import { SettingsIcon } from './components/icons/SettingsIcon';
@@ -83,7 +84,7 @@ import OfflineStatusBanner from './components/OfflineStatusBanner';
 import type { MyProfile } from './types';
 import AutoRefreshWidget, { REFRESH_OPTIONS, formatRemainingTime } from './components/AutoRefreshWidget';
 
-export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'wordpress-manager' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
+export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'wordpress-manager' | 'social-dashboard' | 'poll' | 'reports' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
 
 interface MenuItemProps {
     label: string;
@@ -330,6 +331,7 @@ const App: React.FC = () => {
     const VIEW_PERMISSION_MAP: Partial<Record<ActiveView, string | string[]>> = {
         users: 'users',
         'notification-center': 'notification-center',
+        'social-dashboard': 'notification-center',
         poll: 'poll',
         conditions: 'conditions',
         cars: 'cars',
@@ -442,6 +444,7 @@ const App: React.FC = () => {
         { view: 'collaboration' as ActiveView, label: 'نمایشگاه‌های همکار', icon: <Store className="w-5 h-5 text-rose-500" /> },
         { view: 'collaboration-cars' as ActiveView, label: 'موجودی همکار', icon: <Car className="w-5 h-5 text-indigo-400" /> },
         { view: 'users' as ActiveView, label: 'مدیریت مشتریان (CRM)', icon: <UsersIcon className="w-5 h-5" /> },
+        { view: 'social-dashboard' as ActiveView, label: 'داشبورد سوشال مدیا', icon: <MessageSquare className="w-5 h-5 text-sky-500" /> },
         { view: 'notification-center' as ActiveView, label: 'پیام‌رسان هوشمند', icon: <ChatAltIcon className="w-5 h-5" /> },
         { view: 'marketing-planning' as ActiveView, label: 'برنامه فروش و بازاریابی', icon: <Compass className="w-5 h-5 text-indigo-500" /> },
         { view: 'advertising-report' as ActiveView, label: 'گزارش عملکرد تبلیغات', icon: <FileText className="w-5 h-5 text-indigo-500" /> },
@@ -525,6 +528,7 @@ const App: React.FC = () => {
             icon: <SpeakerphoneIcon className="w-5 h-5" />,
             items: [
                 { view: 'marketing-planning' as ActiveView, label: 'برنامه فروش، محتوا و کانال‌ها', icon: <Compass className="w-5 h-5 text-indigo-500" /> },
+                { view: 'social-dashboard' as ActiveView, label: 'داشبورد سوشال مدیا', icon: <MessageSquare className="w-5 h-5 text-sky-500" /> },
                 { view: 'notification-center' as ActiveView, label: 'پیام‌رسان هوشمند', icon: <ChatAltIcon className="w-5 h-5" /> },
                 { view: 'advertising-report' as ActiveView, label: 'گزارش عملکرد تبلیغات', icon: <FileText className="w-5 h-5 text-indigo-500" /> },
                 ...(canAccessView('advertising-campaigns') ? [
@@ -676,7 +680,7 @@ const App: React.FC = () => {
     return (
         <div className="flex h-screen bg-[#F2F4F7] dark:bg-[#0f172a] font-vazir text-right overflow-hidden">
             {/* Sidebar */}
-            <aside className="hidden lg:flex flex-col w-72 bg-[#F2F4F7] dark:bg-[#0f172a] border-l border-slate-200 dark:border-slate-800 p-4 overflow-y-auto">
+            <aside className="hidden lg:flex flex-col w-72 shrink-0 bg-[#F2F4F7] dark:bg-[#0f172a] border-l border-slate-200 dark:border-slate-800 p-4 overflow-y-auto">
                 {/* Sidebar Top: Circle Icon Button to trigger Data Refresh Modal */}
                 <div className="mb-6 mt-2 px-1">
                     <button
@@ -903,7 +907,7 @@ const App: React.FC = () => {
             </div>
 
             {/* Main Content Area */}
-            <main className="flex-1 overflow-y-auto overflow-x-hidden pt-16 lg:pt-0 pb-20 lg:pb-0">
+            <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden pt-16 lg:pt-0 pb-20 lg:pb-0">
                 <OfflineStatusBanner onRetry={triggerManualRefresh} />
                 {!canAccessView(activeView) ? (
                     <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center">
@@ -962,6 +966,7 @@ const App: React.FC = () => {
                 {activeView === 'anonymous-feedback' && <AnonymousFeedbackPage />}
                 {activeView === 'zero-car-delivery' && <ZeroCarDeliveryPage />}
                 {activeView === 'my-profile' && <MyProfilePage />}
+                {activeView === 'social-dashboard' && <SocialMediaDashboardPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
                 {activeView === 'notification-center' && <NotificationCenterPage isAdmin={isFullAccessUser} loggedInUser={currentUser} />}
                 {activeView === 'used-cars' && <UsedCarPage />}
                 {activeView === 'marketing-planning' && (

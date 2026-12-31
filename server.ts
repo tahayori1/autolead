@@ -57,6 +57,11 @@ import {
 import { mountMcpServerRoutes } from "./server/mcpServer";
 import { mountPwaNotificationRoutes } from "./server/pwaNotifications";
 import { mountWordpressApiRoutes } from "./server/wordpressApi";
+import {
+  mountOmnichannelRoutes,
+  mountSiteChatboxPublicRoutes,
+} from "./server/omnichannelService";
+import { mountWhatsappRoutes } from "./server/whatsappService";
 
 const DEFAULT_API_BASE_URL = "";
 const DEFAULT_AI_CHAT_WEBHOOK_URL = "";
@@ -495,6 +500,15 @@ async function startServer() {
 
   // WordPress REST API Integration & Inventory Sync
   mountWordpressApiRoutes(app);
+
+  // Omnichannel Smart Messenger (Telegram w/ proxy, Bale bot, Unified Inbox, AI & Rules)
+  mountOmnichannelRoutes(app);
+
+  // Public Embeddable Site Chatbox Widget (/api/chatbox/*)
+  mountSiteChatboxPublicRoutes(app);
+
+  // Per-User Unofficial WhatsApp Web API (Baileys)
+  mountWhatsappRoutes(app);
 
   // Live Bama Car Review Scraper Proxy (SSRF-safe: strictly restricted to https://bama.ir/car-reviews/...)
   app.get("/api/bama/refresh-review", async (req, res) => {

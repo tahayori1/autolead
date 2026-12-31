@@ -59,10 +59,23 @@ export const isKmcOrJacCar = (car: Pick<Car, 'name' | 'brand'> | null | undefine
  * Handles Persian/English variations and prioritizes longer/more specific aliases
  * (e.g. "EJ7 Plus" before "EJ7", "S5 TGDI" / "S5 1500" before "S5").
  */
+const kmProductLookupCache = new Map<string, KermanMotorProduct | null>();
+
 export const findKermanMotorProduct = (
     car: Pick<Car, 'name' | 'brand'> | null | undefined
 ): KermanMotorProduct | null => {
     if (!car) return null;
+
+    const cacheKey = `${String(car.brand || '').trim().toLowerCase()}::${String(car.name || '').trim().toLowerCase()}`;
+    if (kmProductLookupCache.has(cacheKey)) {
+        return kmProductLookupCache.get(cacheKey) ?? null;
+    }
+
+    const remember = (result: KermanMotorProduct | null): KermanMotorProduct | null => {
+        if (kmProductLookupCache.size > 600) kmProductLookupCache.clear();
+        kmProductLookupCache.set(cacheKey, result);
+        return result;
+    };
 
     const normName = normalizeText(car.name);
     const compName = compactText(car.name);
@@ -80,7 +93,7 @@ export const findKermanMotorProduct = (
         const pComp = compactText(product.name);
         const persComp = compactText(product.persianName);
         if (compName === pComp || compName === persComp || combinedComp === pComp) {
-            return product;
+            return remember(product);
         }
     }
 
@@ -123,9 +136,9 @@ export const findKermanMotorProduct = (
         }
     }
 
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) return remember(null);
     candidates.sort((a, b) => b.score - a.score);
-    return candidates[0].product;
+    return remember(candidates[0].product);
 };
 
 /**

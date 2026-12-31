@@ -1,6 +1,7 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    getCarCatalogWithCacheInfo,
+    getPublicCarById,
+    getPublicCatalogPage,
     getPublicCarPrices,
     getCarPriceStats,
     getPublicConditions,
@@ -12,12 +13,11 @@ import {
     loadPublicWebsiteSnapshot,
     notifyOfflineCacheUsed,
     savePublicWebsiteSnapshot,
-    warmCatalogImagesCache,
 } from '../utils/offlineCache';
 import {
+    enrichCarWithKermanMotor,
     findKermanMotorProduct,
     getBrandPriority,
-    mergeWithOfficialKermanMotorCars,
     sortByBrandPriority,
 } from '../utils/kermanMotorResources';
 import {
@@ -45,13 +45,17 @@ import {
 } from '../types';
 import OfflineStatusBanner from '../components/OfflineStatusBanner';
 import PublicCarDetailModal from '../components/public/PublicCarDetailModal';
+import PublicBlogSection from '../components/public/PublicBlogSection';
 import RichDescription from '../components/RichDescription';
 import { descriptionHasTable } from '../utils/conditionDescription';
 import Spinner from '../components/Spinner';
 import {
+    BookOpen,
     Boxes,
     Car as CarIcon,
     ChevronDown,
+    ChevronLeft,
+    ChevronRight,
     ChevronUp,
     Clock,
     Database,
@@ -84,7 +88,7 @@ import {
     Video,
 } from 'lucide-react';
 
-type PublicTab = 'home' | 'inventory' | 'prices' | 'catalog' | 'contact';
+type PublicTab = 'home' | 'inventory' | 'prices' | 'catalog' | 'blog' | 'contact';
 
 interface PublicWebsitePageProps {
     onOpenLogin: () => void;
@@ -259,9 +263,23 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const [sourceSyncStatuses, setSourceSyncStatuses] = useState<SourceSyncStatus[]>(() => getPriceSourcesSyncStatus());
 
     const [catalogSearch, setCatalogSearch] = useState('');
+    const [debouncedCatalogSearch, setDebouncedCatalogSearch] = useState('');
     const [selectedBrand, setSelectedBrand] = useState('all');
+    const [catalogPage, setCatalogPage] = useState(1);
+    const [catalogTotal, setCatalogTotal] = useState(0);
+    const [catalogTotalPages, setCatalogTotalPages] = useState(1);
+    const [catalogBrands, setCatalogBrands] = useState<string[]>([]);
     const [selectedCarModal, setSelectedCarModal] = useState<Car | null>(null);
+    const [initialBlogParam, setInitialBlogParam] = useState<string | null>(null);
     const catalogDeepLinkHandledRef = useRef(false);
+
+    useEffect(() => {
+        const t = setTimeout(() => {
+            setDebouncedCatalogSearch(catalogSearch.trim());
+            setCatalogPage(1);
+        }, 300);
+        return () => clearTimeout(t);
+    }, [catalogSearch]);
 
     useEffect(() => {
         setPriceVisibleLimit(40);
@@ -368,35 +386,57 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     );
 
     const ensureCatalogLoaded = useCallback(
-        async (force = false) => {
-            if (!force && (catalogLoadedRef.current || loadingCatalogRef.current)) return;
+        async (
+            force = false,
+            override?: { page?: number; brand?: string; search?: string }
+        ) => {
+            const targetPage = override?.page ?? catalogPage;
+            const targetBrand = override?.brand ?? selectedBrand;
+            const targetSearch = override?.search ?? debouncedCatalogSearch;
+            if (!force && loadingCatalogRef.current) return;
             loadingCatalogRef.current = true;
             setCatalogLoading(true);
             try {
-                if (!force) {
-                    const cached = await loadPublicWebsiteSnapshot();
-                    if (cached?.cars?.length) {
-                        setCars(cached.cars);
-                        setCatalogCacheTime(cached.updatedAtMs);
-                        setCatalogFromCache(typeof navigator !== 'undefined' ? !navigator.onLine : false);
-                    }
-                }
-                const res = await getCarCatalogWithCacheInfo(force);
-                const nextCars = res.cars || [];
-                setCars(nextCars);
-                setCatalogCacheTime(res.updatedAtMs);
-                setCatalogFromCache(res.fromCache);
+                const res = await getPublicCatalogPage({
+                    page: targetPage,
+                    limit: 16,
+                    brand: targetBrand,
+                    search: targetSearch,
+                    forceRefresh: force,
+                });
+                setCars(res.items);
+                setCatalogTotal(res.total);
+                setCatalogTotalPages(res.totalPages);
+                if (res.brands.length > 0) setCatalogBrands(res.brands);
+                setCatalogCacheTime(Date.now());
+                setCatalogFromCache(false);
                 catalogLoadedRef.current = true;
-                void persistSnapshotPatch({ cars: nextCars });
             } catch {
-                // Keep cached catalog visible
+                // Keep currently displayed catalog page visible
             } finally {
                 loadingCatalogRef.current = false;
                 setCatalogLoading(false);
             }
         },
-        [persistSnapshotPatch]
+        [catalogPage, selectedBrand, debouncedCatalogSearch]
     );
+
+    const openCarDetail = useCallback(async (car: Car) => {
+        const enrichedQuick = enrichCarWithKermanMotor(car, false);
+        setSelectedCarModal(enrichedQuick);
+        if (car.id && car.id > 0) {
+            try {
+                const full = await getPublicCarById(car.id);
+                if (full) {
+                    setSelectedCarModal((prev) =>
+                        prev && prev.id === full.id ? enrichCarWithKermanMotor(full, false) : prev
+                    );
+                }
+            } catch {
+                // Keep quick enriched preview open
+            }
+        }
+    }, []);
 
     const ensurePricesLoaded = useCallback(
         async (force = false) => {
@@ -481,18 +521,31 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         }
     }, [activeTab, ensurePricesLoaded, ensureCatalogLoaded, ensureDealershipLoaded]);
 
-    // If URL has ?catalog=..., immediately lazy-load catalog for the deep-link
+    // Deep-link handling for ?catalog=... and ?blog=...
     useEffect(() => {
         try {
-            const param = new URLSearchParams(window.location.search).get('catalog');
-            if (param && param.trim()) {
+            const params = new URLSearchParams(window.location.search);
+            const blogParam = params.get('blog');
+            if (blogParam && blogParam.trim()) {
+                setInitialBlogParam(blogParam.trim());
+                setActiveTab('blog');
+                return;
+            }
+            const catParam = params.get('catalog');
+            if (catParam && catParam.trim()) {
                 setActiveTab('catalog');
-                void ensureCatalogLoaded(false);
+                if (/^\d+$/.test(catParam.trim())) {
+                    void getPublicCarById(Number(catParam.trim())).then((full) => {
+                        if (full) setSelectedCarModal(enrichCarWithKermanMotor(full, false));
+                    });
+                } else {
+                    setCatalogSearch(catParam.trim());
+                }
             }
         } catch {
             // Ignore malformed URLs
         }
-    }, [ensureCatalogLoaded]);
+    }, []);
 
     useEffect(() => {
         const handleRefresh = () => {
@@ -505,24 +558,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     const handleRefreshCatalog = async () => {
         setRefreshingCatalog(true);
         try {
-            const res = await getCarCatalogWithCacheInfo(true);
-            setCars(res.cars || []);
-            setCatalogCacheTime(res.updatedAtMs);
-            setCatalogFromCache(res.fromCache);
-            const existing = await loadPublicWebsiteSnapshot();
-            if (existing) {
-                const savedAt = await savePublicWebsiteSnapshot({
-                    dealership: existing.dealership,
-                    conditions: existing.conditions,
-                    cars: res.cars || [],
-                    carPrices: existing.carPrices,
-                    priceStats: existing.priceStats,
-                    scrapedPrices: existing.scrapedPrices,
-                });
-                setSnapshotUpdatedAtMs(savedAt);
-            }
-        } catch {
-            // Keep existing cached catalog visible
+            await ensureCatalogLoaded(true);
         } finally {
             setRefreshingCatalog(false);
         }
@@ -761,63 +797,29 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         };
     }, [boardSearchIndex, officialPriceIndex, priceStatsIndex]);
 
-    const displayCars = useMemo(
-        () =>
-            activeTab === 'catalog' || cars.length > 0
-                ? sortByBrandPriority(
-                      mergeWithOfficialKermanMotorCars(cars),
-                      (c) => c.name,
-                      (c) => c.brand
-                  )
-                : [],
-        [activeTab, cars]
-    );
+    const displayCars = cars;
 
-    useEffect(() => {
-        if (activeTab !== 'catalog' || displayCars.length === 0) return;
-        void warmCatalogImagesCache(displayCars.map((c) => c.main_image_url).filter(Boolean));
-    }, [activeTab, displayCars]);
-
-    // Auto-open shared catalog deep-link (?catalog=<slug|id|name>)
-    useEffect(() => {
-        if (catalogDeepLinkHandledRef.current || displayCars.length === 0) return;
-        try {
-            const param = new URLSearchParams(window.location.search).get('catalog');
-            if (!param || !param.trim()) return;
-            const raw = param.trim();
-            const lower = raw.toLowerCase();
-            const norm = normalizeFa(raw);
-            const matched =
-                displayCars.find((c) => findKermanMotorProduct(c)?.slug.toLowerCase() === lower) ||
-                displayCars.find((c) => String(c.id) === raw) ||
-                displayCars.find((c) => normalizeFa(c.name) === norm) ||
-                displayCars.find((c) => {
-                    const n = normalizeFa(c.name);
-                    return n && norm && (n.includes(norm) || norm.includes(n));
-                });
-            if (matched) {
-                catalogDeepLinkHandledRef.current = true;
-                setActiveTab('catalog');
-                setSelectedCarModal(matched);
-            }
-        } catch {
-            // Ignore malformed URLs
+    const carLookupMap = useMemo(() => {
+        const map = new Map<string, Car>();
+        for (const c of displayCars) {
+            const key = normalizeFa(c.name);
+            if (key && !map.has(key)) map.set(key, c);
         }
+        return map;
     }, [displayCars]);
 
     const findMatchingCar = useCallback(
         (modelName: string): Car | undefined => {
             const target = normalizeFa(modelName);
-            if (!target) return undefined;
-            return (
-                displayCars.find((c) => normalizeFa(c.name) === target) ||
-                displayCars.find((c) => {
-                    const n = normalizeFa(c.name);
-                    return n && (n.includes(target) || target.includes(n));
-                })
-            );
+            if (!target || displayCars.length === 0) return undefined;
+            const exact = carLookupMap.get(target);
+            if (exact) return exact;
+            return displayCars.find((c) => {
+                const n = normalizeFa(c.name);
+                return n && (n.includes(target) || target.includes(n));
+            });
         },
-        [displayCars]
+        [carLookupMap, displayCars]
     );
 
     const sortedInventory = useMemo(() => {
@@ -879,30 +881,15 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     }, [sortedInventory, inventorySearch, inventoryStatusFilter, inventorySaleType]);
 
     const brands = useMemo(() => {
-        const set = new Set<string>();
-        displayCars.forEach((c) => {
-            if (c.brand && c.brand.trim()) set.add(c.brand.trim());
-        });
-        return Array.from(set).sort((a, b) => {
+        return [...catalogBrands].sort((a, b) => {
             const pA = getBrandPriority(undefined, a);
             const pB = getBrandPriority(undefined, b);
             if (pA !== pB) return pA - pB;
             return a.localeCompare(b, 'fa');
         });
-    }, [displayCars]);
+    }, [catalogBrands]);
 
-    const filteredCars = useMemo(() => {
-        const q = normalizeFa(catalogSearch);
-        return displayCars.filter((car) => {
-            if (selectedBrand !== 'all' && (car.brand || '').trim() !== selectedBrand) {
-                return false;
-            }
-            if (q) {
-                return normalizeFa(`${car.name} ${car.brand} ${car.technical_specs} ${car.comfort_features}`).includes(q);
-            }
-            return true;
-        });
-    }, [displayCars, catalogSearch, selectedBrand]);
+    const filteredCars = displayCars;
 
     const filteredMergedBoard = useMemo(() => {
         if (activeTab !== 'prices' || priceSection !== 'board') return [];
@@ -959,6 +946,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         { id: 'inventory', label: 'لیست موجودی', icon: <Boxes className="w-4 h-4" /> },
         { id: 'prices', label: 'قیمت خودروها', icon: <TrendingUp className="w-4 h-4" /> },
         { id: 'catalog', label: 'کاتالوگ خودروها', icon: <CarIcon className="w-4 h-4" /> },
+        { id: 'blog', label: 'وبلاگ', icon: <BookOpen className="w-4 h-4" /> },
         { id: 'contact', label: 'تماس با ما و ساعات کاری', icon: <Phone className="w-4 h-4" /> },
     ];
 
@@ -970,14 +958,29 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
         { label: 'تردز', url: dealership.threads_url, icon: <AtSign className="w-4 h-4" />, color: 'hover:border-slate-500 hover:text-slate-800 dark:hover:text-white' },
     ].filter((s) => isSafeHttpUrl(s.url));
 
+    const resolveWorkingImage = (candidates: Array<string | null | undefined>): string => {
+        for (const raw of candidates) {
+            const url = String(raw || '').trim();
+            if (url && /^https?:\/\//i.test(url) && !failedImages[url]) return url;
+        }
+        return '';
+    };
+
     const renderInventoryCard = (item: CarSaleCondition) => {
         const matchedCar = findMatchingCar(item.car_model);
+        const anyItem = item as any;
         const badge = STATUS_BADGE_MAP[item.status] || {
             label: item.status || 'نامشخص',
             cls: 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
         };
-        const imgUrl = matchedCar?.main_image_url || '';
-        const showImg = imgUrl && !failedImages[imgUrl];
+        const imgUrl = resolveWorkingImage([
+            anyItem.image_url,
+            anyItem.alt_image_url,
+            matchedCar?.main_image_url,
+            matchedCar?.front_image_url,
+            matchedCar?.side_image_url,
+        ]);
+        const showImg = Boolean(imgUrl);
         const circularPriceToman = parseConditionPriceToman(item.initial_deposit);
         const isLeasing = isInstallmentOrLeasing(item);
         const itemUpdatedMs = getConditionTimestampMs(item);
@@ -994,6 +997,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                             src={imgUrl}
                             alt={item.car_model}
                             loading="lazy"
+                            referrerPolicy="no-referrer"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             onError={() => setFailedImages((prev) => ({ ...prev, [imgUrl]: true }))}
                         />
@@ -1123,16 +1127,15 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
     };
 
     const renderCatalogCard = (car: Car) => {
-        const imgUrl = car.main_image_url || car.front_image_url || '';
-        const showImg = imgUrl && !failedImages[imgUrl];
-        const priceInfo = getMatchedPriceInfo(car.name);
+        const imgUrl = resolveWorkingImage([car.main_image_url, car.front_image_url]);
+        const showImg = Boolean(imgUrl);
         const kmResource = findKermanMotorProduct(car);
 
         return (
             <button
                 key={car.id}
                 type="button"
-                onClick={() => setSelectedCarModal(car)}
+                onClick={() => void openCarDetail(car)}
                 className="group text-right rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700 shadow-xs hover:shadow-md transition-all overflow-hidden flex flex-col"
             >
                 <div className="relative aspect-[16/10] w-full bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-900 overflow-hidden flex items-center justify-center">
@@ -1141,6 +1144,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                             src={imgUrl}
                             alt={car.name}
                             loading="lazy"
+                            referrerPolicy="no-referrer"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             onError={() => setFailedImages((prev) => ({ ...prev, [imgUrl]: true }))}
                         />
@@ -1182,8 +1186,8 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                         </p>
                     )}
                     <div className="mt-auto pt-3 flex items-center justify-between gap-2 text-xs">
-                        <span className="font-bold text-indigo-600 dark:text-indigo-400 truncate">
-                            {priceInfo.label || 'مشاهده مشخصات و گالری'}
+                        <span className="font-semibold text-indigo-600 dark:text-indigo-400 truncate">
+                            مشاهده مشخصات و گالری
                         </span>
                         <span className="text-[11px] font-semibold text-slate-400 group-hover:text-indigo-500 shrink-0">
                             جزئیات ←
@@ -1902,21 +1906,19 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                             <CarIcon className="w-6 h-6 text-indigo-600" />
                                             کاتالوگ خودروها
                                         </h1>
-                                        <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                                            <span
-                                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                                                    catalogFromCache
-                                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
-                                                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300'
-                                                }`}
-                                            >
-                                                <Database className="w-3.5 h-3.5" />
-                                                {catalogFromCache ? 'بارگذاری از کش آفلاین' : 'کش شده و بروز'}
-                                                {catalogCacheTime ? ` (${formatTimeFa(catalogCacheTime)})` : ''}
+                                        <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                                            <span className="tabular-nums">
+                                                {catalogTotal.toLocaleString('fa-IR')} خودرو
                                             </span>
-                                            <span className="text-xs text-slate-500 dark:text-slate-400">
-                                                {filteredCars.length.toLocaleString('fa-IR')} خودرو
-                                            </span>
+                                            {catalogCacheTime && (
+                                                <>
+                                                    <span aria-hidden="true">·</span>
+                                                    <span className="inline-flex items-center gap-1 tabular-nums">
+                                                        <Database className="w-3.5 h-3.5 text-emerald-500" />
+                                                        بروزرسانی {formatTimeFa(catalogCacheTime)}
+                                                    </span>
+                                                </>
+                                            )}
                                         </div>
                                     </div>
 
@@ -1924,7 +1926,7 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                         type="button"
                                         onClick={handleRefreshCatalog}
                                         disabled={refreshingCatalog}
-                                        className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                                        className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition whitespace-nowrap shrink-0"
                                     >
                                         <RefreshCw className={`w-4 h-4 ${refreshingCatalog ? 'animate-spin' : ''}`} />
                                         بروزرسانی کاتالوگ
@@ -1932,20 +1934,23 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                 </div>
 
                                 <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-3">
-                                    <div className="relative md:col-span-2">
-                                        <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                                    <div className="relative md:col-span-2 min-w-0">
+                                        <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                                         <input
                                             type="text"
                                             value={catalogSearch}
                                             onChange={(e) => setCatalogSearch(e.target.value)}
-                                            placeholder="جستجوی نام خودرو، برند، آپشن یا مشخصات فنی..."
-                                            className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                            placeholder="جستجوی نام خودرو، برند یا مشخصات فنی..."
+                                            className="w-full min-w-0 min-h-[40px] pr-9 pl-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm leading-normal focus:outline-none focus:ring-2 focus:ring-indigo-500"
                                         />
                                     </div>
                                     <select
                                         value={selectedBrand}
-                                        onChange={(e) => setSelectedBrand(e.target.value)}
-                                        className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                        onChange={(e) => {
+                                            setSelectedBrand(e.target.value);
+                                            setCatalogPage(1);
+                                        }}
+                                        className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm leading-normal focus:outline-none focus:ring-2 focus:ring-indigo-500"
                                     >
                                         <option value="all">همه برندها</option>
                                         {brands.map((b) => (
@@ -1957,15 +1962,53 @@ const PublicWebsitePage: React.FC<PublicWebsitePageProps> = ({
                                 </div>
 
                                 {filteredCars.length > 0 ? (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                                        {filteredCars.map(renderCatalogCard)}
-                                    </div>
-                                ) : (
+                                    <>
+                                        <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 ${catalogLoading ? 'opacity-60 transition-opacity' : ''}`}>
+                                            {filteredCars.map(renderCatalogCard)}
+                                        </div>
+                                        {catalogTotalPages > 1 && (
+                                            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                                                <button
+                                                    type="button"
+                                                    disabled={catalogPage <= 1 || catalogLoading}
+                                                    onClick={() => {
+                                                        setCatalogPage((p) => Math.max(1, p - 1));
+                                                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                                                    }}
+                                                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-40"
+                                                >
+                                                    <ChevronRight className="w-4 h-4" />
+                                                    صفحه قبل
+                                                </button>
+                                                <span className="px-3 text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                                                    صفحه {catalogPage.toLocaleString('fa-IR')} از {catalogTotalPages.toLocaleString('fa-IR')}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    disabled={catalogPage >= catalogTotalPages || catalogLoading}
+                                                    onClick={() => {
+                                                        setCatalogPage((p) => Math.min(catalogTotalPages, p + 1));
+                                                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                                                    }}
+                                                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-40"
+                                                >
+                                                    صفحه بعد
+                                                    <ChevronLeft className="w-4 h-4" />
+                                                </button>
+                                            </div>
+                                        )}
+                                    </>
+                                ) : !catalogLoading ? (
                                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
                                         خودرویی در کاتالوگ مطابق با جستجوی شما یافت نشد.
                                     </div>
-                                )}
+                                ) : null}
                             </div>
+                        )}
+
+                        {/* PUBLIC WORDPRESS BLOG TAB */}
+                        {activeTab === 'blog' && (
+                            <PublicBlogSection initialPostSlugOrId={initialBlogParam} />
                         )}
 
                         {/* CONTACT & WORK HOURS TAB (Lazy loaded on demand) */}

@@ -197,8 +197,8 @@ export const SalesManagerAssistantPanel: React.FC<SalesManagerAssistantPanelProp
                 saleTypes: new Set<string>(),
                 minDeposit: c.initial_deposit || 0,
                 maxDeposit: c.initial_deposit || 0,
-                minTotalPrice: c.car_price || 0,
-                maxTotalPrice: c.car_price || 0,
+                minTotalPrice: Number((c as any).car_price) || 0,
+                maxTotalPrice: Number((c as any).car_price) || 0,
                 isSingleUnit: false,
                 conditions: []
             };
@@ -223,9 +223,10 @@ export const SalesManagerAssistantPanel: React.FC<SalesManagerAssistantPanelProp
                 if (existing.minDeposit === 0 || c.initial_deposit < existing.minDeposit) existing.minDeposit = c.initial_deposit;
                 if (c.initial_deposit > existing.maxDeposit) existing.maxDeposit = c.initial_deposit;
             }
-            if (c.car_price) {
-                if (existing.minTotalPrice === 0 || c.car_price < existing.minTotalPrice) existing.minTotalPrice = c.car_price;
-                if (c.car_price > existing.maxTotalPrice) existing.maxTotalPrice = c.car_price;
+            const cPrice = Number((c as any).car_price) || 0;
+            if (cPrice) {
+                if (existing.minTotalPrice === 0 || cPrice < existing.minTotalPrice) existing.minTotalPrice = cPrice;
+                if (cPrice > existing.maxTotalPrice) existing.maxTotalPrice = cPrice;
             }
 
             existing.conditions.push(c);
@@ -1158,9 +1159,9 @@ export const SalesManagerAssistantPanel: React.FC<SalesManagerAssistantPanelProp
                                                     <div className="font-black text-indigo-600 dark:text-indigo-400 text-xs">
                                                         {condition.initial_deposit.toLocaleString('fa-IR')} <span className="text-[10px] text-slate-400">تومان</span>
                                                     </div>
-                                                ) : condition.car_price ? (
+                                                ) : (condition as any).car_price ? (
                                                     <div className="font-black text-slate-800 dark:text-slate-200 text-xs">
-                                                        {condition.car_price.toLocaleString('fa-IR')} <span className="text-[10px] text-slate-400">تومان</span>
+                                                        {Number((condition as any).car_price).toLocaleString('fa-IR')} <span className="text-[10px] text-slate-400">تومان</span>
                                                     </div>
                                                 ) : (
                                                     <span className="text-slate-400 text-[10px]">استعلام قیمت</span>

@@ -145,6 +145,7 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                                 <img
                                     src={currentImage.url}
                                     alt={`${car.name} - ${currentImage.label}`}
+                                    referrerPolicy="no-referrer"
                                     className="w-full h-full object-cover"
                                     onError={() =>
                                         setFailedUrls((prev) => ({ ...prev, [currentImage.url]: true }))
@@ -208,6 +209,7 @@ const PublicCarDetailModal: React.FC<PublicCarDetailModalProps> = ({
                                                 <img
                                                     src={img.url}
                                                     alt={img.label}
+                                                    referrerPolicy="no-referrer"
                                                     className="w-full h-full object-cover"
                                                     onError={() =>
                                                         setFailedUrls((prev) => ({ ...prev, [img.url]: true }))

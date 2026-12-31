@@ -2454,16 +2454,66 @@ const collectCarImageUrls = (cars: Car[]): string[] => {
     return urls;
 };
 
+export interface PublicCatalogPageResult {
+    items: Car[];
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+    brands: string[];
+}
+
+export const getPublicCatalogPage = async (params: {
+    page?: number;
+    limit?: number;
+    brand?: string;
+    search?: string;
+    forceRefresh?: boolean;
+}): Promise<PublicCatalogPageResult> => {
+    const qs = new URLSearchParams();
+    qs.set('page', String(params.page || 1));
+    qs.set('limit', String(params.limit || 16));
+    if (params.brand && params.brand !== 'all') qs.set('brand', params.brand);
+    if (params.search && params.search.trim()) qs.set('search', params.search.trim());
+    const url = `${API_BASE_URL}/cars/summary?${qs.toString()}`;
+    const response = await fetchGetWithOfflineCache(
+        url,
+        {
+            headers: { 'Content-Type': 'application/json' },
+            cache: params.forceRefresh ? 'no-store' : 'default',
+        },
+        12000,
+        true
+    );
+    const data = await handleResponse(response, { suppressAuthRedirect: true });
+    return {
+        items: Array.isArray(data?.items) ? data.items : [],
+        total: Number(data?.total) || 0,
+        page: Number(data?.page) || 1,
+        limit: Number(data?.limit) || (params.limit || 16),
+        totalPages: Number(data?.totalPages) || 1,
+        brands: Array.isArray(data?.brands) ? data.brands : [],
+    };
+};
+
+export const getPublicCarById = async (id: number): Promise<Car | null> => {
+    if (!Number.isFinite(id) || id <= 0) return null;
+    const url = `${API_BASE_URL}/cars/${id}`;
+    const response = await fetchGetWithOfflineCache(
+        url,
+        { headers: { 'Content-Type': 'application/json' } },
+        12000,
+        true
+    );
+    const data = await handleResponse(response, { suppressAuthRedirect: true });
+    return data && typeof data === 'object' ? (data as Car) : null;
+};
+
 // --- Cars ---
 export const getCars = async (): Promise<Car[]> => {
     const response = await fetchGetWithOfflineCache(`${API_BASE_URL}/cars`, { headers: getAuthHeaders() });
     const data = await handleResponse(response);
-    const list = Array.isArray(data) ? data : [];
-    if (list.length > 0) {
-        // Warm catalog image cache in the background for offline browsing
-        void warmCatalogImagesCache(collectCarImageUrls(list));
-    }
-    return list;
+    return Array.isArray(data) ? data : [];
 };
 
 export interface CarCatalogResult {
@@ -2489,9 +2539,6 @@ export const getCarCatalogWithCacheInfo = async (forceRefresh = false): Promise<
         const cacheHeaderTime = Number(response.headers.get('X-AutoLead-Cache-Time')) || null;
         const data = await handleResponse(response, { suppressAuthRedirect: true });
         const list = Array.isArray(data) ? data : [];
-        if (list.length > 0) {
-            void warmCatalogImagesCache(collectCarImageUrls(list));
-        }
         if (fromSwCache) {
             return { cars: list, updatedAtMs: cacheHeaderTime, fromCache: true };
         }

@@ -34,13 +34,17 @@ import {
     Tag,
     X,
     XCircle,
+    MessageSquareText,
+    Sparkles,
 } from 'lucide-react';
+import { WpCommentsTab } from '../components/social/WpCommentsTab';
+import { WpSeoContentSuiteTab } from '../components/social/WpSeoContentSuiteTab';
 
 interface WordpressManagerPageProps {
     loggedInUser?: MyProfile | null;
 }
 
-type TabId = 'config' | 'pages' | 'posts' | 'products' | 'sync' | 'db_cache';
+type TabId = 'config' | 'pages' | 'posts' | 'products' | 'sync' | 'comments' | 'seo_suite' | 'db_cache';
 
 const getTitleString = (title: any): string => {
     if (!title) return '';
@@ -369,6 +373,8 @@ const WordpressManagerPage: React.FC<WordpressManagerPageProps> = ({ loggedInUse
                         { id: 'posts' as TabId, label: 'نوشته‌ها', icon: <BookOpen className="w-4 h-4" />, count: counts.posts },
                         { id: 'products' as TabId, label: 'محصولات ووکامرس', icon: <ShoppingBag className="w-4 h-4" />, count: counts.products },
                         { id: 'sync' as TabId, label: 'همگام‌سازی موجودی با صفحه', icon: <Send className="w-4 h-4" /> },
+                        { id: 'comments' as TabId, label: 'دیدگاه‌ها', icon: <MessageSquareText className="w-4 h-4" /> },
+                        { id: 'seo_suite' as TabId, label: 'سئو، سفارشات و محتوا', icon: <Sparkles className="w-4 h-4" /> },
                         { id: 'db_cache' as TabId, label: 'لاگ و ذخایر دیتابیس', icon: <Database className="w-4 h-4" /> },
                         { id: 'config' as TabId, label: 'تنظیمات اتصال', icon: <KeyRound className="w-4 h-4" /> },
                     ].map((tab) => (
@@ -1018,6 +1024,12 @@ const WordpressManagerPage: React.FC<WordpressManagerPageProps> = ({ loggedInUse
                                 </div>
                             </div>
                         </div>
+                    )}
+                    {activeTab === 'comments' && (
+                        <WpCommentsTab showToast={(msg, _type) => showNotice(msg)} />
+                    )}
+                    {activeTab === 'seo_suite' && (
+                        <WpSeoContentSuiteTab showToast={(msg, _type) => showNotice(msg)} />
                     )}
                 </>
             )}

@@ -29,6 +29,8 @@ import {
 } from "./commissionApi";
 import { mountWordpressApiRoutes } from "./wordpressApi";
 import { mountPwaNotificationRoutes } from "./pwaNotifications";
+import { mountOmnichannelRoutes } from "./omnichannelService";
+import { mountWhatsappRoutes } from "./whatsappService";
 
 const LEGACY_AUDIT_TABLES: readonly string[] = [
   "cars",
@@ -2398,6 +2400,138 @@ export const createMysqlApiRouter = (): express.Router => {
 
   // ---------------- Cars Catalog ----------------
 
+  const normalizeCarKey = (value: unknown): string =>
+    String(value || "")
+      .toLowerCase()
+      .replace(/ي/g, "ی")
+      .replace(/ك/g, "ک")
+      .replace(/\u200c/g, " ")
+      .replace(/[\s\-_/]+/g, " ")
+      .trim();
+
+  const pickCarImages = (row: RowDataPacket): { primary: string; alt: string } => {
+    const candidates = [
+      row.main_image_url,
+      row.front_image_url,
+      row.side_image_url,
+      row.rear_image_url,
+    ]
+      .map((u) => String(u || "").trim())
+      .filter((u) => /^https?:\/\//i.test(u));
+    return {
+      primary: candidates[0] || "",
+      alt: candidates[1] || "",
+    };
+  };
+
+  const getCarImageLookup = async (): Promise<Array<{ norm: string; primary: string; alt: string }>> => {
+    return getCachedReport("pub_car_images_lookup", 60_000, false, async () => {
+      const db = getPool();
+      const [rows] = await db.query<RowDataPacket[]>(
+        "SELECT name, main_image_url, front_image_url, side_image_url, rear_image_url FROM cars ORDER BY id ASC"
+      );
+      return rows
+        .map((r) => {
+          const imgs = pickCarImages(r);
+          return { norm: normalizeCarKey(r.name), primary: imgs.primary, alt: imgs.alt };
+        })
+        .filter((e) => e.norm && e.primary);
+    });
+  };
+
+  const matchCarImage = (
+    modelName: unknown,
+    lookup: Array<{ norm: string; primary: string; alt: string }>
+  ): { primary: string; alt: string } => {
+    const target = normalizeCarKey(modelName);
+    if (!target || lookup.length === 0) return { primary: "", alt: "" };
+    const exact = lookup.find((e) => e.norm === target);
+    if (exact) return { primary: exact.primary, alt: exact.alt };
+    const partial = lookup.find((e) => e.norm.includes(target) || target.includes(e.norm));
+    return partial ? { primary: partial.primary, alt: partial.alt } : { primary: "", alt: "" };
+  };
+
+  // Lightweight paginated catalog summary (avoids sending full descriptions & 7 image slots for 200+ cars)
+  router.get(
+    "/cars/summary",
+    asyncHandler(async (req, res) => {
+      const page = Math.max(1, Math.min(200, Number(req.query.page) || 1));
+      const limit = Math.max(1, Math.min(48, Number(req.query.limit) || 16));
+      const brand = String(req.query.brand || "").trim();
+      const search = String(req.query.search || "").trim().slice(0, 100);
+
+      const summaryRows = await getCachedReport("pub_cars_summary", 60_000, false, async () => {
+        const db = getPool();
+        const [r] = await db.query<RowDataPacket[]>(
+          `SELECT id, name, brand, main_image_url, front_image_url,
+                  LEFT(COALESCE(technical_specs, ''), 180) AS technical_specs
+           FROM cars
+           ORDER BY
+             CASE
+               WHEN LOWER(COALESCE(brand, '')) LIKE '%kmc%' OR LOWER(COALESCE(name, '')) LIKE '%kmc%' OR COALESCE(name, '') LIKE '%کی ام سی%' THEN 0
+               WHEN LOWER(COALESCE(brand, '')) LIKE '%jac%' OR LOWER(COALESCE(name, '')) LIKE '%jac%' OR COALESCE(name, '') LIKE '%جک%' THEN 1
+               WHEN COALESCE(brand, '') LIKE '%ایران خودرو%' OR LOWER(COALESCE(brand, '')) LIKE '%ikco%' THEN 2
+               WHEN COALESCE(brand, '') LIKE '%سایپا%' OR LOWER(COALESCE(brand, '')) LIKE '%saipa%' THEN 3
+               WHEN COALESCE(brand, '') LIKE '%هیوندای%' OR LOWER(COALESCE(brand, '')) LIKE '%hyundai%' THEN 4
+               ELSE 5
+             END ASC,
+             id DESC`
+        );
+        return r;
+      });
+
+      const brandsSet = new Set<string>();
+      for (const r of summaryRows) {
+        const b = String(r.brand || "").trim();
+        if (b) brandsSet.add(b);
+      }
+      const brands = Array.from(brandsSet).sort((a, b) => a.localeCompare(b, "fa"));
+
+      const normQ = normalizeCarKey(search);
+      const filtered = summaryRows.filter((r) => {
+        if (brand && brand !== "all" && String(r.brand || "").trim() !== brand) return false;
+        if (normQ) {
+          const hay = normalizeCarKey(`${r.name || ""} ${r.brand || ""} ${r.technical_specs || ""}`);
+          return hay.includes(normQ);
+        }
+        return true;
+      });
+
+      const total = filtered.length;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const safePage = Math.min(page, totalPages);
+      const start = (safePage - 1) * limit;
+      const items = filtered.slice(start, start + limit);
+
+      res.json({
+        items,
+        total,
+        page: safePage,
+        limit,
+        totalPages,
+        brands,
+      });
+    })
+  );
+
+  // Full single car record fetched on-demand when opening the detail modal
+  router.get(
+    "/cars/:id",
+    asyncHandler(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        return res.status(400).json({ message: "شناسه خودرو نامعتبر است." });
+      }
+      const row = await getCachedReport(`pub_car_detail_${id}`, 60_000, false, async () => {
+        const db = getPool();
+        const [r] = await db.execute<RowDataPacket[]>("SELECT * FROM cars WHERE id = ? LIMIT 1", [id]);
+        return r[0] || null;
+      });
+      if (!row) return res.status(404).json({ message: "خودرو یافت نشد." });
+      res.json(row);
+    })
+  );
+
   router.get(
     "/cars",
     asyncHandler(async (_req, res) => {
@@ -2416,6 +2550,9 @@ export const createMysqlApiRouter = (): express.Router => {
     asyncHandler(async (req, res) => {
       const { row } = await insertRow("cars", COLS.cars, req.body, (req as any).session);
       invalidateReportCachePrefix("pub_cars");
+      invalidateReportCachePrefix("pub_car_images");
+      invalidateReportCachePrefix("pub_car_detail");
+      invalidateReportCachePrefix("pub_conditions");
       res.status(201).json(row);
     })
   );
@@ -2429,6 +2566,9 @@ export const createMysqlApiRouter = (): express.Router => {
       const session: SessionPayload = (req as any).session;
       await updateRowById("cars", "id", id, COLS.cars, req.body, session);
       invalidateReportCachePrefix("pub_cars");
+      invalidateReportCachePrefix("pub_car_images");
+      invalidateReportCachePrefix("pub_car_detail");
+      invalidateReportCachePrefix("pub_conditions");
       res.json({ ...req.body, id, updated_by: session.username, updated_by_name: session.fullName });
     })
   );
@@ -2441,6 +2581,9 @@ export const createMysqlApiRouter = (): express.Router => {
       if (!id) return res.status(400).json({ message: "شناسه خودرو الزامی است." });
       await deleteRowById("cars", "id", id);
       invalidateReportCachePrefix("pub_cars");
+      invalidateReportCachePrefix("pub_car_images");
+      invalidateReportCachePrefix("pub_car_detail");
+      invalidateReportCachePrefix("pub_conditions");
       res.json({ success: true });
     })
   );
@@ -2474,23 +2617,37 @@ export const createMysqlApiRouter = (): express.Router => {
           `SELECT ${cols} FROM conditions ${where} ORDER BY id DESC`,
           params
         );
+        let imgLookup: Array<{ norm: string; primary: string; alt: string }> = [];
+        try {
+          imgLookup = await getCarImageLookup();
+        } catch {
+          imgLookup = [];
+        }
+        const enrichImg = (row: RowDataPacket) => {
+          const matched = matchCarImage(row.car_model, imgLookup);
+          return {
+            ...row,
+            image_url: matched.primary || null,
+            alt_image_url: matched.alt || null,
+          };
+        };
         if (scope === "partner") {
           // Colleagues/partners can read partner_notes but NEVER owner or contract/attorney details
           return r.map((row) => {
-            const copy = { ...row };
-            for (const f of CONDITION_OWNER_FIELDS) delete copy[f];
+            const copy = enrichImg(row);
+            for (const f of CONDITION_OWNER_FIELDS) delete (copy as any)[f];
             return copy;
           });
         }
         if (scope === "pub") {
           return r.map((row) => {
-            const copy = { ...row };
-            delete copy.partner_notes;
-            for (const f of CONDITION_OWNER_FIELDS) delete copy[f];
+            const copy = enrichImg(row);
+            delete (copy as any).partner_notes;
+            for (const f of CONDITION_OWNER_FIELDS) delete (copy as any)[f];
             return copy;
           });
         }
-        return r;
+        return r.map(enrichImg);
       });
       res.json(rows);
     })
@@ -5331,13 +5488,11 @@ export const createMysqlApiRouter = (): express.Router => {
   // Mount intranet PWA browser notifications and inbox
   mountPwaNotificationRoutes(router);
 
-  // WhatsApp outbound gateway (not configured in direct MySQL mode)
-  router.post("/whatsapp/send", requireAuth, (_req: express.Request, res: express.Response) => {
-    res.status(503).json({
-      error: "درگاه ارسال واتساپ پیکربندی نشده است. لطفاً از پیام‌رسان بله یا پنل پیامکی استفاده کنید.",
-      message: "درگاه ارسال واتساپ پیکربندی نشده است. لطفاً از پیام‌رسان بله یا پنل پیامکی استفاده کنید.",
-    });
-  });
+  // Mount Omnichannel Smart Messenger (Telegram w/ proxy, Bale bot, Unified Inbox, AI & Rules)
+  mountOmnichannelRoutes(router);
+
+  // Mount Per-User Unofficial WhatsApp Web API (Baileys)
+  mountWhatsappRoutes(router);
 
   // Fallback notice when MySQL mode is active for unsupported routes
   router.all("/{*splat}", (req, res) => {

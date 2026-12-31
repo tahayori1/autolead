@@ -21,6 +21,11 @@ import {
 import { RulesBuilderTab } from '../components/messaging/RulesBuilderTab';
 import { MessagingSettingsTab } from '../components/messaging/MessagingSettingsTab';
 import { SystemAlertsTab } from '../components/messaging/SystemAlertsTab';
+import { UnifiedInboxTab } from '../components/social/UnifiedInboxTab';
+import { ChannelsBroadcastTab } from '../components/social/ChannelsBroadcastTab';
+import { WhatsAppConnectTab } from '../components/social/WhatsAppConnectTab';
+import { BotAutomationTab } from '../components/social/BotAutomationTab';
+import { SiteChatboxTab } from '../components/social/SiteChatboxTab';
 import {
     fetchPwaInbox,
     markPwaNotificationRead,
@@ -57,7 +62,7 @@ interface NotificationCenterPageProps {
     loggedInUser?: MyProfile | null;
 }
 
-type ActiveTab = 'SEND' | 'SYSTEM_ALERTS' | 'PWA_NOTIFICATIONS' | 'RULES' | 'LOGS' | 'TEMPLATES' | 'SETTINGS';
+type ActiveTab = 'SEND' | 'INBOX' | 'CHANNELS' | 'WHATSAPP' | 'AUTOMATION' | 'CHATBOX' | 'SYSTEM_ALERTS' | 'PWA_NOTIFICATIONS' | 'RULES' | 'LOGS' | 'TEMPLATES' | 'SETTINGS';
 type SendChannel = 'bale' | 'sms' | 'both';
 type SendMode = 'single' | 'bulk' | 'otp';
 type SendAudience = 'custom' | 'crm_customers' | 'staff';
@@ -645,6 +650,11 @@ const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin
     };
 
     const tabs: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number; adminOnly?: boolean }> = [
+        { id: 'INBOX', label: 'چت یکپارچه', icon: <MessageSquare className="w-4 h-4 text-sky-500" /> },
+        { id: 'CHANNELS', label: 'کانال‌ها و انتشار', icon: <Send className="w-4 h-4 text-indigo-500" /> },
+        { id: 'WHATSAPP', label: 'واتساپ من', icon: <Bot className="w-4 h-4 text-emerald-500" /> },
+        { id: 'AUTOMATION', label: 'ربات و هوش مصنوعی', icon: <Sparkles className="w-4 h-4 text-amber-500" /> },
+        { id: 'CHATBOX', label: 'چت‌باکس سایت', icon: <MessageSquare className="w-4 h-4" /> },
         { id: 'SEND', label: 'ارسال تکی، انبوه و OTP', icon: <Send className="w-4 h-4" /> },
         { id: 'PWA_NOTIFICATIONS', label: 'اعلان‌های مرورگر (PWA)', icon: <Bell className="w-4 h-4 text-sky-500" />, badge: pwaInbox.filter((i) => !i.isRead).length || undefined },
         { id: 'SYSTEM_ALERTS', label: 'هشدارهای سیستم و نظرسنجی تماس', icon: <Bell className="w-4 h-4" />, adminOnly: true },
@@ -1694,6 +1704,31 @@ const NotificationCenterPage: React.FC<NotificationCenterPageProps> = ({ isAdmin
             {/* SYSTEM ALERTS TAB */}
             {activeTab === 'SYSTEM_ALERTS' && isAdmin && (
                 <SystemAlertsTab onToast={showToast} />
+            )}
+
+            {/* UNIFIED INBOX TAB */}
+            {activeTab === 'INBOX' && (
+                <UnifiedInboxTab showToast={showToast} />
+            )}
+
+            {/* CHANNELS & BROADCAST TAB */}
+            {activeTab === 'CHANNELS' && (
+                <ChannelsBroadcastTab showToast={showToast} />
+            )}
+
+            {/* PER-USER WHATSAPP TAB */}
+            {activeTab === 'WHATSAPP' && (
+                <WhatsAppConnectTab showToast={showToast} />
+            )}
+
+            {/* BOT & AI AUTOMATION TAB */}
+            {activeTab === 'AUTOMATION' && (
+                <BotAutomationTab isAdmin={isAdmin} showToast={showToast} />
+            )}
+
+            {/* SITE CHATBOX TAB */}
+            {activeTab === 'CHATBOX' && (
+                <SiteChatboxTab isAdmin={isAdmin} showToast={showToast} />
             )}
 
             {/* SETTINGS TAB */}
