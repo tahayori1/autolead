@@ -32,6 +32,11 @@ import {
   loadExecutiveSkills,
   saveExecutiveSkill,
 } from "./executiveSkillsService";
+import {
+  loadExecutiveChatSessions,
+  saveExecutiveChatSession,
+  deleteExecutiveChatSession,
+} from "./executiveChatHistoryService";
 
 const GEMINI_MODEL_NAME = "gemini-helium";
 const MAX_AGENT_ROUNDS = 10;
@@ -670,6 +675,44 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
       res.json({ success: true });
     } catch (err: any) {
       res.status(400).json({ message: err?.message || "خطا در حذف حافظه." });
+    }
+  });
+
+  // Persistent Executive Chat History Endpoints
+  app.get("/api/ai-executive/history", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const sessions = await loadExecutiveChatSessions(session.username);
+      res.json({ count: sessions.length, sessions });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "خطا در دریافت تاریخچه چت‌های ایجنت." });
+    }
+  });
+
+  app.post("/api/ai-executive/history", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const { sessionTitle, messages, toolsCount, sessionId } = req.body || {};
+      const item = await saveExecutiveChatSession(
+        session.username,
+        sessionTitle || "گفتگوی بدون عنوان",
+        messages || [],
+        Number(toolsCount || 0),
+        sessionId
+      );
+      res.status(201).json(item);
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در ذخیره تاریخچه چت." });
+    }
+  });
+
+  app.delete("/api/ai-executive/history/:id", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      await deleteExecutiveChatSession(session.username, String(req.params.id || ""));
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در حذف سابقه چت." });
     }
   });
 

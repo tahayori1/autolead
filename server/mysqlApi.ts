@@ -1681,7 +1681,7 @@ const COLS = {
   ],
   overtime: ["hours", "status", "requesterName", "date", "reason"],
   salaryAdvance: ["amount", "status", "requesterName", "reason", "notes", "targetDate"],
-  meetings: ["title", "date", "attendees", "decisions"],
+  meetings: ["title", "date", "attendees", "decisions", "category", "is_private", "allowed_usernames", "created_by", "created_by_name"],
   messages: ["subject", "message", "isRead"],
   permissions: [
     "id",
@@ -3772,7 +3772,139 @@ export const createMysqlApiRouter = (): express.Router => {
   registerSimpleCrud("/CorrectiveActions", "CorrectiveActions", "id", COLS.correctiveActions);
   registerSimpleCrud("/overtime", "OverTime", "id", COLS.overtime);
   registerSimpleCrud("/SalaryAdvance", "SalaryAdvance", "id", COLS.salaryAdvance);
-  registerSimpleCrud("/MeetingMinutes", "meetings", "id", COLS.meetings);
+  // Custom MeetingMinutes Endpoints with Category & Visibility Controls
+  const meetingsTable = "meetings";
+  const meetingCols = COLS.meetings;
+
+  router.get(
+    "/MeetingMinutes",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, meetingsTable);
+      const session: SessionPayload = (req as any).session;
+      const [rows] = await db.query<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` ORDER BY id DESC LIMIT 1000`
+      );
+      const isAdminOrGm = Boolean(session.isAdmin) || session.permissionLevel === 0 || session.permissionLevel >= 10;
+
+      const filtered = rows.filter((r) => {
+        if (isAdminOrGm) return true;
+        const isPrivate = Number(r.is_private || 0) === 1 || r.is_private === true || r.is_private === "1";
+        if (!isPrivate) return true;
+        const creator = String(r.created_by || "").trim();
+        if (creator && creator === session.username) return true;
+        const allowed = String(r.allowed_usernames || "").toLowerCase();
+        if (allowed && allowed.includes(session.username.toLowerCase())) return true;
+        return false;
+      });
+
+      res.json(
+        filtered.map((r) => ({
+          id: Number(r.id),
+          title: String(r.title || ""),
+          date: String(r.date || ""),
+          attendees: String(r.attendees || ""),
+          decisions: String(r.decisions || ""),
+          category: String(r.category || "عمومی"),
+          isPrivate: Boolean(Number(r.is_private || 0) === 1 || r.is_private === true),
+          allowedUsernames: String(r.allowed_usernames || ""),
+          createdBy: String(r.created_by || ""),
+          createdByName: String(r.created_by_name || ""),
+        }))
+      );
+    })
+  );
+
+  router.post(
+    "/MeetingMinutes",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, meetingsTable);
+      const session: SessionPayload = (req as any).session;
+      const body = {
+        ...req.body,
+        created_by: session.username,
+        created_by_name: session.fullName || session.username,
+        is_private: req.body?.isPrivate || req.body?.is_private ? 1 : 0,
+        allowed_usernames: req.body?.allowedUsernames || req.body?.allowed_usernames || "",
+        category: req.body?.category || "عمومی",
+      };
+      const { row } = await insertRow(actualTable, meetingCols, body, session);
+      res.status(201).json({
+        id: Number(row.id),
+        title: String(row.title || ""),
+        date: String(row.date || ""),
+        attendees: String(row.attendees || ""),
+        decisions: String(row.decisions || ""),
+        category: String(row.category || "عمومی"),
+        isPrivate: Boolean(Number(row.is_private || 0) === 1),
+        allowedUsernames: String(row.allowed_usernames || ""),
+        createdBy: String(row.created_by || ""),
+        createdByName: String(row.created_by_name || ""),
+      });
+    })
+  );
+
+  router.put(
+    "/MeetingMinutes/:id",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه صورت‌جلسه الزامی است." });
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, meetingsTable);
+      const session: SessionPayload = (req as any).session;
+      const isAdminOrGm = Boolean(session.isAdmin) || session.permissionLevel === 0 || session.permissionLevel >= 10;
+
+      const [existing] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [id]
+      );
+      if (!existing[0]) return res.status(404).json({ message: "صورت‌جلسه یافت نشد." });
+      const r = existing[0];
+      if (!isAdminOrGm && String(r.created_by || "").trim() !== session.username) {
+        return res.status(403).json({ message: "شما اجازه ویرایش این صورت‌جلسه را ندارید." });
+      }
+
+      const body = {
+        ...req.body,
+        is_private: req.body?.isPrivate !== undefined ? (req.body.isPrivate ? 1 : 0) : r.is_private,
+        allowed_usernames: req.body?.allowedUsernames !== undefined ? req.body.allowedUsernames : r.allowed_usernames,
+        category: req.body?.category || r.category || "عمومی",
+      };
+      await updateRowById(actualTable, "id", id, meetingCols, body, session);
+      res.json({ success: true, id });
+    })
+  );
+
+  router.delete(
+    "/MeetingMinutes/:id",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const id = parseIdParam(req);
+      if (!id) return res.status(400).json({ message: "شناسه صورت‌جلسه الزامی است." });
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, meetingsTable);
+      const session: SessionPayload = (req as any).session;
+      const isAdminOrGm = Boolean(session.isAdmin) || session.permissionLevel === 0 || session.permissionLevel >= 10;
+
+      const [existing] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [id]
+      );
+      if (!existing[0]) return res.status(404).json({ message: "صورت‌جلسه یافت نشد." });
+      const r = existing[0];
+      if (!isAdminOrGm && String(r.created_by || "").trim() !== session.username) {
+        return res.status(403).json({ message: "شما اجازه حذف این صورت‌جلسه را ندارید." });
+      }
+
+      await deleteRowById(actualTable, "id", id);
+      res.json({ success: true });
+    })
+  );
+
   registerSimpleCrud("/AnonymousSuggestions", "messages", "id", COLS.messages);
   registerSimpleCrud("/Permissions", "permissions", "id", COLS.permissions, {
     parseJsonFields: ["permissions"],

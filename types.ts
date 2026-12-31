@@ -660,6 +660,11 @@ export interface MeetingMinute {
     date: string;
     attendees: string;
     decisions: string;
+    category?: string;
+    isPrivate?: boolean;
+    allowedUsernames?: string;
+    createdBy?: string;
+    createdByName?: string;
 }
 
 export type LeaveType = 'HOURLY' | 'DAILY';

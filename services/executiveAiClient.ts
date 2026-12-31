@@ -360,3 +360,43 @@ export const fetchAiProviderModels = async (
     });
     return parseJsonOrThrow<FetchAiModelsResponse>(res, 'خطا در دریافت لیست مدل‌ها');
 };
+
+export interface ExecutiveChatSessionSummary {
+    id: string;
+    username: string;
+    sessionTitle: string;
+    messages: Array<{ role: string; text: string; createdAt?: string }>;
+    toolsCount: number;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export const getExecutiveChatHistory = async (): Promise<{ count: number; sessions: ExecutiveChatSessionSummary[] }> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/history`, {
+        method: 'GET',
+        headers: authHeaders(),
+    });
+    return parseJsonOrThrow(res, 'خطا در دریافت تاریخچه چت‌های ایجنت');
+};
+
+export const saveExecutiveChatHistorySession = async (payload: {
+    sessionTitle: string;
+    messages: Array<{ role: string; text: string }>;
+    toolsCount?: number;
+    sessionId?: string;
+}): Promise<ExecutiveChatSessionSummary> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/history`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+    });
+    return parseJsonOrThrow(res, 'خطا در ذخیره سابقه چت ایجنت');
+};
+
+export const deleteExecutiveChatHistorySession = async (id: string): Promise<{ success: boolean }> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/history/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+    });
+    return parseJsonOrThrow(res, 'خطا در حذف سابقه چت ایجنت');
+};
