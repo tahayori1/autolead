@@ -3,9 +3,10 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { getHiddenMenuItems, MANDATORY_MENU_ITEMS } from './utils/menuConfig';
 import { hydrateAllAppStoresFromMysql, resetMysqlHydrationState } from './services/mysqlAppStoreClient';
 
-import { Wallet, Clock, Sparkles, Layers, Phone, Info, Boxes, RefreshCw, FileText, Megaphone, Landmark, Bot, Store, Car, FileSpreadsheet, Compass, MessageSquare, Globe, Network, ClipboardCheck, Plug, UserCheck, Shuffle } from 'lucide-react';
+import { Wallet, Clock, Sparkles, Layers, Phone, Info, Boxes, RefreshCw, FileText, Megaphone, Landmark, Bot, Store, Car, FileSpreadsheet, Compass, MessageSquare, Globe, Network, ClipboardCheck, Plug, UserCheck, Shuffle, Search, X } from 'lucide-react';
 import HomePage from './pages/HomePage';
 import AiAssistantPage from './pages/AiAssistantPage';
+import ExecutiveAiPage from './pages/ExecutiveAiPage';
 import ConditionsPage from './pages/ConditionsPage';
 import InventoryPage from './pages/InventoryPage';
 import AnnouncementsHubPage from './pages/AnnouncementsHubPage';
@@ -86,7 +87,7 @@ import OfflineStatusBanner from './components/OfflineStatusBanner';
 import type { MyProfile } from './types';
 import AutoRefreshWidget, { REFRESH_OPTIONS, formatRemainingTime } from './components/AutoRefreshWidget';
 
-export type ActiveView = 'home' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'wordpress-manager' | 'social-dashboard' | 'poll' | 'reports' | 'staff-analytics' | 'counter-rotation' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
+export type ActiveView = 'home' | 'executive-ai' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'wordpress-manager' | 'social-dashboard' | 'poll' | 'reports' | 'staff-analytics' | 'counter-rotation' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
 
 interface MenuItemProps {
     label: string;
@@ -129,6 +130,7 @@ const App: React.FC = () => {
     const [userPageInitialFilters, setUserPageInitialFilters] = useState<{ carModel?: string }>({});
     const [carPageInitialFilters, setCarPageInitialFilters] = useState<{ carModel?: string }>({});
     const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+    const [mobileMenuSearch, setMobileMenuSearch] = useState('');
     const [isDataRefreshModalOpen, setIsDataRefreshModalOpen] = useState(false);
     const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
     const [currentUser, setCurrentUser] = useState<MyProfile | null>(null);
@@ -372,11 +374,12 @@ const App: React.FC = () => {
         'operator-scores': 'reports',
         'access-control': 'access-control',
         'mcp-server': 'settings',
+        'executive-ai': 'settings',
         'wordpress-manager': 'settings',
         settings: 'settings',
     };
 
-    const ADMIN_ONLY_VIEWS: ActiveView[] = ['access-control', 'settings', 'mcp-server', 'wordpress-manager', 'advertising-campaigns'];
+    const ADMIN_ONLY_VIEWS: ActiveView[] = ['access-control', 'settings', 'mcp-server', 'executive-ai', 'wordpress-manager', 'advertising-campaigns'];
 
     const isFullAccessUser = useMemo(() => {
         if (!currentUser) return false;
@@ -391,7 +394,7 @@ const App: React.FC = () => {
         if (view === 'home' || view === 'my-profile' || view === 'about' || view === 'ai-assistant' || view === 'counter-rotation') {
             return true;
         }
-        if (view === 'mcp-server' || view === 'wordpress-manager') return isFullAccessUser;
+        if (view === 'executive-ai' || view === 'mcp-server' || view === 'wordpress-manager') return isFullAccessUser;
         if (isFullAccessUser) return true;
         const userPerms = Array.isArray(currentUser?.permissions) ? currentUser!.permissions! : [];
         if (userPerms.length > 0) {
@@ -411,6 +414,7 @@ const App: React.FC = () => {
         }
         setActiveView(view);
         setIsMoreMenuOpen(false);
+        setMobileMenuSearch('');
         recordUserActivity(`مشاهده صفحه ${view}`);
     };
 
@@ -432,54 +436,7 @@ const App: React.FC = () => {
         }
     };
 
-    // Flat list of all available menu items for mobile more menu mapping
-    const flatMenuItems = [
-        { view: 'home' as ActiveView, label: 'داشبورد', icon: <HomeIcon className="w-5 h-5" /> },
-        { view: 'ai-assistant' as ActiveView, label: 'چت هوشمند با مشتری', icon: <Bot className="w-5 h-5 text-indigo-500" /> },
-        { view: 'car-orders' as ActiveView, label: 'ثبت سفارش فروش', icon: <ClipboardListIcon className="w-5 h-5" /> },
-        { view: 'zero-car-delivery' as ActiveView, label: 'ورود و خروج خودروها', icon: <TruckIcon className="w-5 h-5" /> },
-        { view: 'bank-letter' as ActiveView, label: 'اسناد و قراردادها', icon: <Landmark className="w-5 h-5 text-blue-500" /> },
-        { view: 'leasing' as ActiveView, label: 'بخش لیزینگ (واسپاری)', icon: <FileSpreadsheet className="w-5 h-5 text-rose-500" /> },
-        { view: 'announcements' as ActiveView, label: 'اطلاعیه‌های داخلی', icon: <SpeakerphoneIcon className="w-5 h-5" /> },
-        { view: 'conditions' as ActiveView, label: 'بخشنامه‌ها فروش', icon: <ConditionsIcon className="w-5 h-5" /> },
-        { view: 'inventory' as ActiveView, label: 'لیست موجودی', icon: <Boxes className="w-5 h-5 text-indigo-500" /> },
-        { view: 'car-prices' as ActiveView, label: 'قیمت روز خودرو', icon: <PriceIcon className="w-5 h-5" /> },
-        { view: 'collaboration' as ActiveView, label: 'نمایشگاه‌های همکار', icon: <Store className="w-5 h-5 text-rose-500" /> },
-        { view: 'collaboration-cars' as ActiveView, label: 'موجودی همکار', icon: <Car className="w-5 h-5 text-indigo-400" /> },
-        { view: 'users' as ActiveView, label: 'مدیریت مشتریان (CRM)', icon: <UsersIcon className="w-5 h-5" /> },
-        { view: 'social-dashboard' as ActiveView, label: 'داشبورد سوشال مدیا', icon: <MessageSquare className="w-5 h-5 text-sky-500" /> },
-        { view: 'notification-center' as ActiveView, label: 'پیام‌رسان هوشمند', icon: <ChatAltIcon className="w-5 h-5" /> },
-        { view: 'marketing-planning' as ActiveView, label: 'برنامه فروش و بازاریابی', icon: <Compass className="w-5 h-5 text-indigo-500" /> },
-        { view: 'advertising-report' as ActiveView, label: 'گزارش عملکرد تبلیغات', icon: <FileText className="w-5 h-5 text-indigo-500" /> },
-        { view: 'advertising-campaigns' as ActiveView, label: 'آنالیز کمپین‌ها', icon: <RocketIcon className="w-5 h-5 text-emerald-500" /> },
-        { view: 'advertising-sms-campaigns' as ActiveView, label: 'گزارش کمپین‌های پیامکی', icon: <MessageSquare className="w-5 h-5 text-indigo-500" /> },
-        { view: 'advertising-gsc' as ActiveView, label: 'آمار بازدید گوگل سرچ کنسول', icon: <Globe className="w-5 h-5 text-emerald-500" /> },
-        { view: 'advertising-writer' as ActiveView, label: 'تبلیغ نویس', icon: <Sparkles className="w-5 h-5 text-indigo-500" /> },
-        { view: 'advertising-titles' as ActiveView, label: 'title ساز', icon: <Layers className="w-5 h-5 text-purple-500" /> },
-        { view: 'advertising-hooks' as ActiveView, label: 'hook ساز', icon: <Sparkles className="w-5 h-5 text-amber-500" /> },
-        { view: 'advertising-ctas' as ActiveView, label: 'CTA ساز', icon: <RocketIcon className="w-5 h-5 text-pink-500" /> },
-        { view: 'advertising-contact' as ActiveView, label: 'contact ساز', icon: <Phone className="w-5 h-5 text-cyan-500" /> },
-        { view: 'cars' as ActiveView, label: 'کاتالوگ خودروها', icon: <CarIcon className="w-5 h-5" /> },
-        { view: 'commission' as ActiveView, label: 'کمیسیون و پورسانت', icon: <CalculatorIcon className="w-5 h-5" /> },
-        { view: 'poll' as ActiveView, label: 'نظرسنجی مشتریان', icon: <PollIcon className="w-5 h-5" /> },
-        { view: 'reports' as ActiveView, label: 'آمار و گزارشات', icon: <ChartBarIcon className="w-5 h-5" /> },
-        { view: 'staff-analytics' as ActiveView, label: 'رصد عملکرد پرسنل', icon: <UserCheck className="w-5 h-5 text-sky-600" /> },
-        { view: 'corrective-actions' as ActiveView, label: 'اقدامات اصلاحی', icon: <ClipboardCheckIcon className="w-5 h-5" /> },
-        { view: 'meeting-minutes' as ActiveView, label: 'صورت‌جلسات اداری', icon: <CalendarIcon className="w-5 h-5" /> },
-        { view: 'attendance' as ActiveView, label: 'حضور و غیاب', icon: <Clock className="w-5 h-5 text-emerald-500 font-bold" /> },
-        { view: 'org-chart' as ActiveView, label: 'چارت سازمانی', icon: <Network className="w-5 h-5 text-sky-500" /> },
-        { view: 'activity-management' as ActiveView, label: 'مدیریت فعالیت‌ها', icon: <ClipboardCheck className="w-5 h-5 text-emerald-500" /> },
-        { view: 'counter-rotation' as ActiveView, label: 'نوبت‌دهی کانتر حضوری', icon: <Shuffle className="w-5 h-5 text-emerald-600" /> },
-        { view: 'requests' as ActiveView, label: 'درخواست‌ها', icon: <FileText className="w-5 h-5 text-amber-500" /> },
-        { view: 'anonymous-feedback' as ActiveView, label: 'صندوق انتقادات', icon: <SpeakerphoneIcon className="w-5 h-5" /> },
-        { view: 'my-profile' as ActiveView, label: 'پروفایل کاربری من', icon: <UserIcon className="w-5 h-5" /> },
-        { view: 'access-control' as ActiveView, label: 'مدیریت کاربران', icon: <SecurityIcon className="w-5 h-5" /> },
-        { view: 'settings' as ActiveView, label: 'تنظیمات عمومی سیستم', icon: <SettingsIcon className="w-5 h-5" /> },
-        ...(isFullAccessUser ? [{ view: 'mcp-server' as ActiveView, label: 'سرور MCP (اتصال ایجنت‌ها)', icon: <Plug className="w-5 h-5 text-sky-500" /> }] : []),
-        { view: 'about' as ActiveView, label: 'درباره و سوابق تغییرات', icon: <Info className="w-5 h-5 text-indigo-500" /> }
-    ];
-
-    // Highly styled grouped menu categories
+    // Highly styled grouped menu categories (single source of truth for BOTH desktop sidebar and mobile drawer)
     const menuGroups = [
         {
             id: 'home-group',
@@ -487,6 +444,9 @@ const App: React.FC = () => {
             isCollapsible: false,
             items: [
                 { view: 'home' as ActiveView, label: 'پیشخوان اصلی', icon: <HomeIcon className="w-5 h-5" /> },
+                ...(isFullAccessUser ? [
+                    { view: 'executive-ai' as ActiveView, label: 'دستیار مدیر ارشد', icon: <Sparkles className="w-5 h-5 text-sky-500" /> },
+                ] : []),
                 { view: 'ai-assistant' as ActiveView, label: 'چت هوشمند با مشتری', icon: <Bot className="w-5 h-5 text-indigo-500" /> },
             ]
         },
@@ -614,13 +574,21 @@ const App: React.FC = () => {
             .filter(group => group.items.length > 0);
     }, [menuGroups, hiddenMenuItems, currentUser, isFullAccessUser]);
 
-    const visibleFlatMenuItems = useMemo(() => {
-        return flatMenuItems.filter(item => {
-            if (!canAccessView(item.view)) return false;
-            if (MANDATORY_MENU_ITEMS.includes(item.view)) return true;
-            return !hiddenMenuItems.includes(item.view);
-        });
-    }, [flatMenuItems, hiddenMenuItems, currentUser, isFullAccessUser]);
+    const filteredMobileMenuGroups = useMemo(() => {
+        const q = mobileMenuSearch.trim().toLowerCase();
+        if (!q) return visibleMenuGroups;
+        return visibleMenuGroups
+            .map(group => ({
+                ...group,
+                items: group.items.filter(
+                    item =>
+                        item.label.toLowerCase().includes(q) ||
+                        group.label.toLowerCase().includes(q) ||
+                        item.view.toLowerCase().includes(q)
+                )
+            }))
+            .filter(group => group.items.length > 0);
+    }, [visibleMenuGroups, mobileMenuSearch]);
 
     const handleExitSurvey = () => {
         setSurveyToken(null);
@@ -798,92 +766,185 @@ const App: React.FC = () => {
             </aside>
 
             {/* Mobile Header & Bottom Nav */}
-            <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-white dark:bg-slate-800 border-t border-slate-200 dark:border-slate-700 z-50 px-6 py-2 flex justify-between items-center shadow-2xl pb-safe">
-                <button onClick={() => setActiveView('home')} className={`flex flex-col items-center p-2 ${activeView === 'home' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
-                    <HomeIcon className="w-6 h-6" />
+            <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-slate-800/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-700 z-50 px-2 py-1.5 flex justify-around items-center shadow-2xl pb-safe">
+                <button onClick={() => handleNavigate('home')} className={`flex flex-col items-center px-2 py-1.5 rounded-xl transition-colors ${activeView === 'home' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
+                    <HomeIcon className="w-5 h-5" />
                     <span className="text-[10px] mt-1 font-bold">خانه</span>
                 </button>
-                {!hiddenMenuItems.includes('car-orders') && (
-                    <button onClick={() => setActiveView('car-orders')} className={`flex flex-col items-center p-2 ${activeView === 'car-orders' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
-                        <ClipboardListIcon className="w-6 h-6" />
+                {isFullAccessUser && (
+                    <button onClick={() => handleNavigate('executive-ai')} className={`flex flex-col items-center px-2 py-1.5 rounded-xl transition-colors ${activeView === 'executive-ai' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
+                        <Sparkles className="w-5 h-5" />
+                        <span className="text-[10px] mt-1 font-bold">دستیار</span>
+                    </button>
+                )}
+                {canAccessView('car-orders') && !hiddenMenuItems.includes('car-orders') && (
+                    <button onClick={() => handleNavigate('car-orders')} className={`flex flex-col items-center px-2 py-1.5 rounded-xl transition-colors ${activeView === 'car-orders' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
+                        <ClipboardListIcon className="w-5 h-5" />
                         <span className="text-[10px] mt-1 font-bold">سفارشات</span>
                     </button>
                 )}
-                <button onClick={() => setActiveView('users')} className={`flex flex-col items-center p-2 ${activeView === 'users' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
-                    <UsersIcon className="w-6 h-6" />
-                    <span className="text-[10px] mt-1 font-bold">CRM</span>
-                </button>
-                <button onClick={() => setIsMoreMenuOpen(true)} className={`flex flex-col items-center p-2 ${isMoreMenuOpen ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
-                    <MoreIcon className="w-6 h-6" />
-                    <span className="text-[10px] mt-1 font-bold">بیشتر</span>
+                {canAccessView('users') && !hiddenMenuItems.includes('users') && (
+                    <button onClick={() => handleNavigate('users')} className={`flex flex-col items-center px-2 py-1.5 rounded-xl transition-colors ${activeView === 'users' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
+                        <UsersIcon className="w-5 h-5" />
+                        <span className="text-[10px] mt-1 font-bold">CRM</span>
+                    </button>
+                )}
+                <button onClick={() => setIsMoreMenuOpen(true)} className={`flex flex-col items-center px-2 py-1.5 rounded-xl transition-colors ${isMoreMenuOpen ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}>
+                    <MoreIcon className="w-5 h-5" />
+                    <span className="text-[10px] mt-1 font-bold">همه منوها</span>
                 </button>
             </div>
 
-            {/* Mobile More Menu */}
+            {/* Mobile More Menu Drawer (Single Source of Truth: visibleMenuGroups) */}
             {isMoreMenuOpen && (
-                <div className="lg:hidden fixed inset-0 bg-slate-900/90 z-50 backdrop-blur-sm animate-fade-in" onClick={() => setIsMoreMenuOpen(false)}>
-                    <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-3xl p-6 pb-24 max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-                        <div className="flex justify-center mb-4">
-                            <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full"></div>
-                        </div>
-
-                        {/* Global Auto Refresh Controller for Mobile */}
-                        <div className="mb-6">
-                            <AutoRefreshWidget
-                                refreshInterval={refreshInterval}
-                                onSetInterval={handleSetRefreshInterval}
-                                onManualRefresh={triggerManualRefresh}
-                                isRefreshing={isRefreshing}
-                                countdown={countdown}
-                                variant="sidebar"
-                            />
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-4">
-                            {visibleFlatMenuItems
-
-                                .filter(item => {
-                                    if (!canAccessView(item.view)) return false;
-                                    // Exclude home, car-orders, users since they are in the persistent bottom nav
-                                    return !['home', 'car-orders', 'users'].includes(item.view);
-                                })
-                                .map(item => (
-                                    <button 
-                                        key={item.view} 
-                                        onClick={() => handleNavigate(item.view)} 
-                                        className="flex flex-col items-center p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                <div
+                    className="lg:hidden fixed inset-0 bg-slate-900/70 z-50 backdrop-blur-xs animate-fade-in"
+                    onClick={() => {
+                        setIsMoreMenuOpen(false);
+                        setMobileMenuSearch('');
+                    }}
+                >
+                    <div
+                        className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-3xl max-h-[88dvh] flex flex-col shadow-2xl"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        {/* Sticky Drawer Header */}
+                        <div className="shrink-0 px-4 pt-3 pb-3 border-b border-slate-100 dark:border-slate-800 space-y-3">
+                            <div className="flex justify-center">
+                                <div className="w-12 h-1 bg-slate-200 dark:bg-slate-700 rounded-full"></div>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                                <div>
+                                    <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                                        همه منوهای سامانه
+                                    </h3>
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        دسترسی کامل و یکپارچه به تمامی بخش‌های مجاز
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setIsMoreMenuOpen(false);
+                                        setMobileMenuSearch('');
+                                    }}
+                                    className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                    aria-label="بستن منو"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+                            <div className="relative">
+                                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                    type="text"
+                                    value={mobileMenuSearch}
+                                    onChange={(e) => setMobileMenuSearch(e.target.value)}
+                                    placeholder="جستجو در منوها (مثال: وردپرس، کانتر، انبار، دستیار...)"
+                                    className="w-full pr-9 pl-9 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-500"
+                                />
+                                {mobileMenuSearch && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setMobileMenuSearch('')}
+                                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                                     >
-                                        <div className={`p-3 rounded-2xl mb-2 ${activeView === item.view ? 'bg-sky-100 text-sky-600 dark:bg-sky-900 dark:text-sky-400' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}`}>
-                                            {item.icon}
-                                        </div>
-                                        <span className="text-xs font-bold text-slate-700 dark:text-slate-300 text-center">{item.label}</span>
+                                        <X className="w-3.5 h-3.5" />
                                     </button>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Scrollable Categorized Menu List */}
+                        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-5">
+                            {!mobileMenuSearch && (
+                                <AutoRefreshWidget
+                                    refreshInterval={refreshInterval}
+                                    onSetInterval={handleSetRefreshInterval}
+                                    onManualRefresh={triggerManualRefresh}
+                                    isRefreshing={isRefreshing}
+                                    countdown={countdown}
+                                    variant="sidebar"
+                                />
+                            )}
+
+                            {filteredMobileMenuGroups.length === 0 ? (
+                                <div className="text-center py-10 text-xs text-slate-400">
+                                    منویی با عبارت «{mobileMenuSearch}» پیدا نشد.
+                                </div>
+                            ) : (
+                                filteredMobileMenuGroups.map(group => (
+                                    <div key={group.id} className="space-y-2">
+                                        <div className="flex items-center justify-between px-1">
+                                            <span className="text-[11px] font-black text-slate-500 dark:text-slate-400">
+                                                {group.label}
+                                            </span>
+                                            <span className="text-[10px] text-slate-400 tabular-nums">
+                                                {group.items.length}
+                                            </span>
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {group.items.map(item => {
+                                                const isItemActive = activeView === item.view;
+                                                return (
+                                                    <button
+                                                        key={`${group.id}-${item.view}`}
+                                                        type="button"
+                                                        onClick={() => handleNavigate(item.view)}
+                                                        className={`flex flex-col items-center justify-start p-2.5 rounded-2xl border transition-colors ${
+                                                            isItemActive
+                                                                ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300'
+                                                                : 'bg-slate-50/70 dark:bg-slate-800/50 border-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                                        }`}
+                                                    >
+                                                        <div className={`p-2 rounded-xl mb-1.5 ${
+                                                            isItemActive
+                                                                ? 'bg-sky-600 text-white'
+                                                                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 shadow-xs'
+                                                        }`}>
+                                                            {item.icon}
+                                                        </div>
+                                                        <span className="text-[11px] font-bold text-center leading-tight line-clamp-2">
+                                                            {item.label}
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
                                 ))
-                            }
+                            )}
+                        </div>
+
+                        {/* Sticky Quick Actions Footer */}
+                        <div className="shrink-0 px-4 py-3 pb-safe border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 grid grid-cols-3 gap-2">
                             <button
                                 type="button"
                                 onClick={() => {
                                     setIsMoreMenuOpen(false);
+                                    setMobileMenuSearch('');
                                     setShowPublicWebsite(true);
                                 }}
-                                className="flex flex-col items-center p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-sky-600 dark:text-sky-400"
                             >
-                                <div className="p-3 rounded-2xl mb-2 bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400">
-                                    <Globe className="w-5 h-5" />
-                                </div>
-                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 text-center">وب‌سایت</span>
+                                <Globe className="w-4 h-4" />
+                                <span>وب‌سایت</span>
                             </button>
-                            <button onClick={toggleTheme} className="flex flex-col items-center p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                <div className="p-3 rounded-2xl mb-2 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-                                    {isDarkMode ? <SunIcon className="w-5 h-5" /> : <MoonIcon className="w-5 h-5" />}
-                                </div>
-                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 text-center">تم</span>
+                            <button
+                                type="button"
+                                onClick={toggleTheme}
+                                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                            >
+                                {isDarkMode ? <SunIcon className="w-4 h-4" /> : <MoonIcon className="w-4 h-4" />}
+                                <span>{isDarkMode ? 'روز' : 'شب'}</span>
                             </button>
-                            <button onClick={handleLogout} className="flex flex-col items-center p-3 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                <div className="p-3 rounded-2xl mb-2 bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                                    <LogoutIcon className="w-5 h-5" />
-                                </div>
-                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 text-center">خروج</span>
+                            <button
+                                type="button"
+                                onClick={handleLogout}
+                                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200/70 dark:border-red-800/50 text-xs font-bold text-red-600 dark:text-red-400"
+                            >
+                                <LogoutIcon className="w-4 h-4" />
+                                <span>خروج</span>
                             </button>
                         </div>
                     </div>
@@ -933,6 +994,7 @@ const App: React.FC = () => {
                 ) : (
                 <>
                 {activeView === 'home' && <HomePage onNavigate={handleNavigate} loggedInUser={currentUser} />}
+                {activeView === 'executive-ai' && isFullAccessUser && <ExecutiveAiPage loggedInUser={currentUser} />}
                 {activeView === 'ai-assistant' && <AiAssistantPage loggedInUser={currentUser} />}
                 {activeView === 'announcements' && <AnnouncementsHubPage loggedInUser={currentUser} />}
                 {activeView === 'conditions' && <ConditionsPage loggedInUser={currentUser} />}

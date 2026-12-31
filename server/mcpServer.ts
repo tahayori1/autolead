@@ -79,7 +79,7 @@ const VALID_SCOPE_SET = new Set<string>(ALL_MCP_SCOPES.map((s) => s.id));
 const NON_GM_FORBIDDEN_SCOPES = new Set<string>(["commission:read", "admin:read", "admin:write", "wordpress:write"]);
 
 interface McpAuthContext {
-  authType: "api_key" | "session" | "master_token";
+  authType: "api_key" | "session" | "master_token" | "executive_ai";
   keyId: string | null;
   keyName: string;
   username: string;
@@ -2410,4 +2410,212 @@ export const mountMcpServerRoutes = (app: express.Express): void => {
       res.status(500).json({ message: err?.message || "خطا در دریافت لاگ MCP." });
     }
   });
+};
+
+// =====================================================================
+// Internal Bridge for GM-Only Executive AI Command Center
+// Reuses all registered MCP tools + mcp_audit_logs with zero duplication.
+// =====================================================================
+
+const WRITE_NAME_REGEX =
+  /(_create|_update|_delete|_remove|_approve|_reject|_draw|_swap|_send|_resolve|_reply|_toggle|_save|_set|_moderate|_adjust|_assign|_run|_execute|_publish|_sync)/i;
+
+export const isWriteMcpTool = (tool: { name: string; scope: string }): boolean => {
+  if (tool.scope.endsWith(":write") || tool.scope === "messaging:send") return true;
+  if (WRITE_NAME_REGEX.test(tool.name)) return true;
+  return false;
+};
+
+export interface ExecutiveMcpToolCatalogItem {
+  name: string;
+  title: string;
+  description: string;
+  scope: McpScope;
+  inputSchema: Record<string, any>;
+  isWrite: boolean;
+}
+
+export const getExecutiveMcpToolsCatalog = (options?: {
+  readOnly?: boolean;
+}): ExecutiveMcpToolCatalogItem[] => {
+  const readOnly = Boolean(options?.readOnly);
+  return MCP_TOOLS.filter((t) => !readOnly || !isWriteMcpTool(t)).map((t) => ({
+    name: t.name,
+    title: t.title,
+    description: t.description,
+    scope: t.scope,
+    inputSchema: t.inputSchema,
+    isWrite: isWriteMcpTool(t),
+  }));
+};
+
+const truncateToolOutputForModel = (value: unknown, maxChars = 14000): unknown => {
+  let raw = "";
+  try {
+    raw = JSON.stringify(value);
+  } catch {
+    return { result: String(value || "").slice(0, 2000) };
+  }
+  if (raw.length <= maxChars) return value;
+  if (Array.isArray(value)) {
+    return {
+      truncated: true,
+      originalCount: value.length,
+      note: "داده طولانی بود و بخشی از آن برای سرعت پاسخ‌گویی خلاصه شد.",
+      preview: raw.slice(0, maxChars - 400),
+    };
+  }
+  return {
+    truncated: true,
+    originalLength: raw.length,
+    note: "خروجی ابزار طولانی بود و بخشی از آن برای سرعت پاسخ‌گویی خلاصه شد.",
+    preview: raw.slice(0, maxChars - 400),
+  };
+};
+
+export const executeExecutiveMcpTool = async (
+  toolName: string,
+  args: Record<string, any>,
+  actor: { username: string; fullName: string; ip: string; readOnly?: boolean }
+): Promise<{
+  ok: boolean;
+  title: string;
+  scope: string;
+  isWrite: boolean;
+  status: "OK" | "ERROR" | "DENIED";
+  durationMs: number;
+  summary: string;
+  data?: unknown;
+  error?: string;
+}> => {
+  const start = Date.now();
+  const cleanName = String(toolName || "").trim();
+  const tool = MCP_TOOL_MAP.get(cleanName);
+  const argsSummary = sanitizeArgsSummary(args);
+
+  if (!tool) {
+    const durationMs = Date.now() - start;
+    await recordMcpAudit({
+      keyId: null,
+      actorName: actor.fullName || actor.username,
+      authType: "executive_ai",
+      method: "executive_ai/chat",
+      toolName: cleanName,
+      argsSummary,
+      status: "ERROR",
+      errorMessage: "Tool not found",
+      durationMs,
+      ip: actor.ip,
+    });
+    return {
+      ok: false,
+      title: cleanName,
+      scope: "unknown",
+      isWrite: false,
+      status: "ERROR",
+      durationMs,
+      summary: `ابزار «${cleanName}» یافت نشد.`,
+      error: `Unknown tool: ${cleanName}`,
+    };
+  }
+
+  const writeTool = isWriteMcpTool(tool);
+  if (actor.readOnly && writeTool) {
+    const durationMs = Date.now() - start;
+    await recordMcpAudit({
+      keyId: null,
+      actorName: actor.fullName || actor.username,
+      authType: "executive_ai",
+      method: "executive_ai/chat",
+      toolName: tool.name,
+      argsSummary,
+      status: "DENIED",
+      errorMessage: "Blocked by read-only mode",
+      durationMs,
+      ip: actor.ip,
+    });
+    return {
+      ok: false,
+      title: tool.title,
+      scope: tool.scope,
+      isWrite: writeTool,
+      status: "DENIED",
+      durationMs,
+      summary: "در حالت «فقط گزارش‌گیری» اجرای تغییرات مجاز نیست.",
+      error: "حالت فقط گزارش‌گیری فعال است؛ برای اجرای این تغییر حالت «اجرای کامل دستورات» را فعال کنید.",
+    };
+  }
+
+  const auth: McpAuthContext = {
+    authType: "executive_ai",
+    keyId: null,
+    keyName: "Executive AI Command Center",
+    username: actor.username,
+    fullName: actor.fullName || actor.username,
+    isAdmin: true,
+    permissionLevel: 10,
+    scopes: new Set<string>(ALL_MCP_SCOPES.map((s) => s.id)),
+    rateLimitPerMin: 240,
+  };
+
+  try {
+    const rawResult = await tool.execute(args && typeof args === "object" ? args : {}, auth);
+    const durationMs = Date.now() - start;
+    await recordMcpAudit({
+      keyId: null,
+      actorName: auth.fullName,
+      authType: "executive_ai",
+      method: "executive_ai/chat",
+      toolName: tool.name,
+      argsSummary,
+      status: "OK",
+      durationMs,
+      ip: actor.ip,
+    });
+    let summary = "اجرا شد";
+    if (rawResult && typeof rawResult === "object") {
+      if (typeof (rawResult as any).count === "number") {
+        summary = `${(rawResult as any).count} رکورد بازیابی شد`;
+      } else if ((rawResult as any).success === true) {
+        summary = "تغییر با موفقیت ثبت شد";
+      } else if ((rawResult as any).message) {
+        summary = String((rawResult as any).message).slice(0, 120);
+      }
+    }
+    return {
+      ok: true,
+      title: tool.title,
+      scope: tool.scope,
+      isWrite: writeTool,
+      status: "OK",
+      durationMs,
+      summary,
+      data: truncateToolOutputForModel(rawResult),
+    };
+  } catch (err: any) {
+    const durationMs = Date.now() - start;
+    const errMsg = String(err?.message || "خطا در اجرای ابزار").slice(0, 400);
+    await recordMcpAudit({
+      keyId: null,
+      actorName: auth.fullName,
+      authType: "executive_ai",
+      method: "executive_ai/chat",
+      toolName: tool.name,
+      argsSummary,
+      status: "ERROR",
+      errorMessage: errMsg,
+      durationMs,
+      ip: actor.ip,
+    });
+    return {
+      ok: false,
+      title: tool.title,
+      scope: tool.scope,
+      isWrite: writeTool,
+      status: "ERROR",
+      durationMs,
+      summary: errMsg.slice(0, 120),
+      error: errMsg,
+    };
+  }
 };

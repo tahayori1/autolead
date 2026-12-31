@@ -55,6 +55,7 @@ import {
   isMysqlConfigured,
 } from "./server/mysqlApi";
 import { mountMcpServerRoutes } from "./server/mcpServer";
+import { mountExecutiveAiRoutes } from "./server/executiveAiApi";
 import { mountPwaNotificationRoutes } from "./server/pwaNotifications";
 import { mountWordpressApiRoutes } from "./server/wordpressApi";
 import {
@@ -494,6 +495,9 @@ async function startServer() {
 
   // Model Context Protocol (MCP) Streamable HTTP Server & Admin APIs
   mountMcpServerRoutes(app);
+
+  // GM-Only Executive AI Command Center (Gemini Interactions API + all MCP tools)
+  mountExecutiveAiRoutes(app);
 
   // Intranet-friendly PWA Browser Notification Stream & Inbox API
   mountPwaNotificationRoutes(app);
