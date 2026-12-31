@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import {
+  deleteRowById,
+  ensureMeetingsSchema,
   getPool,
   insertRow,
   loadUserPermissionProfile,
@@ -1613,73 +1615,417 @@ export const buildExtendedMcpTools = (): ExtendedMcpToolDef[] => [
   {
     name: "hr_meeting_minutes_list",
     title: "List Meeting Minutes",
-    description: "لیست صورتجلسات داخلی سازمان.",
+    description: "لیست و جستجوی صورتجلسات سازمانی با قابلیت فیلتر موضوعی (مدیریتی، مالی، فروش، فنی، عمومی)، فیلتر محرمانه و جستجو در متن.",
     scope: "hr:read",
     inputSchema: {
       type: "object",
-      properties: { limit: { type: "integer", minimum: 1, maximum: 100, default: 25 } },
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+        category: { type: "string", description: "دسته‌بندی موضوعی (مدیریتی، مالی، فروش، فنی، عمومی)" },
+        search: { type: "string", description: "جستجو در عنوان، حاضرین، مهمانان خارج سازمان یا مصوبات" },
+        isPrivate: { type: "boolean", description: "فیلتر بر اساس محرمانه بودن جلسه" },
+      },
     },
-    execute: async (args) => {
+    execute: async (args, auth) => {
       const db = getPool();
-      const rows = await safeQueryTable(db, "meetings", (t) => ({
-        sql: `SELECT * FROM \`${t}\` ORDER BY id DESC LIMIT ?`,
-        params: [clampLimit(args.limit, 25, 100)],
-      }));
-      return { count: rows.length, meetings: rows };
+      await ensureMeetingsSchema(db);
+      const actualTable = await resolveActualTableName(db, "meetings");
+      const [rows] = await db.query<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` ORDER BY id DESC LIMIT 500`
+      );
+
+      const isAdminOrGm =
+        Boolean(auth.isAdmin) || auth.permissionLevel === 0 || auth.permissionLevel >= 10;
+      const userLower = (auth.username || "").toLowerCase();
+
+      // Enforce access control for private meetings
+      let visible = rows.filter((r) => {
+        if (isAdminOrGm) return true;
+        const isPriv = Number(r.is_private || 0) === 1 || r.is_private === true;
+        if (!isPriv) return true;
+        const creator = String(r.created_by || "").trim().toLowerCase();
+        if (creator && creator === userLower) return true;
+        const allowed = String(r.allowed_usernames || "").toLowerCase();
+        return allowed.includes(userLower);
+      });
+
+      if (args.category && typeof args.category === "string" && args.category.trim() !== "همه") {
+        const cat = args.category.trim();
+        visible = visible.filter((r) => String(r.category || "عمومی").trim() === cat);
+      }
+
+      if (args.isPrivate !== undefined) {
+        const targetPriv = Boolean(args.isPrivate);
+        visible = visible.filter(
+          (r) => Boolean(Number(r.is_private || 0) === 1 || r.is_private === true) === targetPriv
+        );
+      }
+
+      if (args.search && typeof args.search === "string" && args.search.trim()) {
+        const q = args.search.trim().toLowerCase();
+        visible = visible.filter(
+          (r) =>
+            String(r.title || "").toLowerCase().includes(q) ||
+            String(r.attendees || "").toLowerCase().includes(q) ||
+            String(r.decisions || "").toLowerCase().includes(q) ||
+            String(r.external_attendees || "").toLowerCase().includes(q)
+        );
+      }
+
+      const limit = clampLimit(args.limit, 50, 200);
+      const sliced = visible.slice(0, limit);
+
+      const mapped = sliced.map((r) => {
+        let parsedExt: any = [];
+        try {
+          parsedExt = r.external_attendees ? JSON.parse(r.external_attendees) : [];
+        } catch {
+          parsedExt = r.external_attendees ? [{ name: String(r.external_attendees), phone: "" }] : [];
+        }
+        return {
+          id: Number(r.id),
+          title: String(r.title || ""),
+          date: String(r.date || ""),
+          attendees: String(r.attendees || ""),
+          externalAttendees: parsedExt,
+          decisions: String(r.decisions || ""),
+          category: String(r.category || "عمومی"),
+          isPrivate: Boolean(Number(r.is_private || 0) === 1 || r.is_private === true),
+          allowedUsernames: String(r.allowed_usernames || ""),
+          createdBy: String(r.created_by || ""),
+          createdByName: String(r.created_by_name || ""),
+          createdAt: r.created_at || null,
+          updatedAt: r.updated_at || null,
+        };
+      });
+
+      return {
+        count: mapped.length,
+        totalAccessible: visible.length,
+        meetings: mapped,
+      };
+    },
+  },
+  {
+    name: "hr_meeting_minutes_get",
+    title: "Get Meeting Minute Details",
+    description: "دریافت اطلاعات و مصوبات کامل یک صورتجلسه با شناسه (ID).",
+    scope: "hr:read",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "integer", description: "شناسه عددی صورتجلسه" },
+      },
+    },
+    execute: async (args, auth) => {
+      const db = getPool();
+      await ensureMeetingsSchema(db);
+      const actualTable = await resolveActualTableName(db, "meetings");
+      const [rows] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [args.id]
+      );
+      if (!rows.length) {
+        return { error: "صورتجلسه مورد نظر یافت نشد." };
+      }
+      const r = rows[0];
+      const isAdminOrGm =
+        Boolean(auth.isAdmin) || auth.permissionLevel === 0 || auth.permissionLevel >= 10;
+      const userLower = (auth.username || "").toLowerCase();
+      const isPriv = Number(r.is_private || 0) === 1 || r.is_private === true;
+
+      if (isPriv && !isAdminOrGm) {
+        const creator = String(r.created_by || "").trim().toLowerCase();
+        const allowed = String(r.allowed_usernames || "").toLowerCase();
+        if (creator !== userLower && !allowed.includes(userLower)) {
+          return { error: "شما اجازه دسترسی به این صورتجلسه محرمانه را ندارید." };
+        }
+      }
+
+      let parsedExt: any = [];
+      try {
+        parsedExt = r.external_attendees ? JSON.parse(r.external_attendees) : [];
+      } catch {
+        parsedExt = r.external_attendees ? [{ name: String(r.external_attendees), phone: "" }] : [];
+      }
+
+      return {
+        meeting: {
+          id: Number(r.id),
+          title: String(r.title || ""),
+          date: String(r.date || ""),
+          attendees: String(r.attendees || ""),
+          externalAttendees: parsedExt,
+          decisions: String(r.decisions || ""),
+          category: String(r.category || "عمومی"),
+          isPrivate: isPriv,
+          allowedUsernames: String(r.allowed_usernames || ""),
+          createdBy: String(r.created_by || ""),
+          createdByName: String(r.created_by_name || ""),
+          createdAt: r.created_at || null,
+          updatedAt: r.updated_at || null,
+        },
+      };
     },
   },
   {
     name: "hr_meeting_minutes_create",
     title: "Create Meeting Minutes",
-    description: "ثبت صورتجلسه جدید با عنوان، تاریخ، حاضرین و مصوبات.",
+    description: "ثبت صورتجلسه جدید سازمانی با عنوان، تاریخ، حاضرین پرسنل، مهمانان خارج سازمان (نام و شماره تماس)، مصوبات، دسته‌بندی موضوعی و تعیین سطح محرمانگی.",
     scope: "hr:write",
     inputSchema: {
       type: "object",
       required: ["title", "date", "decisions"],
       properties: {
-        title: { type: "string" },
-        date: { type: "string" },
-        attendees: { type: "string" },
-        decisions: { type: "string" },
+        title: { type: "string", description: "موضوع جلسه" },
+        date: { type: "string", description: "تاریخ جلسه (شمسی مانند 1405/04/12 یا میلادی)" },
+        decisions: { type: "string", description: "شرح کامل مذاکرات، تصمیمات و مصوبات" },
+        category: {
+          type: "string",
+          description: "دسته‌بندی موضوعی (مدیریتی، مالی، فروش، فنی، عمومی)",
+          enum: ["مدیریتی", "مالی", "فروش", "فنی", "عمومی"],
+          default: "عمومی",
+        },
+        attendees: {
+          description: "لیست نام حاضرین پرسنل (رشته متنی یا آرایه‌ای از اسامی پرسنل)",
+        },
+        externalAttendees: {
+          description: "حاضرین و مهمانان خارج از سازمان. می‌تواند آرایه‌ای از آبجکت‌ها [{ name, phone, note }] یا متن باشد.",
+        },
+        isPrivate: { type: "boolean", description: "جلسه محرمانه / محدود", default: false },
+        allowedUsernames: {
+          description: "نام کاربری پرسنل مجاز به مشاهده جلسه محرمانه (متن با کاما یا آرایه)",
+        },
       },
     },
     execute: async (args, auth) => {
       const db = getPool();
+      await ensureMeetingsSchema(db);
       const actualTable = await resolveActualTableName(db, "meetings");
-      await db.query(`
-        CREATE TABLE IF NOT EXISTS \`${actualTable}\` (
-          \`id\` INT NOT NULL AUTO_INCREMENT,
-          \`title\` VARCHAR(255) NOT NULL,
-          \`date\` VARCHAR(100) NOT NULL,
-          \`attendees\` TEXT NULL,
-          \`decisions\` TEXT NULL,
-          \`category\` VARCHAR(100) DEFAULT 'عمومی',
-          \`is_private\` TINYINT DEFAULT 0,
-          \`allowed_usernames\` TEXT NULL,
-          \`created_by\` VARCHAR(120) NULL,
-          \`created_by_name\` VARCHAR(255) NULL,
-          \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          PRIMARY KEY (\`id\`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-      `);
+
+      const formatAttendees = (val: any): string => {
+        if (!val) return "";
+        if (Array.isArray(val)) return val.map((v) => String(v).trim()).filter(Boolean).join("، ");
+        return String(val).trim();
+      };
+
+      const formatAllowed = (val: any): string => {
+        if (!val) return "";
+        if (Array.isArray(val))
+          return val.map((v) => String(v).trim().toLowerCase()).filter(Boolean).join(", ");
+        return String(val).trim();
+      };
+
+      const formatExternal = (val: any): string => {
+        if (!val) return "";
+        if (Array.isArray(val)) {
+          const list = val
+            .map((item) => {
+              if (typeof item === "string") return { name: item.trim(), phone: "" };
+              return {
+                name: String(item?.name || "").trim(),
+                phone: String(item?.phone || "").trim(),
+                note: item?.note ? String(item.note).trim() : undefined,
+              };
+            })
+            .filter((item) => item.name);
+          return list.length ? JSON.stringify(list) : "";
+        }
+        if (typeof val === "object") return JSON.stringify([val]);
+        return String(val).trim();
+      };
+
+      const attendeesStr = formatAttendees(args.attendees);
+      const allowedStr = formatAllowed(args.allowedUsernames);
+      const externalStr = formatExternal(args.externalAttendees);
+      const isPriv = Boolean(args.isPrivate);
+
       const { row } = await insertRow(
         actualTable,
-        ["title", "date", "attendees", "decisions", "category", "is_private", "allowed_usernames", "created_by", "created_by_name"],
+        [
+          "title",
+          "date",
+          "attendees",
+          "decisions",
+          "category",
+          "is_private",
+          "allowed_usernames",
+          "external_attendees",
+          "created_by",
+          "created_by_name",
+        ],
         {
           title: String(args.title).trim(),
           date: String(args.date).trim(),
-          attendees: String(args.attendees || "").trim(),
+          attendees: attendeesStr,
           decisions: String(args.decisions).trim(),
           category: String(args.category || "عمومی").trim(),
-          is_private: args.isPrivate || args.is_private ? 1 : 0,
-          allowed_usernames: String(args.allowedUsernames || args.allowed_usernames || "").trim(),
+          is_private: isPriv ? 1 : 0,
+          allowed_usernames: allowedStr,
+          external_attendees: externalStr,
           created_by: auth.username,
           created_by_name: auth.fullName || auth.username,
         },
         toSession(auth)
       );
-      return { success: true, meeting: row };
+
+      return {
+        success: true,
+        meeting: {
+          id: Number(row.id),
+          title: row.title,
+          date: row.date,
+          attendees: row.attendees,
+          externalAttendees: externalStr,
+          decisions: row.decisions,
+          category: row.category,
+          isPrivate: isPriv,
+          allowedUsernames: allowedStr,
+          createdBy: auth.username,
+          createdByName: auth.fullName || auth.username,
+        },
+      };
+    },
+  },
+  {
+    name: "hr_meeting_minutes_update",
+    title: "Update Meeting Minutes",
+    description: "ویرایش و بروزرسانی اطلاعات یک صورتجلسه موجود با شناسه (ID).",
+    scope: "hr:write",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "integer", description: "شناسه صورتجلسه" },
+        title: { type: "string" },
+        date: { type: "string" },
+        decisions: { type: "string" },
+        category: { type: "string", enum: ["مدیریتی", "مالی", "فروش", "فنی", "عمومی"] },
+        attendees: { description: "لیست حاضرین پرسنل (متن یا آرایه)" },
+        externalAttendees: { description: "مهمانان خارج از سازمان" },
+        isPrivate: { type: "boolean" },
+        allowedUsernames: { description: "پرسنل مجاز به مشاهده" },
+      },
+    },
+    execute: async (args, auth) => {
+      const db = getPool();
+      await ensureMeetingsSchema(db);
+      const actualTable = await resolveActualTableName(db, "meetings");
+      const [existing] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [args.id]
+      );
+      if (!existing.length) {
+        return { error: "صورتجلسه مورد نظر یافت نشد." };
+      }
+      const r = existing[0];
+      const isAdminOrGm =
+        Boolean(auth.isAdmin) || auth.permissionLevel === 0 || auth.permissionLevel >= 10;
+      if (!isAdminOrGm && String(r.created_by || "").trim() !== auth.username) {
+        return { error: "شما اجازه ویرایش این صورتجلسه را ندارید." };
+      }
+
+      const formatAttendees = (val: any): string => {
+        if (val === undefined) return r.attendees;
+        if (!val) return "";
+        if (Array.isArray(val)) return val.map((v) => String(v).trim()).filter(Boolean).join("، ");
+        return String(val).trim();
+      };
+
+      const formatAllowed = (val: any): string => {
+        if (val === undefined) return r.allowed_usernames;
+        if (!val) return "";
+        if (Array.isArray(val))
+          return val.map((v) => String(v).trim().toLowerCase()).filter(Boolean).join(", ");
+        return String(val).trim();
+      };
+
+      const formatExternal = (val: any): string => {
+        if (val === undefined) return r.external_attendees;
+        if (!val) return "";
+        if (Array.isArray(val)) {
+          const list = val
+            .map((item) => {
+              if (typeof item === "string") return { name: item.trim(), phone: "" };
+              return {
+                name: String(item?.name || "").trim(),
+                phone: String(item?.phone || "").trim(),
+                note: item?.note ? String(item.note).trim() : undefined,
+              };
+            })
+            .filter((item) => item.name);
+          return list.length ? JSON.stringify(list) : "";
+        }
+        if (typeof val === "object") return JSON.stringify([val]);
+        return String(val).trim();
+      };
+
+      const updatePayload: Record<string, any> = {};
+      if (args.title !== undefined) updatePayload.title = String(args.title).trim();
+      if (args.date !== undefined) updatePayload.date = String(args.date).trim();
+      if (args.decisions !== undefined) updatePayload.decisions = String(args.decisions).trim();
+      if (args.category !== undefined) updatePayload.category = String(args.category).trim();
+      if (args.attendees !== undefined) updatePayload.attendees = formatAttendees(args.attendees);
+      if (args.isPrivate !== undefined) updatePayload.is_private = args.isPrivate ? 1 : 0;
+      if (args.allowedUsernames !== undefined)
+        updatePayload.allowed_usernames = formatAllowed(args.allowedUsernames);
+      if (args.externalAttendees !== undefined)
+        updatePayload.external_attendees = formatExternal(args.externalAttendees);
+
+      await updateRowById(
+        actualTable,
+        "id",
+        args.id,
+        [
+          "title",
+          "date",
+          "attendees",
+          "decisions",
+          "category",
+          "is_private",
+          "allowed_usernames",
+          "external_attendees",
+        ],
+        updatePayload,
+        toSession(auth)
+      );
+
+      return { success: true, updatedId: args.id, updatedFields: Object.keys(updatePayload) };
+    },
+  },
+  {
+    name: "hr_meeting_minutes_delete",
+    title: "Delete Meeting Minutes",
+    description: "حذف یک صورتجلسه با شناسه (ID). فقط ایجادکننده یا مدیر کل مجاز به حذف است.",
+    scope: "hr:write",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "integer", description: "شناسه صورتجلسه برای حذف" },
+      },
+    },
+    execute: async (args, auth) => {
+      const db = getPool();
+      await ensureMeetingsSchema(db);
+      const actualTable = await resolveActualTableName(db, "meetings");
+      const [existing] = await db.execute<RowDataPacket[]>(
+        `SELECT * FROM \`${actualTable}\` WHERE id = ? LIMIT 1`,
+        [args.id]
+      );
+      if (!existing.length) {
+        return { error: "صورتجلسه مورد نظر یافت نشد." };
+      }
+      const r = existing[0];
+      const isAdminOrGm =
+        Boolean(auth.isAdmin) || auth.permissionLevel === 0 || auth.permissionLevel >= 10;
+      if (!isAdminOrGm && String(r.created_by || "").trim() !== auth.username) {
+        return { error: "شما اجازه حذف این صورتجلسه را ندارید." };
+      }
+
+      await deleteRowById(actualTable, "id", args.id);
+      return { success: true, deletedId: args.id };
     },
   },
   {

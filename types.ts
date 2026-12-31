@@ -663,6 +663,7 @@ export interface MeetingMinute {
     category?: string;
     isPrivate?: boolean;
     allowedUsernames?: string;
+    externalAttendees?: string;
     createdBy?: string;
     createdByName?: string;
 }
