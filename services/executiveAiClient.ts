@@ -77,9 +77,10 @@ export interface ExecutiveAiToolExecution {
     title: string;
     scope: string;
     isWrite: boolean;
-    status: 'OK' | 'ERROR' | 'DENIED';
+    status: 'OK' | 'ERROR' | 'DENIED' | 'PENDING_APPROVAL';
     durationMs: number;
     summary: string;
+    args?: Record<string, any>;
 }
 
 export interface ExecutiveAiHistoryItem {
@@ -94,8 +95,34 @@ export interface ExecutiveAiChatResponse {
     providerMode: AiProviderMode;
     providerName: string;
     endpointUrl?: string;
+    requiresApproval?: {
+        toolName: string;
+        title: string;
+        args: Record<string, any>;
+    } | null;
     elapsedMs: number;
     readOnly: boolean;
+}
+
+export interface ExecutiveMemoryItem {
+    id: string;
+    memoryKey: string;
+    category: string;
+    content: string;
+    importance: number;
+    updatedAt: string;
+}
+
+export interface ExecutiveSkillItem {
+    id: string;
+    skillKey: string;
+    title: string;
+    description: string;
+    instructions: string;
+    category: string;
+    isSystem: boolean;
+    enabled: boolean;
+    updatedAt: string;
 }
 
 export interface AiProviderProfile {
@@ -178,18 +205,87 @@ export const getExecutiveAiTools = async (): Promise<ExecutiveAiToolsResponse> =
 };
 
 export const sendExecutiveAiChat = async (payload: {
-    message: string;
+    message?: string;
     history?: ExecutiveAiHistoryItem[];
     readOnly?: boolean;
     providerMode?: AiProviderMode;
     profileId?: string | null;
+    pendingApproval?: {
+        toolName: string;
+        args: Record<string, any>;
+    } | null;
 }): Promise<ExecutiveAiChatResponse> => {
     const res = await fetch(`${getExecutiveAiBaseUrl()}/chat`, {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify(payload),
     });
-    return parseJsonOrThrow<ExecutiveAiChatResponse>(res, 'خطا در ارتباط با دستیار هوشمند مدیر ارشد');
+    return parseJsonOrThrow<ExecutiveAiChatResponse>(res, 'خطا در ارتباط با ایجنت هوشمند مدیر ارشد');
+};
+
+export const getExecutiveMemories = async (): Promise<{ count: number; memories: ExecutiveMemoryItem[] }> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/memories`, {
+        method: 'GET',
+        headers: authHeaders(),
+    });
+    return parseJsonOrThrow(res, 'خطا در دریافت حافظه ایجنت');
+};
+
+export const saveExecutiveMemoryItem = async (payload: {
+    memoryKey: string;
+    content: string;
+    category?: string;
+    importance?: number;
+}): Promise<ExecutiveMemoryItem> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/memories`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+    });
+    return parseJsonOrThrow(res, 'خطا در ذخیره حافظه ایجنت');
+};
+
+export const deleteExecutiveMemoryItem = async (id: string): Promise<{ success: boolean }> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/memories/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+    });
+    return parseJsonOrThrow(res, 'خطا در حذف حافظه ایجنت');
+};
+
+export const getExecutiveSkills = async (): Promise<{ count: number; skills: ExecutiveSkillItem[] }> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/skills`, {
+        method: 'GET',
+        headers: authHeaders(),
+    });
+    return parseJsonOrThrow(res, 'خطا در دریافت مهارت‌های ایجنت');
+};
+
+export const saveExecutiveSkillItem = async (payload: {
+    skillKey?: string;
+    title: string;
+    description: string;
+    instructions: string;
+    category?: string;
+    enabled?: boolean;
+}, id?: string): Promise<ExecutiveSkillItem> => {
+    const url = id
+        ? `${getExecutiveAiBaseUrl()}/skills/${encodeURIComponent(id)}`
+        : `${getExecutiveAiBaseUrl()}/skills`;
+    const res = await fetch(url, {
+        method: id ? 'PUT' : 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+    });
+    return parseJsonOrThrow(res, 'خطا در ثبت مهارت ایجنت');
+};
+
+export const deleteExecutiveSkillItem = async (id: string): Promise<{ success: boolean }> => {
+    const res = await fetch(`${getExecutiveAiBaseUrl()}/skills/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+    });
+    return parseJsonOrThrow(res, 'خطا در حذف مهارت');
 };
 
 export const getAiProvidersState = async (): Promise<AiProviderState> => {

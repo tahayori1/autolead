@@ -4,6 +4,7 @@ import { getGeminiClient, isGeminiConfigured } from "./geminiClient";
 import {
   executeExecutiveMcpTool,
   getExecutiveMcpToolsCatalog,
+  isWriteMcpTool,
   type ExecutiveMcpToolCatalogItem,
 } from "./mcpServer";
 import {
@@ -21,9 +22,19 @@ import {
   type OpenAiToolDef,
   type ResolvedCustomAiProfile,
 } from "./aiProviderService";
+import {
+  deleteExecutiveMemory,
+  loadExecutiveMemories,
+  saveExecutiveMemory,
+} from "./executiveMemoryService";
+import {
+  deleteExecutiveSkill,
+  loadExecutiveSkills,
+  saveExecutiveSkill,
+} from "./executiveSkillsService";
 
 const GEMINI_MODEL_NAME = "gemini-helium";
-const MAX_TOOL_ROUNDS = 6;
+const MAX_AGENT_ROUNDS = 10;
 
 const getRequestIp = (req: express.Request): string => {
   const fwd = String(req.headers["x-forwarded-for"] || "")
@@ -90,8 +101,45 @@ const sanitizeJsonSchemaNode = (node: any, depth = 0): any => {
   return out;
 };
 
+// Virtual Tool for Agent Self-Expansion of Memory & Skills during reasoning loop
+const AGENT_SELF_EXPANSION_TOOLS: ExecutiveMcpToolCatalogItem[] = [
+  {
+    name: "agent_remember_fact",
+    title: "ثبت خودکار حافظه و یادآوری جدید",
+    description: "به ایجنت اجازه می‌دهد نکات، قیمت‌های کشف‌شده یا قوانین جدید را در حافظه بلندمدت ثبت کند تا در آینده فراموش نکند.",
+    scope: "admin:write",
+    isWrite: true,
+    inputSchema: {
+      type: "object",
+      required: ["memoryKey", "content"],
+      properties: {
+        memoryKey: { type: "string", description: "کلید کوتاه یا موضوع حافظه" },
+        content: { type: "string", description: "جزئیات کاملی که باید به خاطر سپرده شود" },
+        category: { type: "string", description: "دسته‌بندی (pricing, sales, hr, general)" },
+      },
+    },
+  },
+  {
+    name: "agent_create_skill",
+    title: "ساخت و افزودن مهارت (Skill) جدید",
+    description: "به ایجنت اجازه می‌دهد برای وظایف جدید تخصصی، دستورالعمل و مهارت جدیدی به مجموعه مهارت‌های خود اضافه کند.",
+    scope: "admin:write",
+    isWrite: true,
+    inputSchema: {
+      type: "object",
+      required: ["title", "instructions"],
+      properties: {
+        title: { type: "string", description: "عنوان مهارت" },
+        description: { type: "string", description: "توضیح کوتاه کاربرد مهارت" },
+        instructions: { type: "string", description: "دستورالعمل گام‌به‌گام و تخصصی برای ایجنت" },
+        category: { type: "string", description: "دسته‌بندی مهارت" },
+      },
+    },
+  },
+];
+
 const toGeminiFunctionTools = (catalog: ExecutiveMcpToolCatalogItem[]) =>
-  catalog.map((t) => {
+  [...catalog, ...AGENT_SELF_EXPANSION_TOOLS].map((t) => {
     const cleanParams = sanitizeJsonSchemaNode(
       t.inputSchema && typeof t.inputSchema === "object"
         ? t.inputSchema
@@ -104,13 +152,13 @@ const toGeminiFunctionTools = (catalog: ExecutiveMcpToolCatalogItem[]) =>
     return {
       type: "function" as const,
       name: t.name,
-      description: `${t.description}${t.isWrite ? " [تغییر/اجرا]" : " [گزارش]"}`.slice(0, 420),
+      description: `${t.description}${t.isWrite ? " [نیازمند تایید مدیر/خودکار]" : " [گزارش]"}`.slice(0, 420),
       parameters: cleanParams,
     };
   });
 
 const toOpenAiFunctionTools = (catalog: ExecutiveMcpToolCatalogItem[]): OpenAiToolDef[] =>
-  catalog.map((t) => {
+  [...catalog, ...AGENT_SELF_EXPANSION_TOOLS].map((t) => {
     const cleanParams = sanitizeJsonSchemaNode(
       t.inputSchema && typeof t.inputSchema === "object"
         ? t.inputSchema
@@ -124,7 +172,7 @@ const toOpenAiFunctionTools = (catalog: ExecutiveMcpToolCatalogItem[]): OpenAiTo
       type: "function",
       function: {
         name: t.name,
-        description: `${t.description}${t.isWrite ? " [تغییر/اجرا]" : " [گزارش]"}`.slice(0, 360),
+        description: `${t.description}${t.isWrite ? " [نیازمند تایید مدیر/خودکار]" : " [گزارش]"}`.slice(0, 360),
         parameters: cleanParams,
       },
     };
@@ -150,29 +198,43 @@ const formatTehranNow = (): { iso: string; persian: string } => {
   return { iso, persian };
 };
 
-const buildExecutiveSystemInstruction = (
+const buildExecutiveAgentSystemInstruction = (
   session: SessionPayload,
   readOnly: boolean,
   totalTools: number,
+  memories: Array<{ memoryKey: string; content: string }>,
+  skills: Array<{ title: string; instructions: string }>,
   toolsEnabled = true
 ): string => {
   const { iso, persian } = formatTehranNow();
+  const memoryBlock =
+    memories.length > 0
+      ? `\n\n--- حافظه بلندمدت و نکات مهم ثبت‌شده ---\n` +
+        memories.map((m) => `- [${m.memoryKey}]: ${m.content}`).join("\n") +
+        `\n[پایان حافظه]\n`
+      : "";
+
+  const skillsBlock =
+    skills.length > 0
+      ? `\n\n--- مهارت‌ها و دستورالعمل‌های تخصصی فعال (Skills) ---\n` +
+        skills.map((s) => `### ${s.title}\n${s.instructions}`).join("\n\n") +
+        `\n[پایان مهارت‌ها]\n`
+      : "";
+
   return [
-    `شما «دستیار هوشمند مدیر ارشد» در سامانه جامع نمایندگی خودرو AutoLead (حسینی خودرو) هستید.`,
+    `شما «ایجنت هوشمند و خودمختار مدیر ارشد» در سامانه جامع نمایندگی خودرو AutoLead (حسینی خودرو) هستید.`,
     `نام کاربر فعلی: ${session.fullName || session.username} (مدیر کل با دسترسی کامل).`,
     `تاریخ و ساعت فعلی (تهران): ${persian} — تاریخ میلادی: ${iso}.`,
+    memoryBlock,
+    skillsBlock,
     toolsEnabled
-      ? `تعداد ابزارهای متصل به سازمان: ${totalTools} ابزار واقعی MCP در تمام بخش‌های سیستم (موجودی، قیمت روز، کاتالوگ، CRM و تماس‌های VoIP، سفارشات فروش، ورود و خروج و تحویل خودرو، قرارداد و لیزینگ، منابع انسانی و مرخصی/اضافه‌کار/مساعده، قرعه‌کشی و نوبت‌دهی کانتر حضوری، آمار ۳۶۰ درجه عملکرد و سودآوری پرسنل، انبارداری و نمایشگاه همکار، وردپرس و وبلاگ، پیام‌رسان یکپارچه تلگرام/بله/واتساپ/چت سایت، تبلیغات و پیامک، کمیسیون و پاداش).`
-      : `توجه: در این پروفایل مدل، اجرای ابزارها (Tool Calling) غیرفعال است و صرفاً به صورت متنی و تحلیلی پاسخ می‌دهید.`,
+      ? `تعداد ابزارهای متصل به سازمان: ${totalTools} ابزار واقعی MCP + ابزارهای توسعه خودکار حافظه و مهارت (agent_remember_fact, agent_create_skill).`
+      : `توجه: اجرای ابزارها غیرفعال است.`,
     readOnly
-      ? `حالت فعلی: «فقط گزارش‌گیری و تحلیل (Read-Only)». هیچ تغییری در پایگاه‌داده ثبت نکن و اگر کاربر درخواست تغییر یا اجرای عملیات کرد، صریح بگو ابتدا حالت «اجرای کامل دستورات» را فعال کند.`
-      : `حالت فعلی: «اجرای کامل دستورات». مجاز هستی هم گزارش بگیری و هم درخواست‌های اجرایی مدیر را با ابزارهای واقعی اجرا کنی. برای عملیات حساس مثل حذف کامل یا ارسال انبوه به همه مشتریان، تنها در صورتی که مدیر صراحتاً نام/جزئیات را گفته باشد اجرا کن و در غیر این صورت کوتاه تایید بگیر.`,
-    `اصول پاسخ‌دهی:`,
-    `1. همیشه به زبان فارسی روان، دقیق، مدیریتی و مختصر پاسخ بده.`,
-    `2. پیش از ارائه هر عدد، نام، موجودی، قیمت، آمار فروش یا وضعیت پرسنل، حتماً ابزار مرتبط را صدا بزن (در صورت فعال بودن ابزارها). هیچ‌گاه عدد یا رکوردی از خودت نساز.`,
-    `3. اگر داده‌ای در ابزارها پیدا نشد یا خطایی رخ داد، شفاف و دقیق گزارش بده.`,
-    `4. برای گزارش‌های مقایسه‌ای یا چندردیفی از جدول Markdown مرتب، تیترهای کوتاه و بولت استفاده کن. در پایان گزارش‌های مدیریتی ۱ تا ۲ پیشنهاد اجرایی کوتاه ارائه بده.`,
-    `5. هرگز رمز عبور، توکن یا کلید امنیتی را در پاسخ نشان نده.`,
+      ? `حالت فعلی: «فقط گزارش‌گیری و تحلیل (Read-Only)». هیچ تغییری در پایگاه‌داده ثبت نکن.`
+      : `حالت فعلی: «اجرای کامل دستورات». شما می‌توانید به صورت چندمرحله‌ای تا حصول نتیجه تلاش کنید. اگر اطلاعات مهمی کشف کردید که باید در حافظه بماند، از ابزار agent_remember_fact استفاده کنید. اگر نیاز به یادگیری مهارت جدید داشتید، از agent_create_skill استفاده کنید.`,
+    `قانون طلایی تایید نهایی برای تغییرات سازمانی:`,
+    `ابزارهای ثبت، ویرایش، قیمت‌گذاری یا قرعه‌کشی نیازمند تایید مدیر کل هستند (به جز ثبت خودکار حافظه یا مهارت که ابزار داخلی ایجنت است).`,
   ].join("\n");
 };
 
@@ -199,7 +261,7 @@ const formatCompactHistory = (history: unknown): string => {
   const lines = history
     .slice(-10)
     .map((m: any) => {
-      const role = m?.role === "assistant" ? "دستیار" : "مدیر ارشد";
+      const role = m?.role === "assistant" ? "ایجنت" : "مدیر کل";
       const text = String(m?.text || "").trim().slice(0, 900);
       return text ? `${role}: ${text}` : "";
     })
@@ -255,12 +317,14 @@ interface ToolUsedItem {
   title: string;
   scope: string;
   isWrite: boolean;
-  status: "OK" | "ERROR" | "DENIED";
+  status: "OK" | "ERROR" | "DENIED" | "PENDING_APPROVAL";
   durationMs: number;
   summary: string;
+  args?: Record<string, any>;
+  approvalId?: string;
 }
 
-const runCustomProviderChat = async (params: {
+const runCustomAgentChat = async (params: {
   profile: ResolvedCustomAiProfile;
   session: SessionPayload;
   ip: string;
@@ -268,13 +332,23 @@ const runCustomProviderChat = async (params: {
   history: unknown;
   readOnly: boolean;
   catalog: ExecutiveMcpToolCatalogItem[];
-}): Promise<{ reply: string; toolsUsed: ToolUsedItem[]; modelUsed: string }> => {
-  const { profile, session, ip, message, history, readOnly, catalog } = params;
+  memories: Array<{ memoryKey: string; content: string }>;
+  skills: Array<{ title: string; instructions: string }>;
+  pendingApproval?: { toolName: string; args: Record<string, any> } | null;
+}): Promise<{
+  reply: string;
+  toolsUsed: ToolUsedItem[];
+  modelUsed: string;
+  requiresApproval?: { toolName: string; title: string; args: Record<string, any> } | null;
+}> => {
+  const { profile, session, ip, message, history, readOnly, catalog, memories, skills, pendingApproval } = params;
   const openAiTools = profile.supportsTools ? toOpenAiFunctionTools(catalog) : [];
-  const systemInstruction = buildExecutiveSystemInstruction(
+  const systemInstruction = buildExecutiveAgentSystemInstruction(
     session,
     readOnly,
     catalog.length,
+    memories,
+    skills,
     profile.supportsTools
   );
 
@@ -286,13 +360,26 @@ const runCustomProviderChat = async (params: {
       if (text) messages.push({ role, content: text });
     }
   }
-  messages.push({ role: "user", content: message });
+
+  if (pendingApproval) {
+    messages.push({
+      role: "user",
+      content: `[تایید مدیر کل]: مدیر دستور اجرایی قبلی (${pendingApproval.toolName}) با آرگومان زیر را تایید کرد. لطفاً آن را اجرا کن و نتیجه را گزارش بده:\n${JSON.stringify(
+        pendingApproval.args,
+        null,
+        2
+      )}`,
+    });
+  } else {
+    messages.push({ role: "user", content: message });
+  }
 
   const toolsUsed: ToolUsedItem[] = [];
   let finalReply = "";
   let modelUsed = profile.model;
+  let requiresApproval: { toolName: string; title: string; args: Record<string, any> } | null = null;
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+  for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
     const res = await callOpenAiCompatibleChat(profile, {
       messages,
       tools: openAiTools,
@@ -310,43 +397,173 @@ const runCustomProviderChat = async (params: {
       tool_calls: res.toolCalls,
     });
 
-    const toolMessages = await Promise.all(
-      res.toolCalls.map(async (tc) => {
-        let parsedArgs: Record<string, any> = {};
+    const toolMessages: OpenAiChatMessage[] = [];
+
+    for (const tc of res.toolCalls) {
+      let parsedArgs: Record<string, any> = {};
+      try {
+        parsedArgs = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
+      } catch {
+        parsedArgs = {};
+      }
+
+      // Handle self-expansion tools (agent remembering or learning new skills)
+      if (tc.function.name === "agent_remember_fact") {
+        const startMem = Date.now();
         try {
-          parsedArgs = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
-        } catch {
-          parsedArgs = {};
+          await saveExecutiveMemory(
+            session.username,
+            parsedArgs.memoryKey,
+            parsedArgs.content,
+            parsedArgs.category || "general",
+            4
+          );
+          toolsUsed.push({
+            name: "agent_remember_fact",
+            title: "ثبت خودکار حافظه",
+            scope: "admin:write",
+            isWrite: true,
+            status: "OK",
+            durationMs: Date.now() - startMem,
+            summary: `حافظه «${parsedArgs.memoryKey}» با موفقیت ذخیره شد`,
+            args: parsedArgs,
+          });
+          toolMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify({ success: true, message: "حافظه با موفقیت در سیستم ثبت شد." }),
+          });
+        } catch (err: any) {
+          toolsUsed.push({
+            name: "agent_remember_fact",
+            title: "ثبت خودکار حافظه",
+            scope: "admin:write",
+            isWrite: true,
+            status: "ERROR",
+            durationMs: Date.now() - startMem,
+            summary: err?.message || "خطا در ذخیره حافظه",
+            args: parsedArgs,
+          });
+          toolMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify({ error: err?.message || "خطا در ثبت حافظه" }),
+          });
         }
-        const execRes = await executeExecutiveMcpTool(tc.function.name, parsedArgs, {
-          username: session.username,
-          fullName: session.fullName || session.username,
-          ip,
-          readOnly,
-        });
+        continue;
+      }
+
+      if (tc.function.name === "agent_create_skill") {
+        const startSkl = Date.now();
+        try {
+          await saveExecutiveSkill(session.username, {
+            title: parsedArgs.title,
+            description: parsedArgs.description || "",
+            instructions: parsedArgs.instructions,
+            category: parsedArgs.category || "custom",
+            enabled: true,
+          });
+          toolsUsed.push({
+            name: "agent_create_skill",
+            title: "ساخت مهارت جدید",
+            scope: "admin:write",
+            isWrite: true,
+            status: "OK",
+            durationMs: Date.now() - startSkl,
+            summary: `مهارت تخصصی «${parsedArgs.title}» اضافه شد`,
+            args: parsedArgs,
+          });
+          toolMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify({ success: true, message: "مهارت جدید به فهرست مهارت‌های ایجنت اضافه شد." }),
+          });
+        } catch (err: any) {
+          toolsUsed.push({
+            name: "agent_create_skill",
+            title: "ساخت مهارت جدید",
+            scope: "admin:write",
+            isWrite: true,
+            status: "ERROR",
+            durationMs: Date.now() - startSkl,
+            summary: err?.message || "خطا در ساخت مهارت",
+            args: parsedArgs,
+          });
+          toolMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify({ error: err?.message || "خطا در ساخت مهارت" }),
+          });
+        }
+        continue;
+      }
+
+      const targetTool = catalog.find((t) => t.name === tc.function.name);
+      const isWrite = targetTool ? targetTool.isWrite : isWriteMcpTool({ name: tc.function.name, scope: "" });
+
+      if (!readOnly && isWrite && !pendingApproval) {
+        requiresApproval = {
+          toolName: tc.function.name,
+          title: targetTool?.title || tc.function.name,
+          args: parsedArgs,
+        };
         toolsUsed.push({
           name: tc.function.name,
-          title: execRes.title,
-          scope: execRes.scope,
-          isWrite: execRes.isWrite,
-          status: execRes.status,
-          durationMs: execRes.durationMs,
-          summary: execRes.summary,
+          title: targetTool?.title || tc.function.name,
+          scope: targetTool?.scope || "unknown",
+          isWrite: true,
+          status: "PENDING_APPROVAL",
+          durationMs: 0,
+          summary: "در انتظار تایید نهایی مدیر کل برای اجرای عملیات نوشتاری",
+          args: parsedArgs,
         });
-        return {
-          role: "tool" as const,
-          tool_call_id: tc.id,
-          name: tc.function.name,
-          content: JSON.stringify(
-            execRes.ok ? execRes.data ?? { success: true } : { error: execRes.error || execRes.summary }
-          ),
-        };
-      })
-    );
+        finalReply = `پیشنهاد اجرای عملیات «${targetTool?.title || tc.function.name}» نیازمند تایید نهایی شماست. لطفا پس از بررسی مقادیر زیر، دکمه تایید یا رد را انتخاب کنید:\n\`\`\`json\n${JSON.stringify(
+          parsedArgs,
+          null,
+          2
+        )}\n\`\`\``;
+        break;
+      }
 
-    messages.push(...toolMessages);
+      const execRes = await executeExecutiveMcpTool(tc.function.name, parsedArgs, {
+        username: session.username,
+        fullName: session.fullName || session.username,
+        ip,
+        readOnly,
+      });
 
-    if (round === MAX_TOOL_ROUNDS - 1) {
+      toolsUsed.push({
+        name: tc.function.name,
+        title: execRes.title,
+        scope: execRes.scope,
+        isWrite: execRes.isWrite,
+        status: execRes.status,
+        durationMs: execRes.durationMs,
+        summary: execRes.summary,
+        args: parsedArgs,
+      });
+
+      toolMessages.push({
+        role: "tool",
+        tool_call_id: tc.id,
+        name: tc.function.name,
+        content: JSON.stringify(
+          execRes.ok ? execRes.data ?? { success: true } : { error: execRes.error || execRes.summary }
+        ),
+      });
+    }
+
+    if (requiresApproval) break;
+
+    if (toolMessages.length > 0) {
+      messages.push(...toolMessages);
+    }
+
+    if (round === MAX_AGENT_ROUNDS - 1 && !finalReply) {
       const synthRes = await callOpenAiCompatibleChat(
         { ...profile, supportsTools: false },
         {
@@ -354,7 +571,7 @@ const runCustomProviderChat = async (params: {
             ...messages,
             {
               role: "user",
-              content: "نتیجه ابزارها آماده است. اکنون فقط گزارش نهایی فارسی را خلاصه و مرتب ارائه بده.",
+              content: "نتایج ابزارها کامل شد. لطفاً یک گزارش نهایی، دقیق و جامع به زبان فارسی تهیه کن.",
             },
           ],
         }
@@ -363,11 +580,10 @@ const runCustomProviderChat = async (params: {
     }
   }
 
-  return { reply: finalReply, toolsUsed, modelUsed };
+  return { reply: finalReply, toolsUsed, modelUsed, requiresApproval };
 };
 
 export const mountExecutiveAiRoutes = (app: express.Express): void => {
-  // Status reflecting currently active provider (Gemini or Custom URL/Route)
   app.get("/api/ai-executive/status", requireExecutiveSession, async (_req, res) => {
     try {
       const allTools = getExecutiveMcpToolsCatalog({ readOnly: false });
@@ -422,7 +638,83 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
     });
   });
 
-  // Custom AI Provider & Routes Management (GM-Only, secrets never returned raw)
+  // Persistent Memories Endpoints
+  app.get("/api/ai-executive/memories", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const items = await loadExecutiveMemories(session.username);
+      res.json({ count: items.length, memories: items });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "خطا در دریافت حافظه ایجنت." });
+    }
+  });
+
+  app.post("/api/ai-executive/memories", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const memoryKey = String(req.body?.memoryKey || "").trim();
+      const content = String(req.body?.content || "").trim();
+      const category = String(req.body?.category || "general").trim();
+      const importance = Number(req.body?.importance || 3);
+      const item = await saveExecutiveMemory(session.username, memoryKey, content, category, importance);
+      res.status(201).json(item);
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در ذخیره حافظه." });
+    }
+  });
+
+  app.delete("/api/ai-executive/memories/:id", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      await deleteExecutiveMemory(session.username, String(req.params.id || ""));
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در حذف حافظه." });
+    }
+  });
+
+  // Persistent Skills Endpoints
+  app.get("/api/ai-executive/skills", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const items = await loadExecutiveSkills(session.username);
+      res.json({ count: items.length, skills: items });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "خطا در دریافت مهارت‌های ایجنت." });
+    }
+  });
+
+  app.post("/api/ai-executive/skills", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const item = await saveExecutiveSkill(session.username, req.body || {});
+      res.status(201).json(item);
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در ثبت مهارت ایجنت." });
+    }
+  });
+
+  app.put("/api/ai-executive/skills/:id", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const item = await saveExecutiveSkill(session.username, req.body || {}, String(req.params.id || ""));
+      res.json(item);
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در ویرایش مهارت ایجنت." });
+    }
+  });
+
+  app.delete("/api/ai-executive/skills/:id", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      await deleteExecutiveSkill(session.username, String(req.params.id || ""));
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در حذف مهارت." });
+    }
+  });
+
+  // AI Providers management
   app.get("/api/ai-executive/providers", requireExecutiveSession, async (_req, res) => {
     try {
       const state = await getAiProviderState();
@@ -514,7 +806,7 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
     }
   });
 
-  // Executive AI Chat (supports BOTH Gemini default AND Custom OpenAI-Compatible URL/Routes)
+  // Agentic Executive AI Chat (supports multi-step agent reasoning loop, persistent memories, skills, and pre-approval execution)
   app.post("/api/ai-executive/chat", requireExecutiveSession, async (req, res) => {
     const startedAt = Date.now();
     const session: SessionPayload = (req as any).session;
@@ -523,8 +815,12 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
     const readOnly = Boolean(req.body?.readOnly);
     const overrideMode = req.body?.providerMode as "gemini" | "custom" | undefined;
     const overrideProfileId = req.body?.profileId ? String(req.body.profileId) : null;
+    const pendingApproval = req.body?.pendingApproval as
+      | { toolName: string; args: Record<string, any> }
+      | null
+      | undefined;
 
-    if (!message) {
+    if (!message && !pendingApproval) {
       return res.status(400).json({ message: "متن پیام نمی‌تواند خالی باشد." });
     }
     if (message.length > 4000) {
@@ -532,6 +828,9 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
     }
 
     const catalog = getExecutiveMcpToolsCatalog({ readOnly });
+    const memories = await loadExecutiveMemories(session.username).catch(() => []);
+    const rawSkills = await loadExecutiveSkills(session.username).catch(() => []);
+    const skills = rawSkills.filter((s) => s.enabled);
 
     try {
       const state = await getAiProviderState();
@@ -540,7 +839,7 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
           ? overrideMode
           : state.activeMode;
 
-      // Branch A: Custom OpenAI-Compatible URL / Route
+      // Branch A: Custom OpenAI-Compatible URL / Route (Agentic Loop + Skills)
       if (effectiveMode === "custom") {
         const profile = await getActiveCustomAiProfile(overrideProfileId);
         if (!profile || !profile.baseUrl || !profile.model) {
@@ -549,7 +848,7 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
               "پروفایل هوش مصنوعی سفارشی فعال نشده یا ناقص است. از دکمه «مسیریابی و مدل AI» آدرس و مدل را تنظیم کنید.",
           });
         }
-        const customRes = await runCustomProviderChat({
+        const customRes = await runCustomAgentChat({
           profile,
           session,
           ip,
@@ -557,6 +856,9 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
           history: req.body?.history,
           readOnly,
           catalog,
+          memories,
+          skills,
+          pendingApproval,
         });
         return res.json({
           reply:
@@ -569,27 +871,42 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
           providerMode: "custom",
           providerName: profile.name,
           endpointUrl: profile.resolvedChatUrl,
+          requiresApproval: customRes.requiresApproval || null,
           elapsedMs: Date.now() - startedAt,
           readOnly,
         });
       }
 
-      // Branch B: Default Gemini Interactions API
+      // Branch B: Default Gemini Interactions API (Agentic Loop + Skills)
       if (!isGeminiConfigured()) {
         return res.status(503).json({
           message:
-            "کلید GEMINI_API_KEY در تنظیمات سرور (Settings > Secrets) تعریف نشده است. می‌توانید آن را ثبت کنید یا از دکمه «مسیریابی و مدل AI» یک سرویس سفارشی (مثل Liara / OpenRouter / DeepSeek) انتخاب کنید.",
+            "کلید GEMINI_API_KEY در تنظیمات سرور (Settings > Secrets) تعریف نشده است. می‌توانید آن را ثبت کنید یا از دکمه «مسیریابی و مدل AI» یک سرویس سفارشی فعال کنید.",
         });
       }
 
       const geminiTools = toGeminiFunctionTools(catalog);
-      const systemInstruction = buildExecutiveSystemInstruction(session, readOnly, catalog.length, true);
+      const systemInstruction = buildExecutiveAgentSystemInstruction(
+        session,
+        readOnly,
+        catalog.length,
+        memories,
+        skills,
+        true
+      );
       const historyBlock = formatCompactHistory(req.body?.history);
-      const promptText = historyBlock
+      const promptText = pendingApproval
+        ? `[تایید مدیر کل]: مدیر دستور اجرایی قبلی (${pendingApproval.toolName}) با آرگومان زیر را تایید کرد. لطفاً آن را اجرا کن و نتیجه را گزارش بده:\n${JSON.stringify(
+            pendingApproval.args,
+            null,
+            2
+          )}`
+        : historyBlock
         ? `${historyBlock}\nپیام جدید مدیر ارشد:\n${message}`
         : message;
 
       const toolsUsed: ToolUsedItem[] = [];
+      let requiresApproval: { toolName: string; title: string; args: Record<string, any> } | null = null;
       const ai = getGeminiClient();
       const conversationSteps: any[] = [
         {
@@ -600,7 +917,7 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
 
       let finalReply = "";
 
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
         const interaction: any = await ai.interactions.create({
           model: GEMINI_MODEL_NAME,
           system_instruction: systemInstruction,
@@ -621,55 +938,181 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
 
         conversationSteps.push(...steps);
 
-        const resultSteps = await Promise.all(
-          functionCalls.map(async (call) => {
-            const rawArgs =
-              call.arguments && typeof call.arguments === "object"
-                ? call.arguments
-                : typeof call.arguments === "string"
-                ? (() => {
-                    try {
-                      return JSON.parse(call.arguments);
-                    } catch {
-                      return {};
-                    }
-                  })()
-                : {};
+        const resultSteps: any[] = [];
+        let breakLoop = false;
 
-            const execRes = await executeExecutiveMcpTool(call.name, rawArgs, {
-              username: session.username,
-              fullName: session.fullName || session.username,
-              ip,
-              readOnly,
-            });
+        for (const call of functionCalls) {
+          const rawArgs =
+            call.arguments && typeof call.arguments === "object"
+              ? call.arguments
+              : typeof call.arguments === "string"
+              ? (() => {
+                  try {
+                    return JSON.parse(call.arguments);
+                  } catch {
+                    return {};
+                  }
+                })()
+              : {};
 
+          if (call.name === "agent_remember_fact") {
+            const startMem = Date.now();
+            try {
+              await saveExecutiveMemory(
+                session.username,
+                rawArgs.memoryKey,
+                rawArgs.content,
+                rawArgs.category || "general",
+                4
+              );
+              toolsUsed.push({
+                name: "agent_remember_fact",
+                title: "ثبت خودکار حافظه",
+                scope: "admin:write",
+                isWrite: true,
+                status: "OK",
+                durationMs: Date.now() - startMem,
+                summary: `حافظه «${rawArgs.memoryKey}» با موفقیت ذخیره شد`,
+                args: rawArgs,
+              });
+              resultSteps.push({
+                type: "function_result" as const,
+                call_id: call.id,
+                name: call.name,
+                result: JSON.stringify({ success: true, message: "حافظه با موفقیت در سیستم ثبت شد." }),
+              });
+            } catch (err: any) {
+              toolsUsed.push({
+                name: "agent_remember_fact",
+                title: "ثبت خودکار حافظه",
+                scope: "admin:write",
+                isWrite: true,
+                status: "ERROR",
+                durationMs: Date.now() - startMem,
+                summary: err?.message || "خطا در ذخیره حافظه",
+                args: rawArgs,
+              });
+              resultSteps.push({
+                type: "function_result" as const,
+                call_id: call.id,
+                name: call.name,
+                result: JSON.stringify({ error: err?.message || "خطا در ثبت حافظه" }),
+              });
+            }
+            continue;
+          }
+
+          if (call.name === "agent_create_skill") {
+            const startSkl = Date.now();
+            try {
+              await saveExecutiveSkill(session.username, {
+                title: rawArgs.title,
+                description: rawArgs.description || "",
+                instructions: rawArgs.instructions,
+                category: rawArgs.category || "custom",
+                enabled: true,
+              });
+              toolsUsed.push({
+                name: "agent_create_skill",
+                title: "ساخت مهارت جدید",
+                scope: "admin:write",
+                isWrite: true,
+                status: "OK",
+                durationMs: Date.now() - startSkl,
+                summary: `مهارت تخصصی «${rawArgs.title}» اضافه شد`,
+                args: rawArgs,
+              });
+              resultSteps.push({
+                type: "function_result" as const,
+                call_id: call.id,
+                name: call.name,
+                result: JSON.stringify({ success: true, message: "مهارت جدید به فهرست مهارت‌های ایجنت اضافه شد." }),
+              });
+            } catch (err: any) {
+              toolsUsed.push({
+                name: "agent_create_skill",
+                title: "ساخت مهارت جدید",
+                scope: "admin:write",
+                isWrite: true,
+                status: "ERROR",
+                durationMs: Date.now() - startSkl,
+                summary: err?.message || "خطا در ساخت مهارت",
+                args: rawArgs,
+              });
+              resultSteps.push({
+                type: "function_result" as const,
+                call_id: call.id,
+                name: call.name,
+                result: JSON.stringify({ error: err?.message || "خطا در ساخت مهارت" }),
+              });
+            }
+            continue;
+          }
+
+          const targetTool = catalog.find((t) => t.name === call.name);
+          const isWrite = targetTool ? targetTool.isWrite : isWriteMcpTool({ name: call.name, scope: "" });
+
+          if (!readOnly && isWrite && !pendingApproval) {
+            requiresApproval = {
+              toolName: call.name,
+              title: targetTool?.title || call.name,
+              args: rawArgs,
+            };
             toolsUsed.push({
               name: call.name,
-              title: execRes.title,
-              scope: execRes.scope,
-              isWrite: execRes.isWrite,
-              status: execRes.status,
-              durationMs: execRes.durationMs,
-              summary: execRes.summary,
+              title: targetTool?.title || call.name,
+              scope: targetTool?.scope || "unknown",
+              isWrite: true,
+              status: "PENDING_APPROVAL",
+              durationMs: 0,
+              summary: "در انتظار تایید نهایی مدیر کل برای اجرای عملیات نوشتاری",
+              args: rawArgs,
             });
+            finalReply = `پیشنهاد اجرای عملیات «${targetTool?.title || call.name}» نیازمند تایید نهایی شماست. لطفا پس از بررسی مقادیر زیر، دکمه تایید یا رد را انتخاب کنید:\n\`\`\`json\n${JSON.stringify(
+              rawArgs,
+              null,
+              2
+            )}\n\`\`\``;
+            breakLoop = true;
+            break;
+          }
 
-            return {
-              type: "function_result" as const,
-              call_id: call.id,
-              name: call.name,
-              result: JSON.stringify(
-                execRes.ok ? execRes.data ?? { success: true } : { error: execRes.error || execRes.summary }
-              ),
-            };
-          })
-        );
+          const execRes = await executeExecutiveMcpTool(call.name, rawArgs, {
+            username: session.username,
+            fullName: session.fullName || session.username,
+            ip,
+            readOnly,
+          });
+
+          toolsUsed.push({
+            name: call.name,
+            title: execRes.title,
+            scope: execRes.scope,
+            isWrite: execRes.isWrite,
+            status: execRes.status,
+            durationMs: execRes.durationMs,
+            summary: execRes.summary,
+            args: rawArgs,
+          });
+
+          resultSteps.push({
+            type: "function_result" as const,
+            call_id: call.id,
+            name: call.name,
+            result: JSON.stringify(
+              execRes.ok ? execRes.data ?? { success: true } : { error: execRes.error || execRes.summary }
+            ),
+          });
+        }
+
+        if (breakLoop) break;
 
         conversationSteps.push(...resultSteps);
 
-        if (round === MAX_TOOL_ROUNDS - 1) {
+        if (round === MAX_AGENT_ROUNDS - 1) {
           const finalInteraction: any = await ai.interactions.create({
             model: GEMINI_MODEL_NAME,
-            system_instruction: `${systemInstruction}\nنتیجه ابزارها آماده است. اکنون فقط گزارش نهایی و خلاصه فارسی را ارائه بده و ابزار جدیدی صدا نزن.`,
+            system_instruction: `${systemInstruction}\nنتایج ابزارها کامل شد. لطفاً یک گزارش نهایی، دقیق و جامع به زبان فارسی تهیه کن.`,
             input: conversationSteps,
             store: false,
           } as any);
@@ -690,11 +1133,12 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
         model: GEMINI_MODEL_NAME,
         providerMode: "gemini",
         providerName: "Gemini (پیش‌فرض)",
+        requiresApproval: requiresApproval || null,
         elapsedMs: Date.now() - startedAt,
         readOnly,
       });
     } catch (err: any) {
-      console.error("Executive AI error:", err?.message || err);
+      console.error("Executive AI agent error:", err?.message || err);
       const parsed = parseProviderError(err);
       return res.status(parsed.status).json({ message: parsed.message });
     }
