@@ -1,4 +1,8 @@
 import { GoogleGenAI } from "@google/genai";
+import {
+  callOpenAiCompatibleChat,
+  getActiveCustomAiProfile,
+} from "./aiProviderService";
 
 const MODEL_NAME = "gemini-helium";
 
@@ -56,6 +60,44 @@ export interface SmartReplyInput {
 export const generateSmartAutoReply = async (
   input: SmartReplyInput
 ): Promise<string> => {
+  const customProfile = await getActiveCustomAiProfile().catch(() => null);
+  if (customProfile && customProfile.baseUrl && customProfile.model) {
+    const sysParts: string[] = [
+      input.systemPrompt?.trim() ||
+        "شما دستیار فروش هوشمند و محترمانه سامانه AutoLead (نمایندگی فروش خودرو) هستید. به زبان فارسی روان، دقیق، کوتاه و حرفه‌ای پاسخ دهید. فقط بر اساس اطلاعات موجودی و قیمت‌های ارائه‌شده صحبت کنید و اگر قیمتی موجود نیست از مشتری بخواهید شماره تماس خود را بگذارد یا با کارشناس فروش هماهنگ شود.",
+    ];
+    if (input.inventoryContext?.trim()) {
+      sysParts.push(`\n--- لیست موجودی و شرایط فروش فعلی ---\n${input.inventoryContext.trim()}`);
+    }
+    if (input.pricesContext?.trim()) {
+      sysParts.push(`\n--- آخرین قیمت‌های بازار خودرو ---\n${input.pricesContext.trim()}`);
+    }
+    const histText = (input.recentHistory || [])
+      .slice(-8)
+      .map((m) => `${m.direction === "in" ? "مشتری" : "پاسخگویی"}: ${m.text}`)
+      .join("\n");
+    const usrPrompt = [
+      `کانال ارتباطی: ${input.channel}`,
+      input.senderName ? `نام مخاطب: ${input.senderName}` : "",
+      histText ? `سابقه اخیر گفتگو:\n${histText}` : "",
+      `پیام جدید مشتری: ${input.userMessage}`,
+      "پاسخ مناسب و کوتاه فارسی بنویسید (بدون مارک‌داون سنگین):",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const res = await callOpenAiCompatibleChat(
+      { ...customProfile, supportsTools: false },
+      {
+        messages: [
+          { role: "system", content: sysParts.join("\n") },
+          { role: "user", content: usrPrompt },
+        ],
+      }
+    );
+    if (!res.content) throw new Error("پاسخ هوش مصنوعی سفارشی خالی بود.");
+    return res.content;
+  }
+
   const ai = getGeminiClient();
 
   const systemParts: string[] = [

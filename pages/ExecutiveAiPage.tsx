@@ -25,8 +25,10 @@ import {
     CalendarCheck2,
     TrendingUp,
     Loader2,
+    Route,
 } from 'lucide-react';
 import MarkdownRenderer from '../components/MarkdownRenderer';
+import AiProviderRoutingDrawer from '../components/AiProviderRoutingDrawer';
 import {
     getExecutiveAiStatus,
     getExecutiveAiTools,
@@ -173,6 +175,7 @@ const ExecutiveAiPage: React.FC<ExecutiveAiPageProps> = ({ loggedInUser }) => {
     const [status, setStatus] = useState<ExecutiveAiStatus | null>(null);
     const [statusError, setStatusError] = useState<string | null>(null);
     const [isToolsOpen, setIsToolsOpen] = useState(false);
+    const [isRoutingOpen, setIsRoutingOpen] = useState(false);
     const [toolsList, setToolsList] = useState<ExecutiveAiToolInfo[]>([]);
     const [toolsLoading, setToolsLoading] = useState(false);
     const [toolsSearch, setToolsSearch] = useState('');
@@ -191,21 +194,19 @@ const ExecutiveAiPage: React.FC<ExecutiveAiPageProps> = ({ loggedInUser }) => {
         }
     }, [messages, storageKey]);
 
-    useEffect(() => {
-        let mounted = true;
+    const refreshStatus = () => {
         getExecutiveAiStatus()
             .then((s) => {
-                if (mounted) {
-                    setStatus(s);
-                    setStatusError(null);
-                }
+                setStatus(s);
+                setStatusError(null);
             })
             .catch((err) => {
-                if (mounted) setStatusError(err?.message || 'خطا در بررسی وضعیت دستیار');
+                setStatusError(err?.message || 'خطا در بررسی وضعیت دستیار');
             });
-        return () => {
-            mounted = false;
-        };
+    };
+
+    useEffect(() => {
+        refreshStatus();
     }, []);
 
     useEffect(() => {
@@ -378,6 +379,22 @@ const ExecutiveAiPage: React.FC<ExecutiveAiPageProps> = ({ loggedInUser }) => {
 
                     <button
                         type="button"
+                        onClick={() => setIsRoutingOpen(true)}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors max-w-[190px]"
+                        title="تنظیم Custom URL، Route و مدل هوش مصنوعی"
+                    >
+                        <Route className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span className="truncate font-mono text-[11px]">
+                            {status
+                                ? status.providerMode === 'custom'
+                                    ? status.model
+                                    : 'Gemini'
+                                : 'مسیریابی AI'}
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={openToolsDrawer}
                         className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors"
                     >
@@ -403,14 +420,23 @@ const ExecutiveAiPage: React.FC<ExecutiveAiPageProps> = ({ loggedInUser }) => {
                 </div>
             </header>
 
-            {/* Server Configuration Warning (never asks for key in UI) */}
+            {/* Server Configuration Warning */}
             {(status && !status.configured) || statusError ? (
-                <div className="shrink-0 mx-3 sm:mx-6 mt-3 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-200 text-xs flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div className="leading-relaxed">
-                        {statusError ||
-                            'کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور (Settings > Secrets) تعریف نشده است. پس از ثبت آن در سرور، دستیار بلافاصله فعال می‌شود.'}
+                <div className="shrink-0 mx-3 sm:mx-6 mt-3 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <div className="leading-relaxed">
+                            {statusError ||
+                                'کلید سرویس پیش‌فرض (GEMINI_API_KEY) تنظیم نشده است. می‌توانید آن را در Secrets سرور ثبت کنید یا یک Custom URL / Route (مثل Liara AI) فعال کنید.'}
+                        </div>
                     </div>
+                    <button
+                        type="button"
+                        onClick={() => setIsRoutingOpen(true)}
+                        className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors"
+                    >
+                        تنظیم Custom URL / Route
+                    </button>
                 </div>
             ) : null}
 
@@ -738,6 +764,13 @@ const ExecutiveAiPage: React.FC<ExecutiveAiPageProps> = ({ loggedInUser }) => {
                     </div>
                 </div>
             )}
+
+            {/* Custom AI Provider URL & Route Configuration Drawer */}
+            <AiProviderRoutingDrawer
+                isOpen={isRoutingOpen}
+                onClose={() => setIsRoutingOpen(false)}
+                onStateChanged={() => refreshStatus()}
+            />
         </div>
     );
 };

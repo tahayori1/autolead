@@ -6,8 +6,23 @@ import {
   getExecutiveMcpToolsCatalog,
   type ExecutiveMcpToolCatalogItem,
 } from "./mcpServer";
+import {
+  callOpenAiCompatibleChat,
+  createAiProviderProfile,
+  deleteAiProviderProfile,
+  fetchCustomProviderModels,
+  getActiveCustomAiProfile,
+  getAiProviderState,
+  resolveProfileForTesting,
+  setActiveAiProvider,
+  testCustomProviderConnection,
+  updateAiProviderProfile,
+  type OpenAiChatMessage,
+  type OpenAiToolDef,
+  type ResolvedCustomAiProfile,
+} from "./aiProviderService";
 
-const MODEL_NAME = "gemini-helium";
+const GEMINI_MODEL_NAME = "gemini-helium";
 const MAX_TOOL_ROUNDS = 6;
 
 const getRequestIp = (req: express.Request): string => {
@@ -94,6 +109,27 @@ const toGeminiFunctionTools = (catalog: ExecutiveMcpToolCatalogItem[]) =>
     };
   });
 
+const toOpenAiFunctionTools = (catalog: ExecutiveMcpToolCatalogItem[]): OpenAiToolDef[] =>
+  catalog.map((t) => {
+    const cleanParams = sanitizeJsonSchemaNode(
+      t.inputSchema && typeof t.inputSchema === "object"
+        ? t.inputSchema
+        : { type: "object", properties: {} }
+    );
+    if (!cleanParams.type) cleanParams.type = "object";
+    if (cleanParams.type === "object" && !cleanParams.properties) {
+      cleanParams.properties = {};
+    }
+    return {
+      type: "function",
+      function: {
+        name: t.name,
+        description: `${t.description}${t.isWrite ? " [تغییر/اجرا]" : " [گزارش]"}`.slice(0, 360),
+        parameters: cleanParams,
+      },
+    };
+  });
+
 const formatTehranNow = (): { iso: string; persian: string } => {
   const now = new Date();
   const iso = new Intl.DateTimeFormat("en-CA", {
@@ -117,20 +153,23 @@ const formatTehranNow = (): { iso: string; persian: string } => {
 const buildExecutiveSystemInstruction = (
   session: SessionPayload,
   readOnly: boolean,
-  totalTools: number
+  totalTools: number,
+  toolsEnabled = true
 ): string => {
   const { iso, persian } = formatTehranNow();
   return [
     `شما «دستیار هوشمند مدیر ارشد» در سامانه جامع نمایندگی خودرو AutoLead (حسینی خودرو) هستید.`,
     `نام کاربر فعلی: ${session.fullName || session.username} (مدیر کل با دسترسی کامل).`,
     `تاریخ و ساعت فعلی (تهران): ${persian} — تاریخ میلادی: ${iso}.`,
-    `تعداد ابزارهای متصل به سازمان: ${totalTools} ابزار واقعی MCP در تمام بخش‌های سیستم (موجودی، قیمت روز، کاتالوگ، CRM و تماس‌های VoIP، سفارشات فروش، ورود و خروج و تحویل خودرو، قرارداد و لیزینگ، منابع انسانی و مرخصی/اضافه‌کار/مساعده، قرعه‌کشی و نوبت‌دهی کانتر حضوری، آمار ۳۶۰ درجه عملکرد و سودآوری پرسنل، انبارداری و نمایشگاه همکار، وردپرس و وبلاگ، پیام‌رسان یکپارچه تلگرام/بله/واتساپ/چت سایت، تبلیغات و پیامک، کمیسیون و پاداش).`,
+    toolsEnabled
+      ? `تعداد ابزارهای متصل به سازمان: ${totalTools} ابزار واقعی MCP در تمام بخش‌های سیستم (موجودی، قیمت روز، کاتالوگ، CRM و تماس‌های VoIP، سفارشات فروش، ورود و خروج و تحویل خودرو، قرارداد و لیزینگ، منابع انسانی و مرخصی/اضافه‌کار/مساعده، قرعه‌کشی و نوبت‌دهی کانتر حضوری، آمار ۳۶۰ درجه عملکرد و سودآوری پرسنل، انبارداری و نمایشگاه همکار، وردپرس و وبلاگ، پیام‌رسان یکپارچه تلگرام/بله/واتساپ/چت سایت، تبلیغات و پیامک، کمیسیون و پاداش).`
+      : `توجه: در این پروفایل مدل، اجرای ابزارها (Tool Calling) غیرفعال است و صرفاً به صورت متنی و تحلیلی پاسخ می‌دهید.`,
     readOnly
       ? `حالت فعلی: «فقط گزارش‌گیری و تحلیل (Read-Only)». هیچ تغییری در پایگاه‌داده ثبت نکن و اگر کاربر درخواست تغییر یا اجرای عملیات کرد، صریح بگو ابتدا حالت «اجرای کامل دستورات» را فعال کند.`
       : `حالت فعلی: «اجرای کامل دستورات». مجاز هستی هم گزارش بگیری و هم درخواست‌های اجرایی مدیر را با ابزارهای واقعی اجرا کنی. برای عملیات حساس مثل حذف کامل یا ارسال انبوه به همه مشتریان، تنها در صورتی که مدیر صراحتاً نام/جزئیات را گفته باشد اجرا کن و در غیر این صورت کوتاه تایید بگیر.`,
     `اصول پاسخ‌دهی:`,
     `1. همیشه به زبان فارسی روان، دقیق، مدیریتی و مختصر پاسخ بده.`,
-    `2. پیش از ارائه هر عدد، نام، موجودی، قیمت، آمار فروش یا وضعیت پرسنل، حتماً ابزار مرتبط را صدا بزن. هیچ‌گاه عدد یا رکوردی از خودت نساز.`,
+    `2. پیش از ارائه هر عدد، نام، موجودی، قیمت، آمار فروش یا وضعیت پرسنل، حتماً ابزار مرتبط را صدا بزن (در صورت فعال بودن ابزارها). هیچ‌گاه عدد یا رکوردی از خودت نساز.`,
     `3. اگر داده‌ای در ابزارها پیدا نشد یا خطایی رخ داد، شفاف و دقیق گزارش بده.`,
     `4. برای گزارش‌های مقایسه‌ای یا چندردیفی از جدول Markdown مرتب، تیترهای کوتاه و بولت استفاده کن. در پایان گزارش‌های مدیریتی ۱ تا ۲ پیشنهاد اجرایی کوتاه ارائه بده.`,
     `5. هرگز رمز عبور، توکن یا کلید امنیتی را در پاسخ نشان نده.`,
@@ -176,16 +215,28 @@ const parseProviderError = (err: any): { status: number; message: string } => {
     return {
       status: 503,
       message:
-        "کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور (Settings > Secrets) تنظیم نشده است.",
+        "کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور (Settings > Secrets) تنظیم نشده است. می‌توانید همچنین یک Custom URL / Route در تنظیمات مسیریابی AI تعریف کنید.",
     };
   }
-  if (lower.includes("api key") && (lower.includes("invalid") || lower.includes("not valid") || lower.includes("permission"))) {
+  if (
+    lower.includes("احراز هویت") ||
+    (lower.includes("api key") &&
+      (lower.includes("invalid") || lower.includes("not valid") || lower.includes("permission")))
+  ) {
     return {
       status: 502,
-      message: "کلید GEMINI_API_KEY نامعتبر است یا دسترسی لازم را ندارد.",
+      message: raw.includes("احراز هویت")
+        ? raw
+        : "کلید API نامعتبر است یا دسترسی لازم را ندارد.",
     };
   }
-  if (err?.status === 429 || lower.includes("quota") || lower.includes("rate limit") || lower.includes("resource_exhausted")) {
+  if (
+    err?.status === 429 ||
+    lower.includes("429") ||
+    lower.includes("quota") ||
+    lower.includes("rate limit") ||
+    lower.includes("resource_exhausted")
+  ) {
     return {
       status: 429,
       message: "سقف درخواست سرویس هوش مصنوعی موقتاً تکمیل شده است. لطفاً چند لحظه دیگر دوباره تلاش کنید.",
@@ -193,21 +244,168 @@ const parseProviderError = (err: any): { status: number; message: string } => {
   }
   return {
     status: 502,
-    message: `خطا در ارتباط با سرویس هوش مصنوعی: ${raw.slice(0, 260)}`,
+    message: raw.startsWith("خطا") || raw.startsWith("مسیر") || raw.startsWith("عدم") || raw.startsWith("زمان")
+      ? raw
+      : `خطا در ارتباط با سرویس هوش مصنوعی: ${raw.slice(0, 260)}`,
   };
 };
 
-export const mountExecutiveAiRoutes = (app: express.Express): void => {
-  app.get("/api/ai-executive/status", requireExecutiveSession, (_req, res) => {
-    const allTools = getExecutiveMcpToolsCatalog({ readOnly: false });
-    const readTools = allTools.filter((t) => !t.isWrite).length;
-    res.json({
-      configured: isGeminiConfigured(),
-      model: MODEL_NAME,
-      totalTools: allTools.length,
-      readTools,
-      writeTools: allTools.length - readTools,
+interface ToolUsedItem {
+  name: string;
+  title: string;
+  scope: string;
+  isWrite: boolean;
+  status: "OK" | "ERROR" | "DENIED";
+  durationMs: number;
+  summary: string;
+}
+
+const runCustomProviderChat = async (params: {
+  profile: ResolvedCustomAiProfile;
+  session: SessionPayload;
+  ip: string;
+  message: string;
+  history: unknown;
+  readOnly: boolean;
+  catalog: ExecutiveMcpToolCatalogItem[];
+}): Promise<{ reply: string; toolsUsed: ToolUsedItem[]; modelUsed: string }> => {
+  const { profile, session, ip, message, history, readOnly, catalog } = params;
+  const openAiTools = profile.supportsTools ? toOpenAiFunctionTools(catalog) : [];
+  const systemInstruction = buildExecutiveSystemInstruction(
+    session,
+    readOnly,
+    catalog.length,
+    profile.supportsTools
+  );
+
+  const messages: OpenAiChatMessage[] = [{ role: "system", content: systemInstruction }];
+  if (Array.isArray(history)) {
+    for (const h of history.slice(-10)) {
+      const role = h?.role === "assistant" ? "assistant" : "user";
+      const text = String(h?.text || "").trim().slice(0, 1800);
+      if (text) messages.push({ role, content: text });
+    }
+  }
+  messages.push({ role: "user", content: message });
+
+  const toolsUsed: ToolUsedItem[] = [];
+  let finalReply = "";
+  let modelUsed = profile.model;
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const res = await callOpenAiCompatibleChat(profile, {
+      messages,
+      tools: openAiTools,
     });
+    if (res.modelUsed) modelUsed = res.modelUsed;
+
+    if (!res.toolCalls.length) {
+      finalReply = res.content;
+      break;
+    }
+
+    messages.push({
+      role: "assistant",
+      content: res.content || null,
+      tool_calls: res.toolCalls,
+    });
+
+    const toolMessages = await Promise.all(
+      res.toolCalls.map(async (tc) => {
+        let parsedArgs: Record<string, any> = {};
+        try {
+          parsedArgs = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
+        } catch {
+          parsedArgs = {};
+        }
+        const execRes = await executeExecutiveMcpTool(tc.function.name, parsedArgs, {
+          username: session.username,
+          fullName: session.fullName || session.username,
+          ip,
+          readOnly,
+        });
+        toolsUsed.push({
+          name: tc.function.name,
+          title: execRes.title,
+          scope: execRes.scope,
+          isWrite: execRes.isWrite,
+          status: execRes.status,
+          durationMs: execRes.durationMs,
+          summary: execRes.summary,
+        });
+        return {
+          role: "tool" as const,
+          tool_call_id: tc.id,
+          name: tc.function.name,
+          content: JSON.stringify(
+            execRes.ok ? execRes.data ?? { success: true } : { error: execRes.error || execRes.summary }
+          ),
+        };
+      })
+    );
+
+    messages.push(...toolMessages);
+
+    if (round === MAX_TOOL_ROUNDS - 1) {
+      const synthRes = await callOpenAiCompatibleChat(
+        { ...profile, supportsTools: false },
+        {
+          messages: [
+            ...messages,
+            {
+              role: "user",
+              content: "نتیجه ابزارها آماده است. اکنون فقط گزارش نهایی فارسی را خلاصه و مرتب ارائه بده.",
+            },
+          ],
+        }
+      );
+      finalReply = synthRes.content;
+    }
+  }
+
+  return { reply: finalReply, toolsUsed, modelUsed };
+};
+
+export const mountExecutiveAiRoutes = (app: express.Express): void => {
+  // Status reflecting currently active provider (Gemini or Custom URL/Route)
+  app.get("/api/ai-executive/status", requireExecutiveSession, async (_req, res) => {
+    try {
+      const allTools = getExecutiveMcpToolsCatalog({ readOnly: false });
+      const readTools = allTools.filter((t) => !t.isWrite).length;
+      const state = await getAiProviderState();
+      const activeProfile =
+        state.activeMode === "custom" ? await getActiveCustomAiProfile() : null;
+
+      if (state.activeMode === "custom" && activeProfile) {
+        return res.json({
+          configured: Boolean(activeProfile.baseUrl && activeProfile.model),
+          model: activeProfile.model,
+          providerMode: "custom",
+          providerName: activeProfile.name,
+          activeProfileId: activeProfile.id,
+          resolvedChatUrl: activeProfile.resolvedChatUrl,
+          supportsTools: activeProfile.supportsTools,
+          totalTools: allTools.length,
+          readTools,
+          writeTools: allTools.length - readTools,
+        });
+      }
+
+      return res.json({
+        configured: isGeminiConfigured(),
+        model: GEMINI_MODEL_NAME,
+        providerMode: "gemini",
+        providerName: "Gemini (پیش‌فرض)",
+        activeProfileId: null,
+        resolvedChatUrl: "Gemini Interactions API",
+        supportsTools: true,
+        totalTools: allTools.length,
+        readTools,
+        writeTools: allTools.length - readTools,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "خطا در بررسی وضعیت دستیار" });
+    }
   });
 
   app.get("/api/ai-executive/tools", requireExecutiveSession, (_req, res) => {
@@ -224,12 +422,107 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
     });
   });
 
+  // Custom AI Provider & Routes Management (GM-Only, secrets never returned raw)
+  app.get("/api/ai-executive/providers", requireExecutiveSession, async (_req, res) => {
+    try {
+      const state = await getAiProviderState();
+      res.json(state);
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "خطا در دریافت تنظیمات سرویس‌های هوش مصنوعی." });
+    }
+  });
+
+  app.put("/api/ai-executive/providers/active", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const mode = req.body?.activeMode === "custom" ? "custom" : "gemini";
+      const activeProfileId = req.body?.activeProfileId ? String(req.body.activeProfileId) : null;
+      const state = await setActiveAiProvider(
+        mode,
+        activeProfileId,
+        session.fullName || session.username
+      );
+      res.json(state);
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در تغییر سرویس هوش مصنوعی فعال." });
+    }
+  });
+
+  app.post("/api/ai-executive/providers", requireExecutiveSession, async (req, res) => {
+    try {
+      const session: SessionPayload = (req as any).session;
+      const profile = await createAiProviderProfile(
+        req.body || {},
+        Boolean(req.body?.setAsActive),
+        session.fullName || session.username
+      );
+      const state = await getAiProviderState();
+      res.status(201).json({ profile, state });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در ذخیره پروفایل سفارشی." });
+    }
+  });
+
+  app.put("/api/ai-executive/providers/:id", requireExecutiveSession, async (req, res) => {
+    try {
+      const profile = await updateAiProviderProfile(String(req.params.id || ""), req.body || {});
+      const state = await getAiProviderState();
+      res.json({ profile, state });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در ویرایش پروفایل سفارشی." });
+    }
+  });
+
+  app.delete("/api/ai-executive/providers/:id", requireExecutiveSession, async (req, res) => {
+    try {
+      await deleteAiProviderProfile(String(req.params.id || ""));
+      const state = await getAiProviderState();
+      res.json({ success: true, state });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.message || "خطا در حذف پروفایل سفارشی." });
+    }
+  });
+
+  app.post("/api/ai-executive/providers/test", requireExecutiveSession, async (req, res) => {
+    try {
+      const draft = await resolveProfileForTesting(req.body || {});
+      const result = await testCustomProviderConnection(draft);
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({
+        ok: false,
+        latencyMs: 0,
+        endpointUrl: "",
+        model: String(req.body?.model || ""),
+        error: err?.message || "خطا در تست اتصال",
+      });
+    }
+  });
+
+  app.post("/api/ai-executive/providers/models", requireExecutiveSession, async (req, res) => {
+    try {
+      const draft = await resolveProfileForTesting(req.body || {});
+      const result = await fetchCustomProviderModels(draft);
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({
+        ok: false,
+        endpointUrl: "",
+        models: [],
+        error: err?.message || "خطا در دریافت لیست مدل‌ها",
+      });
+    }
+  });
+
+  // Executive AI Chat (supports BOTH Gemini default AND Custom OpenAI-Compatible URL/Routes)
   app.post("/api/ai-executive/chat", requireExecutiveSession, async (req, res) => {
     const startedAt = Date.now();
     const session: SessionPayload = (req as any).session;
     const ip = getRequestIp(req);
     const message = String(req.body?.message || "").trim();
     const readOnly = Boolean(req.body?.readOnly);
+    const overrideMode = req.body?.providerMode as "gemini" | "custom" | undefined;
+    const overrideProfileId = req.body?.profileId ? String(req.body.profileId) : null;
 
     if (!message) {
       return res.status(400).json({ message: "متن پیام نمی‌تواند خالی باشد." });
@@ -237,32 +530,66 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
     if (message.length > 4000) {
       return res.status(400).json({ message: "طول پیام نباید بیشتر از ۴۰۰۰ کاراکتر باشد." });
     }
-    if (!isGeminiConfigured()) {
-      return res.status(503).json({
-        message:
-          "کلید سرویس هوش مصنوعی (GEMINI_API_KEY) در تنظیمات سرور (Settings > Secrets) تعریف نشده است.",
-      });
-    }
 
     const catalog = getExecutiveMcpToolsCatalog({ readOnly });
-    const geminiTools = toGeminiFunctionTools(catalog);
-    const systemInstruction = buildExecutiveSystemInstruction(session, readOnly, catalog.length);
-    const historyBlock = formatCompactHistory(req.body?.history);
-    const promptText = historyBlock
-      ? `${historyBlock}\nپیام جدید مدیر ارشد:\n${message}`
-      : message;
-
-    const toolsUsed: Array<{
-      name: string;
-      title: string;
-      scope: string;
-      isWrite: boolean;
-      status: "OK" | "ERROR" | "DENIED";
-      durationMs: number;
-      summary: string;
-    }> = [];
 
     try {
+      const state = await getAiProviderState();
+      const effectiveMode =
+        overrideMode === "gemini" || overrideMode === "custom"
+          ? overrideMode
+          : state.activeMode;
+
+      // Branch A: Custom OpenAI-Compatible URL / Route
+      if (effectiveMode === "custom") {
+        const profile = await getActiveCustomAiProfile(overrideProfileId);
+        if (!profile || !profile.baseUrl || !profile.model) {
+          return res.status(503).json({
+            message:
+              "پروفایل هوش مصنوعی سفارشی فعال نشده یا ناقص است. از دکمه «مسیریابی و مدل AI» آدرس و مدل را تنظیم کنید.",
+          });
+        }
+        const customRes = await runCustomProviderChat({
+          profile,
+          session,
+          ip,
+          message,
+          history: req.body?.history,
+          readOnly,
+          catalog,
+        });
+        return res.json({
+          reply:
+            customRes.reply ||
+            (customRes.toolsUsed.length > 0
+              ? "ابزارهای مرتبط اجرا شدند، اما پاسخ متنی نهایی دریافت نشد."
+              : "پاسخ متنی از سرویس سفارشی دریافت نشد."),
+          toolsUsed: customRes.toolsUsed,
+          model: customRes.modelUsed || profile.model,
+          providerMode: "custom",
+          providerName: profile.name,
+          endpointUrl: profile.resolvedChatUrl,
+          elapsedMs: Date.now() - startedAt,
+          readOnly,
+        });
+      }
+
+      // Branch B: Default Gemini Interactions API
+      if (!isGeminiConfigured()) {
+        return res.status(503).json({
+          message:
+            "کلید GEMINI_API_KEY در تنظیمات سرور (Settings > Secrets) تعریف نشده است. می‌توانید آن را ثبت کنید یا از دکمه «مسیریابی و مدل AI» یک سرویس سفارشی (مثل Liara / OpenRouter / DeepSeek) انتخاب کنید.",
+        });
+      }
+
+      const geminiTools = toGeminiFunctionTools(catalog);
+      const systemInstruction = buildExecutiveSystemInstruction(session, readOnly, catalog.length, true);
+      const historyBlock = formatCompactHistory(req.body?.history);
+      const promptText = historyBlock
+        ? `${historyBlock}\nپیام جدید مدیر ارشد:\n${message}`
+        : message;
+
+      const toolsUsed: ToolUsedItem[] = [];
       const ai = getGeminiClient();
       const conversationSteps: any[] = [
         {
@@ -275,7 +602,7 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
 
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const interaction: any = await ai.interactions.create({
-          model: MODEL_NAME,
+          model: GEMINI_MODEL_NAME,
           system_instruction: systemInstruction,
           input: conversationSteps,
           tools: geminiTools,
@@ -292,7 +619,6 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
           break;
         }
 
-        // Preserve exact model steps (thoughts, tool calls) before appending results
         conversationSteps.push(...steps);
 
         const resultSteps = await Promise.all(
@@ -340,10 +666,9 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
 
         conversationSteps.push(...resultSteps);
 
-        // If the last round executed tools, force one quick final synthesis reply
         if (round === MAX_TOOL_ROUNDS - 1) {
           const finalInteraction: any = await ai.interactions.create({
-            model: MODEL_NAME,
+            model: GEMINI_MODEL_NAME,
             system_instruction: `${systemInstruction}\nنتیجه ابزارها آماده است. اکنون فقط گزارش نهایی و خلاصه فارسی را ارائه بده و ابزار جدیدی صدا نزن.`,
             input: conversationSteps,
             store: false,
@@ -362,7 +687,9 @@ export const mountExecutiveAiRoutes = (app: express.Express): void => {
       return res.json({
         reply: finalReply,
         toolsUsed,
-        model: MODEL_NAME,
+        model: GEMINI_MODEL_NAME,
+        providerMode: "gemini",
+        providerName: "Gemini (پیش‌فرض)",
         elapsedMs: Date.now() - startedAt,
         readOnly,
       });
