@@ -480,8 +480,48 @@ export const ensureAllMysqlTables = async () => {
   } catch (err: any) {
     console.warn("Report indexes skip:", err?.code || err?.message);
   }
+  try {
+    await ensureMeetingsSchema(db);
+  } catch (err: any) {
+    console.warn("Meetings schema ensure skip:", err?.code || err?.message);
+  }
   legacyAuditEnsured = true;
   return res;
+};
+
+export const ensureMeetingsSchema = async (db: Pool): Promise<void> => {
+  const actualTable = await resolveActualTableName(db, "meetings");
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS \`${actualTable}\` (
+      \`id\` INT NOT NULL AUTO_INCREMENT,
+      \`title\` VARCHAR(255) NOT NULL,
+      \`date\` VARCHAR(100) NOT NULL,
+      \`attendees\` TEXT NULL,
+      \`decisions\` TEXT NULL,
+      \`category\` VARCHAR(100) DEFAULT 'عمومی',
+      \`is_private\` TINYINT DEFAULT 0,
+      \`allowed_usernames\` TEXT NULL,
+      \`created_by\` VARCHAR(120) NULL,
+      \`created_by_name\` VARCHAR(255) NULL,
+      \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (\`id\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  const colsToEnsure = [
+    ["category", "VARCHAR(100) DEFAULT 'عمومی'"],
+    ["is_private", "TINYINT DEFAULT 0"],
+    ["allowed_usernames", "TEXT NULL"],
+    ["created_by", "VARCHAR(120) NULL"],
+    ["created_by_name", "VARCHAR(255) NULL"],
+  ];
+  for (const [col, def] of colsToEnsure) {
+    try {
+      await db.query(`ALTER TABLE \`${actualTable}\` ADD COLUMN \`${col}\` ${def}`);
+    } catch {
+      // Ignore duplicate column
+    }
+  }
 };
 
 const CONDITIONS_EXTRA_COLUMN_DEFS: ReadonlyArray<[string, string]> = [
@@ -3781,6 +3821,7 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     asyncHandler(async (req, res) => {
       const db = getPool();
+      await ensureMeetingsSchema(db);
       const actualTable = await resolveActualTableName(db, meetingsTable);
       const session: SessionPayload = (req as any).session;
       const [rows] = await db.query<RowDataPacket[]>(
@@ -3821,6 +3862,7 @@ export const createMysqlApiRouter = (): express.Router => {
     requireAuth,
     asyncHandler(async (req, res) => {
       const db = getPool();
+      await ensureMeetingsSchema(db);
       const actualTable = await resolveActualTableName(db, meetingsTable);
       const session: SessionPayload = (req as any).session;
       const body = {
@@ -3854,6 +3896,7 @@ export const createMysqlApiRouter = (): express.Router => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه صورت‌جلسه الزامی است." });
       const db = getPool();
+      await ensureMeetingsSchema(db);
       const actualTable = await resolveActualTableName(db, meetingsTable);
       const session: SessionPayload = (req as any).session;
       const isAdminOrGm = Boolean(session.isAdmin) || session.permissionLevel === 0 || session.permissionLevel >= 10;
@@ -3886,6 +3929,7 @@ export const createMysqlApiRouter = (): express.Router => {
       const id = parseIdParam(req);
       if (!id) return res.status(400).json({ message: "شناسه صورت‌جلسه الزامی است." });
       const db = getPool();
+      await ensureMeetingsSchema(db);
       const actualTable = await resolveActualTableName(db, meetingsTable);
       const session: SessionPayload = (req as any).session;
       const isAdminOrGm = Boolean(session.isAdmin) || session.permissionLevel === 0 || session.permissionLevel >= 10;

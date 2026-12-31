@@ -1644,14 +1644,38 @@ export const buildExtendedMcpTools = (): ExtendedMcpToolDef[] => [
       },
     },
     execute: async (args, auth) => {
+      const db = getPool();
+      const actualTable = await resolveActualTableName(db, "meetings");
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS \`${actualTable}\` (
+          \`id\` INT NOT NULL AUTO_INCREMENT,
+          \`title\` VARCHAR(255) NOT NULL,
+          \`date\` VARCHAR(100) NOT NULL,
+          \`attendees\` TEXT NULL,
+          \`decisions\` TEXT NULL,
+          \`category\` VARCHAR(100) DEFAULT 'عمومی',
+          \`is_private\` TINYINT DEFAULT 0,
+          \`allowed_usernames\` TEXT NULL,
+          \`created_by\` VARCHAR(120) NULL,
+          \`created_by_name\` VARCHAR(255) NULL,
+          \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          PRIMARY KEY (\`id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
       const { row } = await insertRow(
-        "meetings",
-        ["title", "date", "attendees", "decisions"],
+        actualTable,
+        ["title", "date", "attendees", "decisions", "category", "is_private", "allowed_usernames", "created_by", "created_by_name"],
         {
           title: String(args.title).trim(),
           date: String(args.date).trim(),
           attendees: String(args.attendees || "").trim(),
           decisions: String(args.decisions).trim(),
+          category: String(args.category || "عمومی").trim(),
+          is_private: args.isPrivate || args.is_private ? 1 : 0,
+          allowed_usernames: String(args.allowedUsernames || args.allowed_usernames || "").trim(),
+          created_by: auth.username,
+          created_by_name: auth.fullName || auth.username,
         },
         toSession(auth)
       );
