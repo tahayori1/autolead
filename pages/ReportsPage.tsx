@@ -43,6 +43,7 @@ import CustomerCallAnalyticsPanel from '../components/CustomerCallAnalyticsPanel
 import CustomerSurveyReportPanel from '../components/CustomerSurveyReportPanel';
 import UnansweredCallsReportPanel from '../components/UnansweredCallsReportPanel';
 import ComplaintsSlaReportPanel from '../components/ComplaintsSlaReportPanel';
+import NavatelRecordingsPanel from '../components/NavatelRecordingsPanel';
 import LeadDetailHistoryModal from '../components/LeadHistoryModal';
 import {
     CrmDatePreset,
@@ -83,7 +84,7 @@ import {
     Copy, Check, FileText, Layers, Award, BarChart3, HelpCircle,
     PhoneCall, CheckCircle2, Flame, Share2, FileSpreadsheet, Phone, PhoneMissed,
     Trophy, Search, ArrowUpRight, ArrowDownLeft, Clock,
-    Loader2, RefreshCw, Download, Headphones, Hourglass, Eye, ClipboardCheck,
+    Loader2, RefreshCw, Download, Headphones, Hourglass, Eye, ClipboardCheck, AudioLines,
     MessageSquareWarning, Database, Zap, Trash2
 } from 'lucide-react';
 
@@ -174,7 +175,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
     const [lastDeltaInfo, setLastDeltaInfo] = useState<string | null>(null);
 
     // Sub-tab selection and notifications
-    const [activeSubTab, setActiveSubTab] = useState<'kpis' | 'analytics' | 'meetings' | 'callLogs' | 'missedCalls' | 'voipAnalytics' | 'surveyReport' | 'complaintsSla' | 'staffPerformance' | 'operatorScores'>('kpis');
+    const [activeSubTab, setActiveSubTab] = useState<'kpis' | 'analytics' | 'meetings' | 'callLogs' | 'missedCalls' | 'voipAnalytics' | 'recordings' | 'surveyReport' | 'complaintsSla' | 'staffPerformance' | 'operatorScores'>('kpis');
 
     // VoIP Analytics date filter state (for CustomerCallAnalyticsPanel)
     const [voipDatePreset, setVoipDatePreset] = useState<CrmDatePreset>('all');
@@ -1647,6 +1648,17 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                         تحلیل مکالمات مشتریان (VoIP)
                     </button>
                     <button
+                        onClick={() => setActiveSubTab('recordings')}
+                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                            activeSubTab === 'recordings'
+                            ? 'bg-sky-600 text-white shadow-md'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                        }`}
+                    >
+                        <AudioLines className="w-4 h-4" />
+                        ضبط و تحلیل مکالمات
+                    </button>
+                    <button
                         onClick={() => setActiveSubTab('surveyReport')}
                         className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
                             activeSubTab === 'surveyReport'
@@ -1776,6 +1788,11 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
                 <OperatorCallScoresPage />
             )}
 
+            {/* Dedicated Navatel Call Recordings, Local/API STT & AI Analysis Tab */}
+            {activeSubTab === 'recordings' && (
+                <NavatelRecordingsPanel onNotify={showToast} />
+            )}
+
             {/* Dedicated VoIP Customer Call Analytics Tab (Moved from CRM) */}
             {activeSubTab === 'voipAnalytics' && (
                 <div className="space-y-4">
@@ -1839,7 +1856,7 @@ const ReportsPage: React.FC<ReportsPageProps> = ({ loggedInUser = null }) => {
             )}
 
             {/* Global Date Filters Card (shown for general KPIs, analytics, meetings, callLogs) */}
-            {activeSubTab !== 'staffPerformance' && activeSubTab !== 'operatorScores' && activeSubTab !== 'voipAnalytics' && activeSubTab !== 'complaintsSla' && (
+            {activeSubTab !== 'staffPerformance' && activeSubTab !== 'operatorScores' && activeSubTab !== 'voipAnalytics' && activeSubTab !== 'recordings' && activeSubTab !== 'complaintsSla' && (
 
             <motion.div 
                 initial={{ opacity: 0, y: -10 }}

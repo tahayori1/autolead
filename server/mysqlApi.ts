@@ -2313,44 +2313,71 @@ export const createMysqlApiRouter = (): express.Router => {
     })
   );
 
-  router.get(
-    "/MyProfile",
-    requireAuth,
-    asyncHandler(async (req, res) => {
-      const session: SessionPayload = (req as any).session;
-      const db = getPool();
-      const [rows] = await db.execute<RowDataPacket[]>(
-        "SELECT id, username, full_name, permission_level, isAdmin, mobile, email, mbti, description, last_login, birth_date FROM users_auth WHERE id = ? LIMIT 1",
-        [session.id]
-      );
-      const user = rows[0];
-      if (!user) return res.json({});
-      const permProfile = await loadUserPermissionProfile(
-        String(user.username),
-        isFullAccessUserRow(user),
-        Number(user.permission_level ?? 1)
-      );
-      res.json({
-        ...user,
-        isAdmin: permProfile.isFullAccess ? 1 : Number(user.isAdmin || 0),
-        roleId: permProfile.roleId,
-        roleTitle: permProfile.roleTitle,
-        userLevel: permProfile.userLevel,
-        permissions: permProfile.permissions,
-      });
-    })
-  );
+  const isAdminOrGmSession = (session: SessionPayload): boolean =>
+    Boolean(session.isAdmin || session.permissionLevel === 0 || session.permissionLevel >= 10);
 
-  router.put(
-    "/MyProfile",
-    requireAuth,
-    asyncHandler(async (req, res) => {
-      const session: SessionPayload = (req as any).session;
-      const safeCols = ["full_name", "mobile", "email", "mbti", "description", "birth_date"] as const;
-      await updateRowById("users_auth", "id", session.id, safeCols, req.body, session);
-      res.json({ success: true });
-    })
-  );
+  const loadMyProfileHandler = asyncHandler(async (req, res) => {
+    const session: SessionPayload = (req as any).session;
+    const rawId = req.body?.id ?? req.query?.id;
+    let targetId = session.id;
+    if (rawId !== undefined && rawId !== null && String(rawId).trim() !== "") {
+      const parsedId = Number(rawId);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        return res.status(400).json({ error: "شناسه کاربر نامعتبر است." });
+      }
+      if (parsedId !== session.id && !isAdminOrGmSession(session)) {
+        return res.status(403).json({ error: "دسترسی به پروفایل سایر کاربران مجاز نیست." });
+      }
+      targetId = parsedId;
+    }
+
+    const db = getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      "SELECT id, username, full_name, permission_level, isAdmin, mobile, email, mbti, description, last_login, birth_date FROM users_auth WHERE id = ? LIMIT 1",
+      [targetId]
+    );
+    const user = rows[0];
+    if (!user) return res.json({});
+    const permProfile = await loadUserPermissionProfile(
+      String(user.username),
+      isFullAccessUserRow(user),
+      Number(user.permission_level ?? 1)
+    );
+    res.json({
+      ...user,
+      isAdmin: permProfile.isFullAccess ? 1 : Number(user.isAdmin || 0),
+      roleId: permProfile.roleId,
+      roleTitle: permProfile.roleTitle,
+      userLevel: permProfile.userLevel,
+      permissions: permProfile.permissions,
+    });
+  });
+
+  const updateMyProfileHandler = asyncHandler(async (req, res) => {
+    const session: SessionPayload = (req as any).session;
+    const rawId = req.body?.id;
+    let targetId = session.id;
+    if (rawId !== undefined && rawId !== null && String(rawId).trim() !== "") {
+      const parsedId = Number(rawId);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        return res.status(400).json({ error: "شناسه کاربر نامعتبر است." });
+      }
+      if (parsedId !== session.id && !isAdminOrGmSession(session)) {
+        return res.status(403).json({ error: "دسترسی برای ویرایش پروفایل سایر کاربران مجاز نیست." });
+      }
+      targetId = parsedId;
+    }
+    const safeCols = ["full_name", "mobile", "email", "mbti", "description", "birth_date"] as const;
+    await updateRowById("users_auth", "id", targetId, safeCols, req.body, session);
+    res.json({ success: true, id: targetId });
+  });
+
+  router.get("/MyProfile", requireAuth, loadMyProfileHandler);
+  router.post("/MyProfile", requireAuth, loadMyProfileHandler);
+  router.put("/MyProfile", requireAuth, updateMyProfileHandler);
+  router.get("/myProfile", requireAuth, loadMyProfileHandler);
+  router.post("/myProfile", requireAuth, loadMyProfileHandler);
+  router.put("/myProfile", requireAuth, updateMyProfileHandler);
 
   // ---------------- Settings (Safe Public vs Authenticated Admin) ----------------
 

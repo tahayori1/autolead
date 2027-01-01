@@ -63,6 +63,9 @@ import {
   mountSiteChatboxPublicRoutes,
 } from "./server/omnichannelService";
 import { mountWhatsappRoutes } from "./server/whatsappService";
+import { mountNavatelRoutes } from "./server/navatelService";
+import { mountNavatelRecordingsRoutes } from "./server/navatelRecordingsService";
+import { mountCrmPipelineRoutes } from "./server/crmPipelineService";
 
 const DEFAULT_API_BASE_URL = "";
 const DEFAULT_AI_CHAT_WEBHOOK_URL = "";
@@ -513,6 +516,15 @@ async function startServer() {
 
   // Per-User Unofficial WhatsApp Web API (Baileys)
   mountWhatsappRoutes(app);
+
+  // Multi-Account Navatel VoIP Integration (/api/navatel/*)
+  mountNavatelRoutes(app);
+
+  // Navatel Call Recordings, Local/API STT, Gemini Call Analysis & tinyasr Model Proxy
+  mountNavatelRecordingsRoutes(app);
+
+  // Standardized 3-Phase / 13-Stage CRM Pipeline (/api/crm-pipeline/*)
+  mountCrmPipelineRoutes(app);
 
   // Live Bama Car Review Scraper Proxy (SSRF-safe: strictly restricted to https://bama.ir/car-reviews/...)
   app.get("/api/bama/refresh-review", async (req, res) => {

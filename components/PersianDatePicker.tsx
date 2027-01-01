@@ -253,14 +253,14 @@ const PersianDatePicker: React.FC<PersianDatePickerProps> = ({ value, onChange, 
                     {/* Footer Actions */}
                     <div className="p-4 border-t border-slate-100 dark:border-slate-700 flex justify-between items-center bg-white dark:bg-slate-800">
                         <div className="flex gap-2">
-                            <button onClick={() => { onChange(''); setSelectedDate(null); setIsOpen(false); }} className="text-sm text-red-500 font-bold hover:bg-red-50 dark:hover:bg-red-900/20 px-3 py-2 rounded-lg transition-colors">
+                            <button type="button" onClick={() => { onChange(''); setSelectedDate(null); setIsOpen(false); }} className="text-sm text-red-500 font-bold hover:bg-red-50 dark:hover:bg-red-900/20 px-3 py-2 rounded-lg transition-colors">
                                 پاک کردن
                             </button>
-                            <button onClick={handleNow} className="text-sm text-sky-600 font-bold hover:bg-sky-50 dark:hover:bg-sky-900/20 px-3 py-2 rounded-lg transition-colors">
+                            <button type="button" onClick={handleNow} className="text-sm text-sky-600 font-bold hover:bg-sky-50 dark:hover:bg-sky-900/20 px-3 py-2 rounded-lg transition-colors">
                                 {enableTime ? 'هم‌اکنون' : 'امروز'}
                             </button>
                         </div>
-                        <button onClick={handleConfirm} className="bg-sky-600 text-white px-6 py-2 rounded-xl font-bold shadow-md hover:bg-sky-700 transition-transform active:scale-95">
+                        <button type="button" onClick={handleConfirm} className="bg-sky-600 text-white px-6 py-2 rounded-xl font-bold shadow-md hover:bg-sky-700 transition-transform active:scale-95">
                             تایید
                         </button>
                     </div>

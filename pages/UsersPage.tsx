@@ -27,10 +27,11 @@ import UserFilterPanel, { type UserFilters, type ItemsLimitType, type StaffCover
 import { PlusIcon } from '../components/icons/PlusIcon';
 import { ExportIcon } from '../components/icons/ExportIcon';
 import { CopyIcon } from '../components/icons/CopyIcon';
-import { FileSpreadsheet, Database, RefreshCw, Trash2, Zap, Loader2 } from 'lucide-react';
+import { FileSpreadsheet, Database, RefreshCw, Trash2, Zap, Loader2, GitBranch, List, ShieldCheck, Users, Sparkles, Clock, PhoneOff, CheckCircle2, XCircle, FileX2, FileCheck2, CalendarCheck } from 'lucide-react';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import FailReasonModal from '../components/FailReasonModal';
 import SendSurveyModal from '../components/SendSurveyModal';
+import CrmPipelineBoard from '../components/CrmPipelineBoard';
 import {
     CustomerCallAnalyticsSummary,
     DateRangeMs,
@@ -180,6 +181,14 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const [selectedUserIds, setSelectedUserIds] = useState<Set<number>>(new Set());
     const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
     const [surveyLinkUser, setSurveyLinkUser] = useState<User | null>(null);
+    const [crmViewMode, setCrmViewMode] = useState<'unified' | 'pipeline'>('unified');
+    const isCrmAdmin = Boolean(
+        loggedInUser?.permission_level === 0 ||
+        Number(loggedInUser?.permission_level ?? 0) >= 10 ||
+        (loggedInUser as any)?.isAdmin
+    );
+    const [showAllTeamLeads, setShowAllTeamLeads] = useState<boolean>(false);
+    const enforceCallVisibility = !isCrmAdmin || !showAllTeamLeads;
     
     // CRM live status and polling states
     const [crmStatus, setCrmStatus] = useState<any>({ activeViews: [], locks: [] });
@@ -1013,8 +1022,24 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         return result;
     }, [telephonyLogsByPhone10, staffUsers, aliasRevision, callLogs, activeDateRange]);
 
-    const { filteredUsers, staffCoverageStats } = useMemo<{
+    const { filteredUsers, sectionCounts, visibilitySummary, staffCoverageStats } = useMemo<{
         filteredUsers: User[];
+        sectionCounts: {
+            all: number;
+            new: number;
+            inProgress: number;
+            noAnswer: number;
+            won: number;
+            lost: number;
+            noActivity: number;
+            hasActivity: number;
+            hasMeeting: number;
+        };
+        visibilitySummary: {
+            mine: number;
+            unclaimed: number;
+            hiddenOther: number;
+        };
         staffCoverageStats: StaffCoverageStats | undefined;
     }>(() => {
         const lowercasedQuery = filters.query.toLowerCase();
@@ -1070,6 +1095,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         const userIdsWithActivity = new Set<number>();
         const userNumbersWithActivity = new Set<string>();
         const userPhone10WithActivity = new Set<string>();
+        const userIdsWithAnyCallLog = new Set<number>();
+        const userPhone10WithAnyCallLog = new Set<string>();
 
         customerJournals.forEach(j => {
             if (j.userId) userIdsWithActivity.add(Number(j.userId));
@@ -1078,11 +1105,17 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         });
 
         callLogs.forEach(c => {
-            if (c.userId) userIdsWithActivity.add(Number(c.userId));
+            if (c.userId) {
+                userIdsWithActivity.add(Number(c.userId));
+                userIdsWithAnyCallLog.add(Number(c.userId));
+            }
             if (c.customerNumber) {
                 userNumbersWithActivity.add(String(c.customerNumber).trim());
                 const p10 = normalizePhone10(c.customerNumber);
-                if (p10) userPhone10WithActivity.add(p10);
+                if (p10) {
+                    userPhone10WithActivity.add(p10);
+                    userPhone10WithAnyCallLog.add(p10);
+                }
             }
         });
 
@@ -1108,6 +1141,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             const interactedPhone10 = new Set<string>();
             const reportedIds = new Set<number>();
             const reportedPhone10 = new Set<string>();
+            const callLogIds = new Set<number>();
+            const callLogPhone10 = new Set<string>();
             const answeredCallsByPhone10 = new Map<string, number>();
 
             // Journals authored by staff (counts as both interacted AND reported)
@@ -1132,11 +1167,13 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                     const uid = Number(c.userId);
                     interactedIds.add(uid);
                     reportedIds.add(uid);
+                    callLogIds.add(uid);
                 }
                 const p10 = normalizePhone10(c.customerNumber);
                 if (p10) {
                     interactedPhone10.add(p10);
                     reportedPhone10.add(p10);
+                    callLogPhone10.add(p10);
                 }
             });
 
@@ -1193,6 +1230,8 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 interactedPhone10,
                 reportedIds,
                 reportedPhone10,
+                callLogIds,
+                callLogPhone10,
                 answeredCallsByPhone10,
                 isOwnerOrEditor,
             };
@@ -1256,6 +1295,41 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
             });
         }
 
+        // Visibility Rule: In EVERY section, logged-in user sees ONLY leads that:
+        // (a) had a successful conversation WITH them, OR (b) nobody has had a successful conversation with yet.
+        const evaluateVisibility = (user: User, uid: number, p10: string): 'mine' | 'unclaimed' | 'other' => {
+            const voipAnsweredTotal = p10 ? (callAnalyticsByPhone10[p10]?.answeredCallsCount || 0) : 0;
+            const hasAnyCallLog = userIdsWithAnyCallLog.has(uid) || (p10 ? userPhone10WithAnyCallLog.has(p10) : false);
+            const hasLastSuccess = Boolean(user.last_successful_call && String(user.last_successful_call).trim());
+            const hasAnyConversation = voipAnsweredTotal > 0 || hasAnyCallLog || hasLastSuccess;
+
+            if (!hasAnyConversation) return 'unclaimed';
+
+            if (currentScope) {
+                const answeredWithMe = p10 ? (currentScope.answeredCallsByPhone10.get(p10) || 0) > 0 : false;
+                const loggedByMe = currentScope.callLogIds.has(uid) || (p10 ? currentScope.callLogPhone10.has(p10) : false);
+                const ownerWithDbSuccess = hasLastSuccess && voipAnsweredTotal === 0 && !hasAnyCallLog && currentScope.isOwnerOrEditor(user);
+                if (answeredWithMe || loggedByMe || ownerWithDbSuccess) return 'mine';
+            }
+            return 'other';
+        };
+
+        // Compute visibility & exact 9-section counts BEFORE applying status/activity/meeting tab filter
+        let visMineCount = 0;
+        let visUnclaimedCount = 0;
+        let visHiddenOtherCount = 0;
+        const secCounts = {
+            all: 0,
+            new: 0,
+            inProgress: 0,
+            noAnswer: 0,
+            won: 0,
+            lost: 0,
+            noActivity: 0,
+            hasActivity: 0,
+            hasMeeting: 0,
+        };
+
         // Track stats before applying reportCoverageFilter so buttons always show accurate counts
         let statsTotalNumbers = 0;
         let statsReportedCount = 0;
@@ -1290,6 +1364,38 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
         const result = users.filter(user => {
             const uid = Number(user.id);
             const p10 = normalizePhone10(user.Number);
+
+            const vis = evaluateVisibility(user, uid, p10);
+            if (vis === 'mine') visMineCount += 1;
+            else if (vis === 'unclaimed') visUnclaimedCount += 1;
+            else visHiddenOtherCount += 1;
+
+            if (enforceCallVisibility && currentScope && vis === 'other') {
+                return false;
+            }
+
+            // Activity & Meeting flags (needed for section counters too)
+            const userNum = user.Number ? String(user.Number).trim() : '';
+            const hasActivity =
+                userIdsWithActivity.has(uid) ||
+                (userNum ? userNumbersWithActivity.has(userNum) : false) ||
+                (p10 ? userPhone10WithActivity.has(p10) : false);
+
+            const hasMeeting = (user.leadStatus === LeadStatus.MEETING) || 
+                               userIdsWithMeeting.has(uid) || 
+                               (userNum ? userNumbersWithMeeting.has(userNum) : false);
+
+            // Count exact 9 sections on the visibility-allowed set
+            secCounts.all += 1;
+            const leadSt = user.leadStatus || LeadStatus.NEW;
+            if (leadSt === LeadStatus.NEW) secCounts.new += 1;
+            else if (leadSt === LeadStatus.CONTACTED || leadSt === LeadStatus.MEETING || leadSt === LeadStatus.NEGOTIATION) secCounts.inProgress += 1;
+            else if (leadSt === LeadStatus.NO_ANSWER) secCounts.noAnswer += 1;
+            else if (leadSt === LeadStatus.WON) secCounts.won += 1;
+            else if (leadSt === LeadStatus.LOST) secCounts.lost += 1;
+            if (hasActivity) secCounts.hasActivity += 1;
+            else secCounts.noActivity += 1;
+            if (hasMeeting) secCounts.hasMeeting += 1;
 
             const queryMatch = !lowercasedQuery ||
                 (user.FullName?.toLowerCase() || '').includes(lowercasedQuery) ||
@@ -1339,24 +1445,12 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                     selectedStaffScope.isOwnerOrEditor(user);
             }
 
-            // Activity Filter logic (No call log or journal activity)
-            const userNum = user.Number ? String(user.Number).trim() : '';
-            const hasActivity =
-                userIdsWithActivity.has(uid) ||
-                (userNum ? userNumbersWithActivity.has(userNum) : false) ||
-                (p10 ? userPhone10WithActivity.has(p10) : false);
-
             let activityMatch = true;
             if (filters.activityFilter === 'no_activity') {
                 activityMatch = !hasActivity;
             } else if (filters.activityFilter === 'has_activity') {
                 activityMatch = hasActivity;
             }
-
-            // In-Person Meeting Filter logic
-            const hasMeeting = (user.leadStatus === LeadStatus.MEETING) || 
-                               userIdsWithMeeting.has(uid) || 
-                               (userNum ? userNumbersWithMeeting.has(userNum) : false);
 
             let meetingMatch = true;
             if (filters.meetingFilter === 'has_meeting') {
@@ -1460,6 +1554,12 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
 
         return {
             filteredUsers: result,
+            sectionCounts: secCounts,
+            visibilitySummary: {
+                mine: visMineCount,
+                unclaimed: visUnclaimedCount,
+                hiddenOther: visHiddenOtherCount,
+            },
             staffCoverageStats: {
                 targetLabel: activeTargetLabel,
                 totalNumbers: statsTotalNumbers,
@@ -1471,7 +1571,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
                 hiddenUnansweredCount: statsHiddenUnansweredCount,
             },
         };
-    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10, surveyIndex, ticketStatsByUserId, aliasRevision]);
+    }, [users, filters, customerJournals, callLogs, crmMeetings, loggedInUser, staffUsers, activeDateRange, telephonyLogsByPhone10, callAnalyticsByPhone10, surveyIndex, ticketStatsByUserId, aliasRevision, enforceCallVisibility]);
 
     const sortedUsers = useMemo(() => {
         let usersCopy = [...filteredUsers];
@@ -2385,10 +2485,37 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
             <main className="container mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full flex flex-col min-h-full">
                 <div className="bg-white dark:bg-slate-800 p-6 rounded-lg shadow-md mb-6 space-y-4 flex-shrink-0">
                      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                        <div className="flex items-center gap-4">
+                        <div className="flex flex-wrap items-center gap-3">
                             <h2 className="text-xl font-bold text-slate-700 dark:text-slate-100 font-extrabold">مدیریت ارتباط با مشتری (CRM)</h2>
+                            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700">
+                                <button
+                                    type="button"
+                                    onClick={() => setCrmViewMode('unified')}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                                        crmViewMode === 'unified'
+                                            ? 'bg-sky-600 text-white shadow-sm'
+                                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                    }`}
+                                >
+                                    <List className="w-3.5 h-3.5" />
+                                    مراحل و لیست یکپارچه CRM
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setCrmViewMode('pipeline')}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                                        crmViewMode === 'pipeline'
+                                            ? 'bg-sky-600 text-white shadow-sm'
+                                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                    }`}
+                                >
+                                    <GitBranch className="w-3.5 h-3.5" />
+                                    پایپ‌لاین گام‌بندی‌شده سفارشی
+                                </button>
+                            </div>
                         </div>
 
+                        {crmViewMode === 'unified' && (
                         <div className="flex flex-wrap gap-2">
                             <button
                                 onClick={() => setIsImportModalOpen(true)}
@@ -2405,6 +2532,183 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                                 افزودن مشتری جدید
                             </button>
                         </div>
+                        )}
+                    </div>
+
+                    {/* Visibility Isolation Rule Strip (active across ALL sections) */}
+                    <div className="bg-sky-50/70 dark:bg-sky-900/20 border border-sky-200 dark:border-sky-800/80 rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-800 dark:text-sky-200">
+                                <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                                قانون نمایش سرنخ‌ها:
+                            </span>
+                            <span className="text-slate-700 dark:text-slate-200 font-medium">
+                                {enforceCallVisibility
+                                    ? 'در هر بخش فقط سرنخ‌هایی نمایش داده می‌شوند که با شما تماس موفق داشته‌اند یا هنوز هیچکس با آن‌ها مکالمه نداشته است.'
+                                    : 'حالت مدیر فعال است: تمامی سرنخ‌های تیم (حتی دارای مکالمه با سایر همکاران) نمایش داده می‌شوند.'}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200 font-bold">
+                                    تماس موفق با من: {visibilitySummary.mine.toLocaleString('fa-IR')}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
+                                    بدون مکالمه (آزاد): {visibilitySummary.unclaimed.toLocaleString('fa-IR')}
+                                </span>
+                                {enforceCallVisibility && visibilitySummary.hiddenOther > 0 && (
+                                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200 font-bold">
+                                        فیلترشده (همکار دیگر): {visibilitySummary.hiddenOther.toLocaleString('fa-IR')}
+                                    </span>
+                                )}
+                            </div>
+                        </div>
+                        {isCrmAdmin && (
+                            <button
+                                type="button"
+                                onClick={() => setShowAllTeamLeads(v => !v)}
+                                className={`shrink-0 px-3 py-1.5 rounded-lg font-bold border transition-colors ${
+                                    showAllTeamLeads
+                                        ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
+                                        : 'bg-white dark:bg-slate-800 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-700 hover:bg-sky-100 dark:hover:bg-sky-900/40'
+                                }`}
+                            >
+                                {showAllTeamLeads ? 'بازگشت به حالت سرنخ‌های مجاز من' : 'نمایش همه سرنخ‌های تیم (ویژه مدیر)'}
+                            </button>
+                        )}
+                    </div>
+
+                    {crmViewMode === 'unified' && (
+                    <>
+                    {/* Unified 9-Section Existing CRM Stage Bar */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-2">
+                        {[
+                            {
+                                id: 'all',
+                                label: 'همه سرنخ‌ها',
+                                count: sectionCounts.all,
+                                icon: Users,
+                                active: filters.status === 'all' && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                color: 'slate',
+                                onClick: () => setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'all', meetingFilter: 'all' })),
+                            },
+                            {
+                                id: 'new',
+                                label: 'جدید (دست‌نخورده)',
+                                count: sectionCounts.new,
+                                icon: Sparkles,
+                                active: filters.status === LeadStatus.NEW && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                color: 'sky',
+                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.NEW, activityFilter: 'all', meetingFilter: 'all' })),
+                            },
+                            {
+                                id: 'in_progress',
+                                label: 'در جریان پیگیری',
+                                count: sectionCounts.inProgress,
+                                icon: Clock,
+                                active: (filters.status as string) === 'in_progress' && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                color: 'amber',
+                                onClick: () => setFilters(prev => ({ ...prev, status: 'in_progress', activityFilter: 'all', meetingFilter: 'all' })),
+                            },
+                            {
+                                id: 'no_answer',
+                                label: 'پاسخ نداد',
+                                count: sectionCounts.noAnswer,
+                                icon: PhoneOff,
+                                active: filters.status === LeadStatus.NO_ANSWER && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                color: 'orange',
+                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.NO_ANSWER, activityFilter: 'all', meetingFilter: 'all' })),
+                            },
+                            {
+                                id: 'won',
+                                label: 'خرید موفق',
+                                count: sectionCounts.won,
+                                icon: CheckCircle2,
+                                active: filters.status === LeadStatus.WON && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                color: 'emerald',
+                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.WON, activityFilter: 'all', meetingFilter: 'all' })),
+                            },
+                            {
+                                id: 'lost',
+                                label: 'ناموفق',
+                                count: sectionCounts.lost,
+                                icon: XCircle,
+                                active: filters.status === LeadStatus.LOST && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                color: 'rose',
+                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.LOST, activityFilter: 'all', meetingFilter: 'all' })),
+                            },
+                            {
+                                id: 'no_activity',
+                                label: 'بدون گزارش تماس',
+                                count: sectionCounts.noActivity,
+                                icon: FileX2,
+                                active: filters.activityFilter === 'no_activity',
+                                color: 'indigo',
+                                onClick: () => {
+                                    loadActivityData();
+                                    setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'no_activity', meetingFilter: 'all' }));
+                                },
+                            },
+                            {
+                                id: 'has_activity',
+                                label: 'دارای گزارش تماس',
+                                count: sectionCounts.hasActivity,
+                                icon: FileCheck2,
+                                active: filters.activityFilter === 'has_activity',
+                                color: 'teal',
+                                onClick: () => {
+                                    loadActivityData();
+                                    setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'has_activity', meetingFilter: 'all' }));
+                                },
+                            },
+                            {
+                                id: 'has_meeting',
+                                label: 'دارای ملاقات حضوری',
+                                count: sectionCounts.hasMeeting,
+                                icon: CalendarCheck,
+                                active: filters.meetingFilter === 'has_meeting',
+                                color: 'violet',
+                                onClick: () => {
+                                    loadMeetingData();
+                                    setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'all', meetingFilter: 'has_meeting' }));
+                                },
+                            },
+                        ].map((sec) => {
+                            const Icon = sec.icon;
+                            const activeStyles: Record<string, string> = {
+                                slate: 'bg-slate-800 text-white border-slate-800 dark:bg-slate-100 dark:text-slate-900',
+                                sky: 'bg-sky-600 text-white border-sky-600',
+                                amber: 'bg-amber-500 text-white border-amber-500',
+                                orange: 'bg-orange-500 text-white border-orange-500',
+                                emerald: 'bg-emerald-600 text-white border-emerald-600',
+                                rose: 'bg-rose-600 text-white border-rose-600',
+                                indigo: 'bg-indigo-600 text-white border-indigo-600',
+                                teal: 'bg-teal-600 text-white border-teal-600',
+                                violet: 'bg-violet-600 text-white border-violet-600',
+                            };
+                            return (
+                                <button
+                                    key={sec.id}
+                                    type="button"
+                                    onClick={sec.onClick}
+                                    className={`text-right p-2.5 rounded-xl border transition-all flex flex-col justify-between gap-1.5 ${
+                                        sec.active
+                                            ? `${activeStyles[sec.color]} shadow-sm`
+                                            : 'bg-slate-50 dark:bg-slate-900/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                                    }`}
+                                >
+                                    <div className="flex items-center justify-between gap-1">
+                                        <Icon className={`w-3.5 h-3.5 shrink-0 ${sec.active ? 'text-white dark:text-slate-900' : 'text-slate-400'}`} />
+                                        <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-extrabold ${
+                                            sec.active
+                                                ? 'bg-white/25 text-white dark:bg-slate-900/15 dark:text-slate-900'
+                                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
+                                        }`}>
+                                            {sec.count.toLocaleString('fa-IR')}
+                                        </span>
+                                    </div>
+                                    <span className="text-[11px] font-bold leading-tight truncate">{sec.label}</span>
+                                </button>
+                            );
+                        })}
                     </div>
 
                     {/* Browser Cache & Incremental Delta Sync Bar */}
@@ -2482,8 +2786,15 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                         availableCrmPersons={availableCrmPersons}
                         availableLastEditedBys={availableLastEditedBys}
                         isFetching={isFetchingUsers || isRefreshing}
-                        totalLoadedCount={users.length}
-                        statusCounts={statusCounts}
+                        totalLoadedCount={sectionCounts.all}
+                        statusCounts={{
+                            all: sectionCounts.all,
+                            new: sectionCounts.new,
+                            inProgress: sectionCounts.inProgress,
+                            noAnswer: sectionCounts.noAnswer,
+                            won: sectionCounts.won,
+                            lost: sectionCounts.lost,
+                        }}
                         surveyCounts={surveyIndex.counts}
                         ticketCounts={ticketCounts}
                         staffCoverageStats={staffCoverageStats}
@@ -2527,9 +2838,31 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                         onManualRefresh={handleManualRefresh}
                         isRefreshing={isRefreshing}
                     />
+                    </>
+                    )}
                 </div>
 
-                {loading ? (
+                {crmViewMode === 'pipeline' ? (
+                    <CrmPipelineBoard
+                        loggedInUser={loggedInUser}
+                        staffUsers={staffUsers}
+                        enforceVisibility={enforceCallVisibility}
+                        onNotify={(msg, type) => showToast(msg, type)}
+                        onOpenSurveyModal={(phone, fullName, carModel) => {
+                            const matched = users.find((u) => normalizePhone10(u.Number) === normalizePhone10(phone));
+                            if (matched) {
+                                setSurveyLinkUser(matched);
+                            } else {
+                                setSurveyLinkUser({
+                                    id: 0,
+                                    Number: phone,
+                                    FullName: fullName,
+                                    CarModel: carModel,
+                                } as User);
+                            }
+                        }}
+                    />
+                ) : loading ? (
                     <div className="flex justify-center items-center flex-grow">
                         <Spinner />
                     </div>

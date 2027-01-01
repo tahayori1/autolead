@@ -6,6 +6,7 @@ import Spinner from '../components/Spinner';
 import Toast from '../components/Toast';
 import { NotificationIcon } from '../components/icons/NotificationIcon';
 import { IntranetServerConfigPanel, type IntranetServerConfigPanelHandle } from '../components/IntranetServerConfigModal';
+import NavatelAccountsPanel from '../components/NavatelAccountsPanel';
 
 import { 
     MENU_GROUPS_REGISTRY, 
@@ -631,6 +632,8 @@ const SettingsPage: React.FC = () => {
                                     <FormField label="کلید API دیدار" name="didarApiKey" type="text" value={settings.didarApiKey || ''} onChange={handleSettingsChange} disabled={isSaving} />
                                 </div>
                             </div>
+
+                            <NavatelAccountsPanel onNotify={showToast} />
 
                             <div className="bg-white dark:bg-slate-800 p-6 rounded-lg shadow-md">
                                 <h3 className="text-xl font-bold text-slate-700 dark:text-slate-200 mb-2 border-b pb-3 dark:border-slate-700">
