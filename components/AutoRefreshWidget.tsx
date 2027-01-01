@@ -8,6 +8,7 @@ export interface AutoRefreshWidgetProps {
     isRefreshing: boolean;
     countdown: number | null;
     variant?: 'sidebar' | 'compact-header' | 'modal';
+    hasOfflineAlert?: boolean;
 }
 
 export const REFRESH_OPTIONS = [
@@ -31,7 +32,8 @@ export const AutoRefreshWidget: React.FC<AutoRefreshWidgetProps> = ({
     onManualRefresh,
     isRefreshing,
     countdown,
-    variant = 'sidebar'
+    variant = 'sidebar',
+    hasOfflineAlert = false,
 }) => {
     const [lastSyncTime, setLastSyncTime] = useState<string>(() => {
         const now = new Date();
@@ -110,12 +112,17 @@ export const AutoRefreshWidget: React.FC<AutoRefreshWidgetProps> = ({
                                 : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-700/60'
                         }`}
                     >
-                        {refreshInterval > 0 && (
+                        {hasOfflineAlert ? (
+                            <span className="relative flex h-2 w-2" title="آفلاین یا نمایش از کش محلی">
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                                <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                            </span>
+                        ) : refreshInterval > 0 ? (
                             <span className="relative flex h-2 w-2">
                                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75"></span>
                                 <span className="relative inline-flex rounded-full h-2 w-2 bg-sky-500"></span>
                             </span>
-                        )}
+                        ) : null}
                         <span className="font-mono text-[11px]">
                             {refreshInterval > 0 && countdown !== null
                                 ? formatRemainingTime(countdown)

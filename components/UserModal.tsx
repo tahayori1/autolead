@@ -1,10 +1,36 @@
-
 import React, { useState, useEffect } from 'react';
 import { User, LeadStatus, MyProfile, TelephonyCallLog, StaffUser } from '../types';
 import { CloseIcon } from './icons/CloseIcon';
-import { getTelephonyCallLogs, normalizeToTelephonyNumber, getStaffUsers, getCachedStaffUsers } from '../services/api';
-import { extractResponderIdentifier, getResponderAliases, resolveTelephonyResponderName } from '../utils/customerCallAnalytics';
-import { UserCheck, PlusCircle, AlertCircle, Headphones, PhoneCall, Clock, RefreshCw, PhoneIncoming, PhoneOutgoing, Phone } from 'lucide-react';
+import {
+    getTelephonyCallLogs,
+    normalizeToTelephonyNumber,
+    getStaffUsers,
+    getCachedStaffUsers,
+} from '../services/api';
+import {
+    extractResponderIdentifier,
+    getResponderAliases,
+    resolveTelephonyResponderName,
+} from '../utils/customerCallAnalytics';
+import {
+    UserCheck,
+    PlusCircle,
+    AlertCircle,
+    Headphones,
+    PhoneCall,
+    Clock,
+    RefreshCw,
+    PhoneIncoming,
+    PhoneOutgoing,
+    Phone,
+    Copy,
+    Check,
+    ChevronDown,
+    ChevronUp,
+    FileText,
+    MapPin,
+    Car,
+} from 'lucide-react';
 
 interface UserModalProps {
     isOpen: boolean;
@@ -16,10 +42,55 @@ interface UserModalProps {
 
 const CAR_MODELS = [
     'JAC J4', 'JAC S3', 'JAC S5', 'BAC X3PRO', 'KMC T8', 'KMC T9', 'KMC A5',
-    'KMC J7', 'KMC X5', 'KMC SR3', 'KMC EAGLE', 'KMC SHADOW', 'KMC SR6'
+    'KMC J7', 'KMC X5', 'KMC SR3', 'KMC EAGLE', 'KMC SHADOW', 'KMC SR6',
 ];
 
 const PRESET_CRM_PERSONS = ['مبین غلامی', 'درسا محمدی', 'زهرا رستمی', 'علی حسینی'];
+
+const QUICK_NOTE_TEMPLATES = [
+    'پاسخ نداد — نیاز به تماس مجدد',
+    'درخواست استعلام قیمت و شرایط فروش',
+    'هماهنگی برای مراجعه حضوری',
+    'نیاز به پیگیری مجدد با مشتری',
+];
+
+const LEAD_STATUS_OPTIONS: { value: LeadStatus; shortLabel: string; activeClass: string }[] = [
+    {
+        value: LeadStatus.NEW,
+        shortLabel: 'جدید',
+        activeClass: 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100',
+    },
+    {
+        value: LeadStatus.CONTACTED,
+        shortLabel: 'تماس گرفته شد',
+        activeClass: 'bg-sky-600 text-white border-sky-600',
+    },
+    {
+        value: LeadStatus.NEGOTIATION,
+        shortLabel: 'در حال مذاکره',
+        activeClass: 'bg-amber-600 text-white border-amber-600',
+    },
+    {
+        value: LeadStatus.MEETING,
+        shortLabel: 'جلسه حضوری',
+        activeClass: 'bg-indigo-600 text-white border-indigo-600',
+    },
+    {
+        value: LeadStatus.NO_ANSWER,
+        shortLabel: 'پاسخ نداد',
+        activeClass: 'bg-orange-600 text-white border-orange-600',
+    },
+    {
+        value: LeadStatus.WON,
+        shortLabel: 'موفق (خرید)',
+        activeClass: 'bg-emerald-600 text-white border-emerald-600',
+    },
+    {
+        value: LeadStatus.LOST,
+        shortLabel: 'ناموفق',
+        activeClass: 'bg-rose-600 text-white border-rose-600',
+    },
+];
 
 const initialFormState: Omit<User, 'id'> = {
     FullName: '',
@@ -45,10 +116,15 @@ const initialFormState: Omit<User, 'id'> = {
 const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, loggedInUser }) => {
     const [formState, setFormState] = useState(initialFormState);
     const [errors, setErrors] = useState<Record<string, string>>({});
-    
+
     // crmPerson states (dropdown + custom input)
     const [selectedCrmPerson, setSelectedCrmPerson] = useState<string>('');
     const [customCrmPerson, setCustomCrmPerson] = useState<string>('');
+
+    // UX helpers: mobile tab switcher, collapsible extra details, phone copy feedback
+    const [mobileSection, setMobileSection] = useState<'form' | 'calls'>('form');
+    const [isExtraOpen, setIsExtraOpen] = useState<boolean>(false);
+    const [copiedPhone, setCopiedPhone] = useState<boolean>(false);
 
     // Telephony Call Logs States from VoIP Webhook
     const [telephonyLogs, setTelephonyLogs] = useState<TelephonyCallLog[]>([]);
@@ -57,9 +133,12 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
     const [callFilterTab, setCallFilterTab] = useState<'all' | 'new' | 'answered'>('all');
     const [staffUsers, setStaffUsers] = useState<StaffUser[]>(() => getCachedStaffUsers());
 
-    const currentUserName = loggedInUser?.full_name || (loggedInUser as any)?.FullName || loggedInUser?.username || 'کاربر سیستم';
+    const currentUserName =
+        loggedInUser?.full_name ||
+        (loggedInUser as any)?.FullName ||
+        loggedInUser?.username ||
+        'کاربر سیستم';
 
-    // Build unique team members list including current logged-in user
     const availableCrmPersons = React.useMemo(() => {
         const set = new Set(PRESET_CRM_PERSONS);
         if (currentUserName && currentUserName !== 'کاربر سیستم') {
@@ -88,20 +167,22 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
             }
             setTelephonyLogs(logs || []);
 
-            // If we have telephony logs, sync statistics if not already populated
             if (logs && logs.length > 0) {
                 const successfulCount = logs.filter(l => (Number(l.callDuration) || 0) > 5).length;
                 const latestSuccess = logs.find(l => (Number(l.callDuration) || 0) > 5);
-                
+
                 setFormState(prev => ({
                     ...prev,
                     total_calls: logs.length,
-                    successful_calls: (prev.successful_calls && prev.successful_calls > 0) ? prev.successful_calls : successfulCount,
-                    last_successful_call: prev.last_successful_call || latestSuccess?.callTime || null
+                    successful_calls:
+                        prev.successful_calls && prev.successful_calls > 0
+                            ? prev.successful_calls
+                            : successfulCount,
+                    last_successful_call: prev.last_successful_call || latestSuccess?.callTime || null,
                 }));
             }
         } catch (err: any) {
-            console.warn("Failed to fetch telephony logs in UserModal:", err);
+            console.warn('Failed to fetch telephony logs in UserModal:', err);
             setTelephonyError('خطا در دریافت سوابق تماس از سرور سانترال');
         } finally {
             setIsLoadingTelephonyLogs(false);
@@ -112,24 +193,22 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
         if (!cause) return 'پایان مکالمه';
         switch (cause.toUpperCase()) {
             case 'NORMAL_CLEARING':
-                return 'پایان عادی مکالمه';
+                return 'پایان عادی';
             case 'NO_ANSWER':
                 return 'عدم پاسخگویی';
             case 'ORIGINATOR_CANCEL':
-                return 'قطع تماس توسط تماس‌گیرنده';
+                return 'قطع توسط تماس‌گیرنده';
             case 'CALL_REJECTED':
                 return 'رد تماس';
             case 'USER_BUSY':
-                return 'مشغول بودن خط';
+                return 'خط مشغول';
             default:
                 return cause;
         }
     };
 
-
     useEffect(() => {
         if (user) {
-            // Load status from session storage shim if present, otherwise use user prop or default
             const localStatuses = JSON.parse(sessionStorage.getItem('crmStatuses') || '{}');
             const status = localStatuses[user.id] || user.leadStatus || LeadStatus.NEW;
             setFormState({ ...user, leadStatus: status });
@@ -148,19 +227,32 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
                 setCustomCrmPerson('');
             }
 
+            // Expand extra details if any are already populated or editing
+            setIsExtraOpen(Boolean(user.reference || user.Province || user.City));
+
             if (isOpen && user.Number) {
                 loadTelephonyLogs(user.Number);
             }
         } else {
-            setFormState(initialFormState);
+            setFormState({
+                ...initialFormState,
+                RegisterTime: new Date().toISOString(),
+                LastAction: new Date().toISOString(),
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+            });
             setSelectedCrmPerson(currentUserName || '');
             setCustomCrmPerson('');
             setTelephonyLogs([]);
+            setIsExtraOpen(false);
         }
+        setMobileSection('form');
+        setCallFilterTab('all');
+        setCopiedPhone(false);
         setErrors({});
     }, [user, isOpen, availableCrmPersons, currentUserName]);
 
-    const handleChange = <T extends keyof Omit<User, 'id'>> (field: T, value: Omit<User, 'id'>[T]) => {
+    const handleChange = <T extends keyof Omit<User, 'id'>>(field: T, value: Omit<User, 'id'>[T]) => {
         setFormState(prevState => ({ ...prevState, [field]: value }));
         if (errors[field]) {
             setErrors(prevErrors => {
@@ -171,14 +263,27 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
         }
     };
 
-    const handleAppendMySignature = () => {
+    const handleAppendMySignature = (templateText?: string) => {
         const faDate = new Date().toLocaleDateString('fa-IR');
         const faTime = new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
-        const signature = `\n[📝 یادداشت ${currentUserName} - ${faDate} ${faTime}]: `;
+        const prefix = `[یادداشت ${currentUserName} - ${faDate} ${faTime}]: `;
+        const entry = templateText ? `${prefix}${templateText}` : prefix;
         setFormState(prev => ({
             ...prev,
-            Decription: prev.Decription ? `${prev.Decription.trim()}\n${signature}` : `[📝 یادداشت ${currentUserName} - ${faDate} ${faTime}]: `
+            Decription: prev.Decription ? `${prev.Decription.trim()}\n${entry}` : entry,
         }));
+    };
+
+    const handleCopyPhone = async () => {
+        const num = (formState.Number || '').trim();
+        if (!num) return;
+        try {
+            await navigator.clipboard.writeText(num);
+            setCopiedPhone(true);
+            setTimeout(() => setCopiedPhone(false), 1800);
+        } catch {
+            // Clipboard may be unavailable in restricted contexts
+        }
     };
 
     const formatCallDate = (dateStr?: string | null) => {
@@ -189,7 +294,7 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
                 day: 'numeric',
                 hour: '2-digit',
                 minute: '2-digit',
-                hour12: false
+                hour12: false,
             });
         } catch {
             return dateStr;
@@ -198,15 +303,18 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
 
     const validate = (): boolean => {
         const newErrors: Record<string, string> = {};
-        if (!formState.FullName?.trim()) newErrors.FullName = 'نام کامل الزامی است.';
+        if (!formState.FullName?.trim()) newErrors.FullName = 'نام کامل مشتری الزامی است.';
         if (!formState.Number?.trim()) newErrors.Number = 'شماره تماس الزامی است.';
-        if (!/^\d{10,11}$/.test(formState.Number || '')) newErrors.Number = 'شماره تماس معتبر نیست.';
+        else if (!/^\d{10,11}$/.test(formState.Number.trim())) newErrors.Number = 'شماره تماس باید ۱۰ یا ۱۱ رقم عددی باشد.';
         if (formState.leadStatus === LeadStatus.LOST) {
             if (!formState.failReason || !formState.failReason.trim()) {
                 newErrors.failReason = 'لطفاً علت شکست معامله را انتخاب کنید.';
             }
         }
         setErrors(newErrors);
+        if (Object.keys(newErrors).length > 0) {
+            setMobileSection('form');
+        }
         return Object.keys(newErrors).length === 0;
     };
 
@@ -218,10 +326,14 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
 
             const updatedUserData: Omit<User, 'id'> = {
                 ...formState,
+                Number: (formState.Number || '').trim(),
+                FullName: (formState.FullName || '').trim(),
                 crmPerson: finalCrmPerson || null,
                 lastEditedBy: currentUserName,
                 registeredBy: user?.registeredBy || currentUserName,
-                phoneRegisteredBy: isNumberNewOrChanged ? currentUserName : (user?.phoneRegisteredBy || currentUserName),
+                phoneRegisteredBy: isNumberNewOrChanged
+                    ? currentUserName
+                    : user?.phoneRegisteredBy || currentUserName,
                 successful_calls: user?.successful_calls ?? formState.successful_calls ?? 0,
                 total_calls: user?.total_calls ?? formState.total_calls ?? 0,
                 last_successful_call: user?.last_successful_call ?? formState.last_successful_call ?? null,
@@ -232,411 +344,168 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
 
     if (!isOpen) return null;
 
+    const cleanPhone = (formState.Number || '').replace(/[^\d+]/g, '');
+    const answeredCount = telephonyLogs.filter(c => (Number(c.callDuration) || 0) > 5).length;
+    const missedCount = telephonyLogs.length - answeredCount;
+    const filteredLogs = telephonyLogs.filter(c => {
+        const isAnswered = (Number(c.callDuration) || 0) > 5;
+        if (callFilterTab === 'new') return !isAnswered;
+        if (callFilterTab === 'answered') return isAnswered;
+        return true;
+    });
+
+    const successfulStat =
+        formState.successful_calls !== null && formState.successful_calls !== undefined
+            ? formState.successful_calls
+            : user?.successful_calls ?? 0;
+    const totalStat =
+        formState.total_calls !== null && formState.total_calls !== undefined
+            ? formState.total_calls
+            : user?.total_calls ?? 0;
+    const lastSuccessStat = formState.last_successful_call || user?.last_successful_call || null;
+
     return (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center z-50 p-4" onClick={onClose}>
-            <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-                <div className="p-6 border-b dark:border-slate-700 flex justify-between items-center sticky top-0 bg-white dark:bg-slate-800 z-10">
-                    <div>
-                        <h2 className="text-xl font-bold text-slate-800 dark:text-white">{user ? 'ویرایش سرنخ' : 'افزودن سرنخ جدید'}</h2>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">ثبت گزارش تماس و فعالیت‌های CRM به نام کاربر فعال</p>
-                    </div>
-                    <button onClick={onClose} className="text-slate-500 hover:text-slate-800 dark:text-slate-400">
-                        <CloseIcon />
-                    </button>
-                </div>
-
-                <form onSubmit={handleSubmit} className="p-6 space-y-4">
-                    {/* User Identity Notification Banner */}
-                    <div className="p-3 bg-gradient-to-r from-sky-50 to-indigo-50 dark:from-slate-800 dark:to-slate-800/80 border border-sky-200 dark:border-slate-700 rounded-xl flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2.5">
-                            <div className="w-8 h-8 rounded-full bg-sky-600 dark:bg-sky-500 text-white flex items-center justify-center font-bold text-xs shadow-xs">
-                                {currentUserName.charAt(0)}
-                            </div>
-                            <div>
-                                <div className="flex items-center gap-1.5 font-extrabold text-slate-800 dark:text-white">
-                                    <UserCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                                    <span>کاربر ثبت‌کننده:</span>
-                                    <span className="text-sky-700 dark:text-sky-300 font-black">{currentUserName}</span>
-                                </div>
-                                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                                    ثبت شماره تماس، تغییرات فرم و توضیحات جدید به نام شما در گزارش تماس و فعالیت‌های CRM ثبت و مستندسازی می‌شود.
-                                </p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                            <label htmlFor="FullName" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">نام کامل</label>
-                            <input type="text" id="FullName" value={formState.FullName} onChange={(e) => handleChange('FullName', e.target.value)}
-                                className={`w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white ${errors.FullName ? 'border-red-500' : 'border-slate-300'}`} />
-                            {errors.FullName && <p className="text-red-500 text-xs mt-1">{errors.FullName}</p>}
-                        </div>
-                        <div>
-                            <div className="flex items-center justify-between mb-1">
-                                <label htmlFor="Number" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-                                    شماره تماس
-                                    <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold mr-1"> (ثبت‌کننده: {currentUserName})</span>
-                                </label>
-                                {formState.Number && (
-                                    <button
-                                        type="button"
-                                        onClick={() => loadTelephonyLogs(formState.Number)}
-                                        disabled={isLoadingTelephonyLogs}
-                                        className="text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 flex items-center gap-1 hover:underline"
-                                        title="استعلام سوابق تماس‌های این شماره از سانترال هوشمند"
-                                    >
-                                        <RefreshCw className={`w-3 h-3 ${isLoadingTelephonyLogs ? 'animate-spin' : ''}`} />
-                                        <span>استعلام تماس‌ها</span>
-                                    </button>
-                                )}
-                            </div>
-                            <input 
-                                type="tel" 
-                                id="Number" 
-                                value={formState.Number} 
-                                onChange={(e) => handleChange('Number', e.target.value)}
-                                onBlur={() => {
-                                    if (formState.Number && formState.Number.trim().length >= 10) {
-                                        loadTelephonyLogs(formState.Number);
-                                    }
-                                }}
-                                placeholder="مثال: 09153090724 یا 989153090724"
-                                className={`w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white font-mono ${errors.Number ? 'border-red-500' : 'border-slate-300'}`} 
-                                dir="ltr" 
-                            />
-                            {errors.Number && <p className="text-red-500 text-xs mt-1">{errors.Number}</p>}
-                            {formState.Number && (
-                                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 flex items-center gap-1 font-mono" dir="ltr">
-                                    <span className="text-sky-600 dark:text-sky-400 font-bold">VoIP PBX Query:</span>
-                                    <span>{normalizeToTelephonyNumber(formState.Number)}</span>
-                                </p>
+        <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px] flex justify-center items-center z-50 p-2 sm:p-4"
+            onClick={onClose}
+        >
+            <div
+                className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden"
+                onClick={e => e.stopPropagation()}
+            >
+                {/* Sticky Header with Quick Phone Actions */}
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 shrink-0">
+                    <div className="min-w-0">
+                        <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {user ? `ویرایش پرونده: ${user.FullName || 'بدون نام'}` : 'ثبت مشتری جدید'}
+                        </h2>
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap">
+                            <span>ثبت‌کننده: {currentUserName}</span>
+                            {user?.CarModel && (
+                                <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{user.CarModel}</span>
+                                </>
+                            )}
+                            {cleanPhone && (
+                                <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono tabular-nums" dir="ltr">{cleanPhone}</span>
+                                </>
                             )}
                         </div>
-                        <div>
-                            <label htmlFor="CarModel" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">خودروی درخواستی</label>
-                            <select id="CarModel" value={formState.CarModel} onChange={(e) => handleChange('CarModel', e.target.value)}
-                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300">
-                                {CAR_MODELS.map(model => <option key={model} value={model}>{model}</option>)}
-                            </select>
-                        </div>
-                        <div>
-                            <label htmlFor="leadStatus" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">وضعیت سرنخ</label>
-                            <select 
-                                id="leadStatus" 
-                                value={formState.leadStatus || LeadStatus.NEW} 
-                                onChange={(e) => handleChange('leadStatus', e.target.value as LeadStatus)}
-                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300"
-                            >
-                                {Object.values(LeadStatus).map(status => (
-                                    <option key={status} value={status}>{status}</option>
-                                ))}
-                            </select>
-                        </div>
+                    </div>
 
-                        {/* crmPerson field: Who answered the call */}
-                        <div className="space-y-1.5">
-                            <label htmlFor="crmPerson" className="block text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                                <Headphones className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                                <span>پاسخگوی تماس (crmPerson)</span>
-                            </label>
-                            <select 
-                                id="crmPerson"
-                                value={selectedCrmPerson}
-                                onChange={(e) => {
-                                    const val = e.target.value;
-                                    setSelectedCrmPerson(val);
-                                    if (val !== 'CUSTOM') {
-                                        setCustomCrmPerson('');
-                                    }
-                                }}
-                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300 text-xs sm:text-sm"
-                            >
-                                <option value="">-- بدون پاسخگو / نامشخص --</option>
-                                {availableCrmPersons.map((p) => (
-                                    <option key={p} value={p}>{p} {p === currentUserName ? '(شما)' : ''}</option>
-                                ))}
-                                <option value="CUSTOM">✏️ سایر (تایپ دستی نام پاسخگو)...</option>
-                            </select>
-                            {selectedCrmPerson === 'CUSTOM' && (
-                                <input 
-                                    type="text"
-                                    value={customCrmPerson}
-                                    onChange={(e) => setCustomCrmPerson(e.target.value)}
-                                    placeholder="نام و نام خانوادگی پاسخگوی تماس را وارد کنید..."
-                                    className="w-full px-3 py-2 mt-1.5 border border-sky-300 dark:border-sky-600 rounded-md dark:bg-slate-750 dark:text-white text-xs sm:text-sm bg-sky-50/30"
-                                />
-                            )}
-                        </div>
-
-                        {/* Telephony Statistics Card (Read-only Synchronized Stats) */}
-                        <div className="md:col-span-2 p-3.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl space-y-2">
-                            <div className="flex items-center justify-between pb-1.5 border-b border-slate-200/60 dark:border-slate-700/60">
-                                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
-                                    <PhoneCall className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                                    <span>آمار تماس‌های تلفنی و سانترال (همگام‌سازی خودکار):</span>
-                                </div>
-                                <span className="text-[10px] text-slate-500 dark:text-slate-400 bg-slate-200/70 dark:bg-slate-700 px-2 py-0.5 rounded-full font-bold">
-                                    داده‌های همگام سانترال
-                                </span>
-                            </div>
-                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                                <div className="p-2.5 rounded-lg bg-white dark:bg-slate-750 border border-slate-200/80 dark:border-slate-700 flex flex-col gap-0.5 shadow-2xs">
-                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">تماس‌های موفق:</span>
-                                    <span className="font-black font-mono text-emerald-600 dark:text-emerald-400 text-sm">
-                                        {((formState.successful_calls !== null && formState.successful_calls !== undefined) ? formState.successful_calls : (user?.successful_calls ?? 0)).toLocaleString('fa-IR')} تماس موفق
-                                    </span>
-                                </div>
-                                <div className="p-2.5 rounded-lg bg-white dark:bg-slate-750 border border-slate-200/80 dark:border-slate-700 flex flex-col gap-0.5 shadow-2xs">
-                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">کل تماس‌ها:</span>
-                                    <span className="font-black font-mono text-slate-700 dark:text-slate-200 text-sm">
-                                        {((formState.total_calls !== null && formState.total_calls !== undefined) ? formState.total_calls : (user?.total_calls ?? 0)).toLocaleString('fa-IR')} تماس
-                                    </span>
-                                </div>
-                                <div className="col-span-2 sm:col-span-1 p-2.5 rounded-lg bg-white dark:bg-slate-750 border border-slate-200/80 dark:border-slate-700 flex flex-col gap-0.5 shadow-2xs">
-                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">آخرین تماس موفق:</span>
-                                    <span className="font-bold text-slate-800 dark:text-slate-200 text-xs truncate" title={formState.last_successful_call || user?.last_successful_call || ''}>
-                                        {(formState.last_successful_call || user?.last_successful_call)
-                                            ? formatCallDate(formState.last_successful_call || user?.last_successful_call)
-                                            : 'هنوز تماسی ثبت نشده'}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Previous Call Interactions List from PBX Webhook */}
-                        <div className="md:col-span-2 p-4 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl space-y-3">
-                            <div className="flex items-center justify-between pb-2 border-b border-slate-200/70 dark:border-slate-700 flex-wrap gap-2">
-                                <div className="flex items-center gap-2">
-                                    <span className="p-1.5 rounded-lg bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">
-                                        <Headphones className="w-4 h-4" />
-                                    </span>
-                                    <div>
-                                        <h4 className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-1.5">
-                                            <span>سوابق و تاریخچه تماس‌های قبلی با مشترک</span>
-                                            {telephonyLogs.length > 0 && (
-                                                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-                                                    {telephonyLogs.length.toLocaleString('fa-IR')} تماس
-                                                </span>
-                                            )}
-                                        </h4>
-                                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                            اطلاعات استخراج شده از سانترال (شماره استعلام: <span className="font-mono font-bold" dir="ltr">{normalizeToTelephonyNumber(formState.Number || user?.Number || '') || '---'}</span>)
-                                        </p>
-                                    </div>
-                                </div>
-
+                    <div className="flex items-center gap-2 shrink-0">
+                        {cleanPhone && (
+                            <>
+                                <a
+                                    href={`tel:${cleanPhone}`}
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                                    title="تماس مستقیم با مشتری"
+                                >
+                                    <Phone className="w-3.5 h-3.5" />
+                                    <span className="hidden sm:inline">تماس</span>
+                                </a>
                                 <button
                                     type="button"
-                                    onClick={() => loadTelephonyLogs(formState.Number || user?.Number)}
-                                    disabled={isLoadingTelephonyLogs}
-                                    className="px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-600 flex items-center gap-1 transition-all shadow-2xs disabled:opacity-60"
+                                    onClick={handleCopyPhone}
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap"
+                                    title="کپی شماره تماس"
                                 >
-                                    <RefreshCw className={`w-3.5 h-3.5 text-sky-600 dark:text-sky-400 ${isLoadingTelephonyLogs ? 'animate-spin' : ''}`} />
-                                    <span>{isLoadingTelephonyLogs ? 'در حال استعلام...' : 'بروزرسانی سوابق تماس'}</span>
-                                </button>
-                            </div>
-
-                            {/* Sub-tabs for separating New Calls from Answered Calls */}
-                            {telephonyLogs.length > 0 && (
-                                <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-700/60 rounded-xl border border-slate-200/60 dark:border-slate-700">
-                                    <button
-                                        type="button"
-                                        onClick={() => setCallFilterTab('all')}
-                                        className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 ${
-                                            callFilterTab === 'all'
-                                                ? 'bg-white dark:bg-slate-800 text-slate-800 dark:text-white shadow-xs'
-                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                        }`}
-                                    >
-                                        <span>همه تماس‌ها</span>
-                                        <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
-                                            {telephonyLogs.length}
-                                        </span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setCallFilterTab('new')}
-                                        className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 ${
-                                            callFilterTab === 'new'
-                                                ? 'bg-amber-500 text-white shadow-xs'
-                                                : 'text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                                        }`}
-                                    >
-                                        <PhoneIncoming className="w-3 h-3" />
-                                        <span>تماس‌های جدید (بی‌پاسخ)</span>
-                                        <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded-full ${callFilterTab === 'new' ? 'bg-amber-600 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'}`}>
-                                            {telephonyLogs.filter(c => !((Number(c.callDuration) || 0) > 5)).length}
-                                        </span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setCallFilterTab('answered')}
-                                        className={`px-3 py-1 text-[11px] font-bold rounded-lg transition-all flex items-center gap-1 ${
-                                            callFilterTab === 'answered'
-                                                ? 'bg-emerald-600 text-white shadow-xs'
-                                                : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                                        }`}
-                                    >
-                                        <Headphones className="w-3 h-3" />
-                                        <span>پاسخ داده شده</span>
-                                        <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded-full ${callFilterTab === 'answered' ? 'bg-emerald-700 text-white' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'}`}>
-                                            {telephonyLogs.filter(c => (Number(c.callDuration) || 0) > 5).length}
-                                        </span>
-                                    </button>
-                                </div>
-                            )}
-
-                            {/* Content: Loading / Error / Empty / List */}
-                            {isLoadingTelephonyLogs ? (
-                                <div className="py-6 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                                    <RefreshCw className="w-5 h-5 text-sky-600 animate-spin" />
-                                    <span>در حال استخراج تاریخچه تماس‌های این شماره از سانترال...</span>
-                                </div>
-                            ) : telephonyError ? (
-                                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-400 text-xs flex items-center justify-between">
-                                    <div className="flex items-center gap-2">
-                                        <AlertCircle className="w-4 h-4 shrink-0" />
-                                        <span>{telephonyError}</span>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => loadTelephonyLogs(formState.Number || user?.Number)}
-                                        className="text-[11px] font-bold underline hover:text-rose-900"
-                                    >
-                                        تلاش دوباره
-                                    </button>
-                                </div>
-                            ) : telephonyLogs.length === 0 ? (
-                                <div className="py-4 text-center text-xs text-slate-500 dark:text-slate-400 bg-white/60 dark:bg-slate-900/40 rounded-lg border border-dashed border-slate-200 dark:border-slate-700">
-                                    {formState.Number ? (
-                                        <span>هیچ سابقه تماسی در سانترال برای شماره <strong className="font-mono text-slate-700 dark:text-slate-200" dir="ltr">{normalizeToTelephonyNumber(formState.Number)}</strong> ثبت نشده است.</span>
+                                    {copiedPhone ? (
+                                        <Check className="w-3.5 h-3.5 text-emerald-600" />
                                     ) : (
-                                        <span>شماره تماس مشتری را وارد کنید تا تاریخچه مکالمات قبلی بارگذاری شود.</span>
+                                        <Copy className="w-3.5 h-3.5" />
                                     )}
-                                </div>
-                            ) : (
-                                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                                    {telephonyLogs
-                                        .filter(c => {
-                                            const isAnswered = (Number(c.callDuration) || 0) > 5;
-                                            if (callFilterTab === 'new') return !isAnswered;
-                                            if (callFilterTab === 'answered') return isAnswered;
-                                            return true;
-                                        })
-                                        .map((call, idx) => {
-                                        const isInbound = call.direction === 'enterprise_did' || call.direction?.toLowerCase().includes('in');
-                                        const isAnswered = (Number(call.callDuration) || 0) > 5;
-                                        const dur = call.callDuration || 0;
-                                        const formattedDuration = dur > 0
-                                            ? (dur >= 60 ? `${Math.floor(dur / 60)} دقیقه و ${dur % 60} ثانیه` : `${dur} ثانیه`)
-                                            : '۰ ثانیه (بدون مکالمه)';
+                                    <span className="hidden sm:inline">{copiedPhone ? 'کپی شد' : 'کپی شماره'}</span>
+                                </button>
+                            </>
+                        )}
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="بستن"
+                            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        >
+                            <CloseIcon />
+                        </button>
+                    </div>
+                </div>
 
+                {/* Mobile Tab Switcher (keeps form above the fold on mobile) */}
+                <div className="lg:hidden px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 shrink-0">
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800">
+                        <button
+                            type="button"
+                            onClick={() => setMobileSection('form')}
+                            className={`py-2 px-3 rounded-md text-xs font-bold transition-colors whitespace-nowrap ${
+                                mobileSection === 'form'
+                                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                    : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                        >
+                            اطلاعات و یادداشت مشتری
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setMobileSection('calls')}
+                            className={`py-2 px-3 rounded-md text-xs font-bold transition-colors whitespace-nowrap tabular-nums ${
+                                mobileSection === 'calls'
+                                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                    : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                        >
+                            سوابق تماس ({telephonyLogs.length.toLocaleString('fa-IR')})
+                        </button>
+                    </div>
+                </div>
+
+                {/* Two-Column Body */}
+                <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden">
+                    <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12">
+                        {/* Primary Column (Right in RTL): Core Customer Fields + Status + Follow-up Note */}
+                        <div
+                            className={`lg:col-span-7 p-5 sm:p-6 space-y-5 lg:border-l border-slate-200 dark:border-slate-800 ${
+                                mobileSection === 'calls' ? 'hidden lg:block' : 'block'
+                            }`}
+                        >
+                            {/* 1. One-Tap Lead Status Selector */}
+                            <div className="space-y-2">
+                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                                    وضعیت فعلی سرنخ (تغییر با یک کلیک)
+                                </label>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {LEAD_STATUS_OPTIONS.map(opt => {
+                                        const isActive = (formState.leadStatus || LeadStatus.NEW) === opt.value;
                                         return (
-                                            <div 
-                                                key={call.id || idx} 
-                                                className={`p-3 rounded-xl border transition-all bg-white dark:bg-slate-750 ${
-                                                    isAnswered 
-                                                        ? 'border-r-4 border-r-emerald-500 border-l border-y border-l-slate-200 dark:border-l-slate-700 border-y-slate-200 dark:border-y-slate-700' 
-                                                        : 'border-r-4 border-r-amber-500 border-l border-y border-l-slate-200 dark:border-l-slate-700 border-y-slate-200 dark:border-y-slate-700'
-                                                } shadow-2xs space-y-2`}
+                                            <button
+                                                key={opt.value}
+                                                type="button"
+                                                onClick={() => handleChange('leadStatus', opt.value)}
+                                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                                                    isActive
+                                                        ? opt.activeClass
+                                                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/70'
+                                                }`}
                                             >
-                                                <div className="flex items-center justify-between text-[11px] flex-wrap gap-2 pb-1.5 border-b border-slate-100 dark:border-slate-700/60">
-                                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black flex items-center gap-1 ${
-                                                            isInbound 
-                                                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800' 
-                                                                : 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800'
-                                                        }`}>
-                                                            {isInbound ? <PhoneIncoming className="w-3 h-3" /> : <PhoneOutgoing className="w-3 h-3" />}
-                                                            <span>{isInbound ? 'تماس ورودی به شرکت' : 'تماس خروجی'}</span>
-                                                        </span>
-
-                                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
-                                                            isAnswered 
-                                                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300' 
-                                                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
-                                                        }`}>
-                                                            {isAnswered ? '✓ پاسخ داده شده' : '⏳ تماس جدید (بی‌پاسخ)'}
-                                                        </span>
-
-                                                        {call.queueName && (
-                                                            <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                                                صف: {call.queueName}
-                                                            </span>
-                                                        )}
-                                                    </div>
-
-                                                    <span className="font-mono text-slate-400 text-[10px]" dir="ltr">
-                                                        {call.callTime ? formatCallDate(call.callTime) : '-'}
-                                                    </span>
-                                                </div>
-
-                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
-                                                    <div className="flex flex-col">
-                                                        <span className="text-slate-400 flex items-center gap-1">
-                                                            <Headphones className="w-3 h-3 text-sky-500" />
-                                                            پاسخگو / مقصد:
-                                                        </span>
-                                                        {(() => {
-                                                            const rawId = extractResponderIdentifier(call, formState.Number || user?.Number);
-                                                            const resolved = resolveTelephonyResponderName(rawId, staffUsers, getResponderAliases());
-                                                            return (
-                                                                <span className="font-bold text-slate-700 dark:text-slate-200 mt-0.5">
-                                                                    {resolved.name}
-                                                                    {resolved.isNameResolved && resolved.rawFormatted && resolved.rawFormatted !== resolved.name ? (
-                                                                        <span className="font-mono text-[9px] text-slate-400 mr-1" dir="ltr">({resolved.rawFormatted})</span>
-                                                                    ) : null}
-                                                                </span>
-                                                            );
-                                                        })()}
-                                                    </div>
-
-                                                    <div className="flex flex-col">
-                                                        <span className="text-slate-400 flex items-center gap-1">
-                                                            <Phone className="w-3 h-3 text-emerald-500" />
-                                                            تماس‌گیرنده:
-                                                        </span>
-                                                        <span className="font-bold font-mono text-slate-700 dark:text-slate-200 mt-0.5" dir="ltr">
-                                                            {call.operator || formState.Number}
-                                                        </span>
-                                                    </div>
-
-                                                    <div className="flex flex-col">
-                                                        <span className="text-slate-400 flex items-center gap-1">
-                                                            <Clock className="w-3 h-3 text-emerald-500" />
-                                                            مدت مکالمه:
-                                                        </span>
-                                                        <span className="font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
-                                                            {formattedDuration}
-                                                        </span>
-                                                    </div>
-
-                                                    <div className="flex flex-col">
-                                                        <span className="text-slate-400 flex items-center gap-1">
-                                                            <Clock className="w-3 h-3 text-amber-500" />
-                                                            انتظار / علت قطع:
-                                                        </span>
-                                                        <span className="font-medium text-slate-700 dark:text-slate-200 mt-0.5 truncate" title={call.disconnectionCause}>
-                                                            {(call.waitingTime ?? 0)} ثانیه | {formatDisconnectionCause(call.disconnectionCause)}
-                                                        </span>
-                                                    </div>
-                                                </div>
-                                            </div>
+                                                {opt.shortLabel}
+                                            </button>
                                         );
                                     })}
                                 </div>
-                            )}
-                        </div>
+                            </div>
 
-                        {formState.leadStatus === LeadStatus.LOST && (
-                            <div className="md:col-span-2 p-4 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 rounded-xl space-y-3">
-                                <label className="block text-xs font-bold text-red-700 dark:text-red-400">⚠️ علت شکست معامله (معامله ناموفق)</label>
-                                <div>
+                            {/* Conditional Fail Reason when status is LOST */}
+                            {formState.leadStatus === LeadStatus.LOST && (
+                                <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 space-y-2.5">
+                                    <label className="block text-xs font-bold text-rose-800 dark:text-rose-300">
+                                        علت شکست معامله (الزامی برای وضعیت ناموفق)
+                                    </label>
                                     <select
                                         value={formState.failReason || ''}
-                                        onChange={(e) => handleChange('failReason', e.target.value)}
-                                        className="w-full px-3 py-2 text-xs border rounded-lg dark:bg-slate-800 dark:border-slate-700 dark:text-white border-slate-300"
+                                        onChange={e => handleChange('failReason', e.target.value)}
+                                        className="w-full px-3 py-2 text-xs rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
                                     >
                                         <option value="">-- انتخاب علت شکست معامله --</option>
                                         <option value="قیمت بالا / عدم توافق مالی روی جزئیات معامله">قیمت بالا / عدم توافق مالی روی جزئیات معامله</option>
@@ -648,78 +517,490 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, onSave, user, lo
                                         <option value="یافتن مورد مناسب‌تر در بازار آزاد">یافتن مورد مناسب‌تر در بازار آزاد</option>
                                         <option value="سایر دلایل">سایر دلایل</option>
                                     </select>
-                                    {errors.failReason && <p className="text-red-500 text-xs mt-1 font-bold">{errors.failReason}</p>}
-                                </div>
-                                <div>
+                                    {errors.failReason && (
+                                        <p className="text-rose-600 dark:text-rose-400 text-xs font-semibold">{errors.failReason}</p>
+                                    )}
                                     <textarea
                                         value={formState.failExplanation || ''}
-                                        onChange={(e) => handleChange('failExplanation', e.target.value)}
-                                        placeholder="توضیحات تکمیلی علت شکست معامله..."
+                                        onChange={e => handleChange('failExplanation', e.target.value)}
+                                        placeholder="توضیحات تکمیلی علت عدم خرید..."
                                         rows={2}
-                                        className="w-full px-3 py-2 text-xs border rounded-lg dark:bg-slate-800 dark:border-slate-700 dark:text-white border-slate-300"
+                                        className="w-full px-3 py-2 text-xs rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
                                     />
                                 </div>
+                            )}
+
+                            {/* 2. Core Identity Fields */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                <div>
+                                    <label
+                                        htmlFor="FullName"
+                                        className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                                    >
+                                        نام کامل مشتری <span className="text-rose-500">*</span>
+                                    </label>
+                                    <input
+                                        type="text"
+                                        id="FullName"
+                                        value={formState.FullName}
+                                        onChange={e => handleChange('FullName', e.target.value)}
+                                        placeholder="نام و نام خانوادگی مشتری"
+                                        className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 ${
+                                            errors.FullName
+                                                ? 'border-rose-500'
+                                                : 'border-slate-300 dark:border-slate-700'
+                                        }`}
+                                    />
+                                    {errors.FullName && (
+                                        <p className="text-rose-600 dark:text-rose-400 text-xs mt-1">{errors.FullName}</p>
+                                    )}
+                                </div>
+
+                                <div>
+                                    <div className="flex items-center justify-between mb-1.5">
+                                        <label
+                                            htmlFor="Number"
+                                            className="block text-xs font-bold text-slate-700 dark:text-slate-300"
+                                        >
+                                            شماره تماس <span className="text-rose-500">*</span>
+                                        </label>
+                                        {formState.Number && (
+                                            <button
+                                                type="button"
+                                                onClick={() => loadTelephonyLogs(formState.Number)}
+                                                disabled={isLoadingTelephonyLogs}
+                                                className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1 disabled:opacity-60"
+                                            >
+                                                <RefreshCw className={`w-3 h-3 ${isLoadingTelephonyLogs ? 'animate-spin' : ''}`} />
+                                                <span>استعلام VoIP</span>
+                                            </button>
+                                        )}
+                                    </div>
+                                    <input
+                                        type="tel"
+                                        id="Number"
+                                        value={formState.Number}
+                                        onChange={e => handleChange('Number', e.target.value)}
+                                        onBlur={() => {
+                                            if (formState.Number && formState.Number.trim().length >= 10) {
+                                                loadTelephonyLogs(formState.Number);
+                                            }
+                                        }}
+                                        placeholder="09123456789"
+                                        dir="ltr"
+                                        className={`w-full px-3.5 py-2.5 text-sm rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono tabular-nums text-left focus:outline-none focus:ring-2 focus:ring-sky-500 ${
+                                            errors.Number
+                                                ? 'border-rose-500'
+                                                : 'border-slate-300 dark:border-slate-700'
+                                        }`}
+                                    />
+                                    {errors.Number && (
+                                        <p className="text-rose-600 dark:text-rose-400 text-xs mt-1">{errors.Number}</p>
+                                    )}
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor="CarModel"
+                                        className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                                    >
+                                        <Car className="w-3.5 h-3.5 text-slate-400" />
+                                        <span>خودروی درخواستی</span>
+                                    </label>
+                                    <select
+                                        id="CarModel"
+                                        value={formState.CarModel}
+                                        onChange={e => handleChange('CarModel', e.target.value)}
+                                        className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                    >
+                                        {CAR_MODELS.map(model => (
+                                            <option key={model} value={model}>{model}</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label
+                                        htmlFor="crmPerson"
+                                        className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+                                    >
+                                        <Headphones className="w-3.5 h-3.5 text-slate-400" />
+                                        <span>کارشناس پاسخگو</span>
+                                    </label>
+                                    <select
+                                        id="crmPerson"
+                                        value={selectedCrmPerson}
+                                        onChange={e => {
+                                            const val = e.target.value;
+                                            setSelectedCrmPerson(val);
+                                            if (val !== 'CUSTOM') setCustomCrmPerson('');
+                                        }}
+                                        className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                    >
+                                        <option value="">-- بدون پاسخگو / نامشخص --</option>
+                                        {availableCrmPersons.map(p => (
+                                            <option key={p} value={p}>
+                                                {p} {p === currentUserName ? '(شما)' : ''}
+                                            </option>
+                                        ))}
+                                        <option value="CUSTOM">سایر (وارد کردن نام دستی)...</option>
+                                    </select>
+                                    {selectedCrmPerson === 'CUSTOM' && (
+                                        <input
+                                            type="text"
+                                            value={customCrmPerson}
+                                            onChange={e => setCustomCrmPerson(e.target.value)}
+                                            placeholder="نام و نام خانوادگی کارشناس پاسخگو..."
+                                            className="w-full px-3.5 py-2 mt-2 text-sm rounded-lg border border-sky-300 dark:border-sky-700 bg-sky-50/40 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                        />
+                                    )}
+                                </div>
                             </div>
-                        )}
-                         <div>
-                            <label htmlFor="reference" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">مرجع / کانال تبلیغاتی</label>
-                            <input
-                                type="text"
-                                id="reference"
-                                list="usermodal-ad-channels"
-                                value={formState.reference}
-                                onChange={(e) => handleChange('reference', e.target.value)}
-                                placeholder="مثلاً: اینستاگرام، دیوار، وب‌سایت، مراجعه حضوری..."
-                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300"
-                            />
-                            <datalist id="usermodal-ad-channels">
-                                <option value="اینستاگرام" />
-                                <option value="دیوار" />
-                                <option value="وب‌سایت نمایندگی" />
-                                <option value="تلگرام" />
-                                <option value="بله و واتساپ" />
-                                <option value="پیامک انبوه" />
-                                <option value="مراجعه حضوری و معرفی مشتریان" />
-                            </datalist>
-                        </div>
-                        <div>
-                            <label htmlFor="Province" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">استان</label>
-                            <input type="text" id="Province" value={formState.Province || ''} onChange={(e) => handleChange('Province', e.target.value)}
-                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300" />
-                        </div>
-                        <div>
-                            <label htmlFor="City" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">شهر</label>
-                            <input type="text" id="City" value={formState.City} onChange={(e) => handleChange('City', e.target.value)}
-                                className="w-full px-3 py-2 border rounded-md dark:bg-slate-700 dark:border-slate-600 dark:text-white border-slate-300" />
-                        </div>
-                        <div className="md:col-span-2">
-                            <div className="flex items-center justify-between mb-1">
-                                <label htmlFor="Decription" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-                                    توضیحات و یادداشت‌ها
-                                    <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold mr-1"> (نویسنده: {currentUserName})</span>
-                                </label>
+
+                            {/* 3. Elevated Notes / Follow-Up Description with Quick Templates */}
+                            <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <label
+                                        htmlFor="Decription"
+                                        className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300"
+                                    >
+                                        <FileText className="w-3.5 h-3.5 text-slate-400" />
+                                        <span>گزارش تماس و یادداشت پیگیری</span>
+                                    </label>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleAppendMySignature()}
+                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline"
+                                    >
+                                        <PlusCircle className="w-3.5 h-3.5" />
+                                        <span>درج نام و تاریخ من</span>
+                                    </button>
+                                </div>
+
+                                <textarea
+                                    id="Decription"
+                                    rows={4}
+                                    value={formState.Decription}
+                                    onChange={e => handleChange('Decription', e.target.value)}
+                                    placeholder="خلاصه صحبت، نیاز مشتری، زمان تماس بعدی یا نتیجه پیگیری را ثبت کنید..."
+                                    className="w-full px-3.5 py-2.5 text-sm leading-relaxed rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                />
+
+                                <div className="flex flex-wrap gap-1.5">
+                                    {QUICK_NOTE_TEMPLATES.map(tpl => (
+                                        <button
+                                            key={tpl}
+                                            type="button"
+                                            onClick={() => handleAppendMySignature(tpl)}
+                                            className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 transition-colors"
+                                        >
+                                            + {tpl}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* 4. Collapsible Secondary Details (Channel, Province, City) */}
+                            <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
                                 <button
                                     type="button"
-                                    onClick={handleAppendMySignature}
-                                    className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 hover:underline flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-900/50"
+                                    onClick={() => setIsExtraOpen(v => !v)}
+                                    className="w-full flex items-center justify-between py-1 text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
                                 >
-                                    <PlusCircle className="w-3 h-3" />
-                                    <span>درج نام و تاریخ یادداشت من</span>
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <MapPin className="w-3.5 h-3.5" />
+                                        <span>اطلاعات تکمیلی (کانال تبلیغاتی، استان و شهر)</span>
+                                        {(formState.reference || formState.Province || formState.City) && (
+                                            <span className="font-normal text-slate-400">
+                                                · {[formState.reference, formState.Province, formState.City].filter(Boolean).join(' / ')}
+                                            </span>
+                                        )}
+                                    </span>
+                                    {isExtraOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                </button>
+
+                                {isExtraOpen && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-3">
+                                        <div>
+                                            <label
+                                                htmlFor="reference"
+                                                className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                                            >
+                                                مرجع / کانال
+                                            </label>
+                                            <input
+                                                type="text"
+                                                id="reference"
+                                                list="usermodal-ad-channels"
+                                                value={formState.reference}
+                                                onChange={e => handleChange('reference', e.target.value)}
+                                                placeholder="اینستاگرام، دیوار، وب‌سایت..."
+                                                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                            />
+                                            <datalist id="usermodal-ad-channels">
+                                                <option value="اینستاگرام" />
+                                                <option value="دیوار" />
+                                                <option value="وب‌سایت نمایندگی" />
+                                                <option value="تلگرام" />
+                                                <option value="بله و واتساپ" />
+                                                <option value="پیامک انبوه" />
+                                                <option value="مراجعه حضوری و معرفی مشتریان" />
+                                            </datalist>
+                                        </div>
+                                        <div>
+                                            <label
+                                                htmlFor="Province"
+                                                className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                                            >
+                                                استان
+                                            </label>
+                                            <input
+                                                type="text"
+                                                id="Province"
+                                                value={formState.Province || ''}
+                                                onChange={e => handleChange('Province', e.target.value)}
+                                                placeholder="نام استان"
+                                                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label
+                                                htmlFor="City"
+                                                className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                                            >
+                                                شهر
+                                            </label>
+                                            <input
+                                                type="text"
+                                                id="City"
+                                                value={formState.City}
+                                                onChange={e => handleChange('City', e.target.value)}
+                                                placeholder="نام شهر"
+                                                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Secondary Column (Left in RTL): VoIP Summary & Call History */}
+                        <div
+                            className={`lg:col-span-5 bg-slate-50/70 dark:bg-slate-950/40 p-5 sm:p-6 flex flex-col gap-4 ${
+                                mobileSection === 'form' ? 'hidden lg:flex' : 'flex'
+                            }`}
+                        >
+                            {/* Header */}
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                    <PhoneCall className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                                    <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                                        سوابق تماس سانترال
+                                    </h3>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => loadTelephonyLogs(formState.Number || user?.Number)}
+                                    disabled={isLoadingTelephonyLogs}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-60"
+                                >
+                                    <RefreshCw className={`w-3.5 h-3.5 ${isLoadingTelephonyLogs ? 'animate-spin' : ''}`} />
+                                    <span>بروزرسانی</span>
                                 </button>
                             </div>
-                            <textarea 
-                                id="Decription" 
-                                rows={3} 
-                                value={formState.Decription} 
-                                onChange={(e) => handleChange('Decription', e.target.value)}
-                                placeholder="توضیحات یا یادداشت جدید خود را اینجا بنویسید..."
-                                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-600 rounded-md dark:bg-slate-700 dark:text-white" 
-                            />
+
+                            {/* Compact Hairline Stats Row */}
+                            <div className="grid grid-cols-3 divide-x divide-x-reverse divide-slate-200 dark:divide-slate-800 border-y border-slate-200 dark:border-slate-800 py-3">
+                                <div className="px-2 text-center">
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">تماس موفق</div>
+                                    <div className="text-base font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
+                                        {successfulStat.toLocaleString('fa-IR')}
+                                    </div>
+                                </div>
+                                <div className="px-2 text-center">
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">کل تماس‌ها</div>
+                                    <div className="text-base font-bold font-mono tabular-nums text-slate-800 dark:text-slate-200 mt-0.5">
+                                        {totalStat.toLocaleString('fa-IR')}
+                                    </div>
+                                </div>
+                                <div className="px-2 text-center">
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">آخرین موفق</div>
+                                    <div
+                                        className="text-xs font-semibold text-slate-700 dark:text-slate-300 mt-1 truncate"
+                                        title={lastSuccessStat || ''}
+                                    >
+                                        {lastSuccessStat ? formatCallDate(lastSuccessStat) : '—'}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Filter Tabs */}
+                            {telephonyLogs.length > 0 && (
+                                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
+                                    <button
+                                        type="button"
+                                        onClick={() => setCallFilterTab('all')}
+                                        className={`flex-1 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                                            callFilterTab === 'all'
+                                                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                                        }`}
+                                    >
+                                        همه ({telephonyLogs.length.toLocaleString('fa-IR')})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setCallFilterTab('answered')}
+                                        className={`flex-1 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                                            callFilterTab === 'answered'
+                                                ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                                                : 'text-slate-600 dark:text-slate-400 hover:text-emerald-700'
+                                        }`}
+                                    >
+                                        پاسخ‌داده‌شده ({answeredCount.toLocaleString('fa-IR')})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setCallFilterTab('new')}
+                                        className={`flex-1 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                                            callFilterTab === 'new'
+                                                ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-400 shadow-xs'
+                                                : 'text-slate-600 dark:text-slate-400 hover:text-amber-700'
+                                        }`}
+                                    >
+                                        بی‌پاسخ ({missedCount.toLocaleString('fa-IR')})
+                                    </button>
+                                </div>
+                            )}
+
+                            {/* Call List */}
+                            {isLoadingTelephonyLogs ? (
+                                <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                                    <RefreshCw className="w-5 h-5 text-sky-600 animate-spin" />
+                                    <span>در حال دریافت سوابق تماس از سانترال...</span>
+                                </div>
+                            ) : telephonyError ? (
+                                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <AlertCircle className="w-4 h-4 shrink-0" />
+                                        <span>{telephonyError}</span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => loadTelephonyLogs(formState.Number || user?.Number)}
+                                        className="font-semibold underline shrink-0"
+                                    >
+                                        تلاش مجدد
+                                    </button>
+                                </div>
+                            ) : telephonyLogs.length === 0 ? (
+                                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 px-3">
+                                    {formState.Number ? (
+                                        <span>
+                                            سابقه تماسی برای شماره{' '}
+                                            <strong className="font-mono text-slate-700 dark:text-slate-200" dir="ltr">
+                                                {normalizeToTelephonyNumber(formState.Number)}
+                                            </strong>{' '}
+                                            ثبت نشده است.
+                                        </span>
+                                    ) : (
+                                        <span>با وارد کردن شماره تماس، تاریخچه مکالمات سانترال اینجا نمایش داده می‌شود.</span>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto -mx-2 px-2">
+                                    {filteredLogs.map((call, idx) => {
+                                        const isInbound =
+                                            call.direction === 'enterprise_did' ||
+                                            call.direction?.toLowerCase().includes('in');
+                                        const dur = Number(call.callDuration) || 0;
+                                        const isAnswered = dur > 5;
+                                        const formattedDuration =
+                                            dur > 0
+                                                ? dur >= 60
+                                                    ? `${Math.floor(dur / 60)} دقیقه و ${dur % 60} ثانیه`
+                                                    : `${dur} ثانیه`
+                                                : '۰ ثانیه';
+                                        const rawId = extractResponderIdentifier(call, formState.Number || user?.Number);
+                                        const resolved = resolveTelephonyResponderName(
+                                            rawId,
+                                            staffUsers,
+                                            getResponderAliases()
+                                        );
+
+                                        return (
+                                            <div key={call.id || idx} className="py-3 space-y-1.5 text-xs">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-1.5 min-w-0">
+                                                        {isInbound ? (
+                                                            <PhoneIncoming className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                                        ) : (
+                                                            <PhoneOutgoing className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                                                        )}
+                                                        <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                                            {isInbound ? 'ورودی' : 'خروجی'}
+                                                        </span>
+                                                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                                                        <span
+                                                            className={
+                                                                isAnswered
+                                                                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                                                    : 'font-semibold text-amber-700 dark:text-amber-400'
+                                                            }
+                                                        >
+                                                            {isAnswered ? 'پاسخ‌داده‌شده' : 'بی‌پاسخ'}
+                                                        </span>
+                                                    </div>
+                                                    <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                                                        {call.callTime ? formatCallDate(call.callTime) : '-'}
+                                                    </span>
+                                                </div>
+
+                                                <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-600 dark:text-slate-400 pr-5">
+                                                    <span>پاسخگو: {resolved.name}</span>
+                                                    <span aria-hidden="true">·</span>
+                                                    <span className="inline-flex items-center gap-1 tabular-nums">
+                                                        <Clock className="w-3 h-3" />
+                                                        {formattedDuration}
+                                                    </span>
+                                                    {call.queueName && (
+                                                        <>
+                                                            <span aria-hidden="true">·</span>
+                                                            <span>صف {call.queueName}</span>
+                                                        </>
+                                                    )}
+                                                    <span aria-hidden="true">·</span>
+                                                    <span>{formatDisconnectionCause(call.disconnectionCause)}</span>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
                         </div>
                     </div>
-                    <div className="pt-4 border-t dark:border-slate-700 flex justify-end gap-3 sticky bottom-0 bg-white dark:bg-slate-800 py-4 px-6">
-                        <button type="button" onClick={onClose} className="px-6 py-2 bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-300 rounded-lg hover:bg-slate-300 dark:hover:bg-slate-600">انصراف</button>
-                        <button type="submit" className="px-6 py-2 bg-sky-600 text-white rounded-lg hover:bg-sky-700">ذخیره</button>
+
+                    {/* Sticky Footer */}
+                    <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 shrink-0">
+                        <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                            <UserCheck className="w-3.5 h-3.5 text-slate-400" />
+                            <span>تغییرات با نام {currentUserName} ثبت می‌شوند</span>
+                        </div>
+                        <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="px-5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
+                            >
+                                انصراف
+                            </button>
+                            <button
+                                type="submit"
+                                className="px-6 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs transition-colors"
+                            >
+                                {user ? 'ذخیره تغییرات' : 'ثبت مشتری جدید'}
+                            </button>
+                        </div>
                     </div>
                 </form>
             </div>

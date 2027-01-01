@@ -50,6 +50,7 @@ import WordpressManagerPage from './pages/WordpressManagerPage';
 import SocialMediaDashboardPage from './pages/SocialMediaDashboardPage';
 import StaffAnalyticsPage from './pages/StaffAnalyticsPage';
 import CounterRotationPage from './pages/CounterRotationPage';
+import StaffDutiesPage from './pages/StaffDutiesPage';
 import Spinner from './components/Spinner';
 import { LogoutIcon } from './components/icons/LogoutIcon';
 import { SettingsIcon } from './components/icons/SettingsIcon';
@@ -83,11 +84,11 @@ import {
     loadCachedProfile,
     type OfflineCacheStats,
 } from './utils/offlineCache';
-import OfflineStatusBanner from './components/OfflineStatusBanner';
+import OfflineStatusBanner, { useOfflineCacheStatus } from './components/OfflineStatusBanner';
 import type { MyProfile } from './types';
 import AutoRefreshWidget, { REFRESH_OPTIONS, formatRemainingTime } from './components/AutoRefreshWidget';
 
-export type ActiveView = 'home' | 'executive-ai' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'wordpress-manager' | 'social-dashboard' | 'poll' | 'reports' | 'staff-analytics' | 'counter-rotation' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
+export type ActiveView = 'home' | 'executive-ai' | 'ai-assistant' | 'announcements' | 'conditions' | 'inventory' | 'users' | 'cars' | 'car-prices' | 'vehicle-exit' | 'settings' | 'access-control' | 'mcp-server' | 'wordpress-manager' | 'social-dashboard' | 'poll' | 'reports' | 'staff-analytics' | 'counter-rotation' | 'staff-duties' | 'operator-scores' | 'commission' | 'corrective-actions' | 'meeting-minutes' | 'leave-requests' | 'attendance' | 'requests' | 'anonymous-feedback' | 'zero-car-delivery' | 'my-profile' | 'customer-club' | 'notification-center' | 'used-cars' | 'car-orders' | 'bank-letter' | 'leasing' | 'salary-advance' | 'overtime' | 'marketing-planning' | 'advertising-report' | 'advertising-campaigns' | 'advertising-sms-campaigns' | 'advertising-gsc' | 'advertising-writer' | 'advertising-titles' | 'advertising-hooks' | 'advertising-ctas' | 'advertising-contact' | 'collaboration' | 'collaboration-cars' | 'storage-center' | 'org-chart' | 'activity-management' | 'about';
 
 interface MenuItemProps {
     label: string;
@@ -136,6 +137,8 @@ const App: React.FC = () => {
     const [currentUser, setCurrentUser] = useState<MyProfile | null>(null);
     const [offlineCacheStats, setOfflineCacheStats] = useState<OfflineCacheStats>({ count: 0, lastUpdatedMs: null });
     const [isClearingOfflineCache, setIsClearingOfflineCache] = useState<boolean>(false);
+    const offlineStatus = useOfflineCacheStatus();
+    const hasOfflineOrCacheAlert = offlineStatus.isBrowserOffline || offlineStatus.usingCache;
 
     // Hidden Menu Items Visibility State
     const [hiddenMenuItems, setHiddenMenuItems] = useState<string[]>(() => getHiddenMenuItems());
@@ -391,7 +394,7 @@ const App: React.FC = () => {
     }, [currentUser]);
 
     const canAccessView = (view: ActiveView): boolean => {
-        if (view === 'home' || view === 'my-profile' || view === 'about' || view === 'ai-assistant' || view === 'counter-rotation') {
+        if (view === 'home' || view === 'my-profile' || view === 'about' || view === 'ai-assistant' || view === 'counter-rotation' || view === 'staff-duties') {
             return true;
         }
         if (view === 'executive-ai' || view === 'mcp-server' || view === 'wordpress-manager') return isFullAccessUser;
@@ -479,6 +482,7 @@ const App: React.FC = () => {
                 { view: 'org-chart' as ActiveView, label: 'چارت سازمانی', icon: <Network className="w-5 h-5 text-sky-500" /> },
                 { view: 'activity-management' as ActiveView, label: 'مدیریت و ثبت فعالیت‌ها', icon: <ClipboardCheck className="w-5 h-5 text-emerald-500" /> },
                 { view: 'counter-rotation' as ActiveView, label: 'نوبت‌دهی کانتر حضوری', icon: <Shuffle className="w-5 h-5 text-emerald-600" /> },
+                { view: 'staff-duties' as ActiveView, label: 'شرح وظایف و یادآوری روزانه', icon: <ClipboardCheck className="w-5 h-5 text-teal-500" /> },
                 { view: 'requests' as ActiveView, label: 'درخواست‌ها', icon: <FileText className="w-5 h-5 text-amber-500" /> },
                 { view: 'attendance' as ActiveView, label: 'حضور و غیاب', icon: <Clock className="w-5 h-5 text-emerald-500 font-bold" /> },
                 { view: 'storage-center' as ActiveView, label: 'انبارداری', icon: <Boxes className="w-5 h-5 text-indigo-500" /> },
@@ -666,19 +670,28 @@ const App: React.FC = () => {
                     >
                         <div className="relative flex items-center justify-center w-11 h-11 rounded-full bg-gradient-to-tr from-sky-500 to-indigo-600 text-white shadow-md shadow-sky-500/20 group-hover:scale-105 transition-transform flex-shrink-0">
                             <RefreshCw className={`w-5 h-5 text-white ${isRefreshing ? 'animate-spin' : 'group-hover:rotate-180 transition-transform duration-500'}`} />
-                            {refreshInterval > 0 && (
+                            {hasOfflineOrCacheAlert ? (
+                                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5" title="آفلاین یا نمایش اطلاعات از کش محلی">
+                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                                    <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-amber-500 border-2 border-white dark:border-slate-900"></span>
+                                </span>
+                            ) : refreshInterval > 0 ? (
                                 <span className="absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5">
                                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                                     <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500 border-2 border-white dark:border-slate-900"></span>
                                 </span>
-                            )}
+                            ) : null}
                         </div>
                         <div className="overflow-hidden">
                             <h1 className="text-xs font-black text-slate-800 dark:text-white leading-tight group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">
                                 آتولید
                             </h1>
-                            <p className="text-[10px] font-bold text-slate-400 mt-0.5 truncate">
-                                {refreshInterval > 0
+                            <p className={`text-[10px] font-bold mt-0.5 truncate ${hasOfflineOrCacheAlert ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'}`}>
+                                {offlineStatus.isBrowserOffline
+                                    ? 'آفلاین (کش محلی)'
+                                    : offlineStatus.usingCache
+                                    ? 'نمایش از کش محلی'
+                                    : refreshInterval > 0
                                     ? `خودکار: ${formatRemainingTime(countdown)}`
                                     : 'پیشخوان یکپارچه مدیریت خودرو'}
                             </p>
@@ -965,6 +978,7 @@ const App: React.FC = () => {
                         isRefreshing={isRefreshing}
                         countdown={countdown}
                         variant="compact-header"
+                        hasOfflineAlert={hasOfflineOrCacheAlert}
                     />
                     <button onClick={() => setActiveView('my-profile')} className="p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
                         <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 font-bold text-xs">
@@ -976,7 +990,6 @@ const App: React.FC = () => {
 
             {/* Main Content Area */}
             <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden pt-16 lg:pt-0 pb-20 lg:pb-0">
-                <OfflineStatusBanner onRetry={triggerManualRefresh} />
                 {!canAccessView(activeView) ? (
                     <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center">
                         <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 mb-4">
@@ -1022,6 +1035,7 @@ const App: React.FC = () => {
                 {activeView === 'reports' && <ReportsPage loggedInUser={currentUser} />}
                 {activeView === 'staff-analytics' && <StaffAnalyticsPage />}
                 {activeView === 'counter-rotation' && <CounterRotationPage loggedInUser={currentUser} />}
+                {activeView === 'staff-duties' && <StaffDutiesPage loggedInUser={currentUser} />}
                 {activeView === 'operator-scores' && <OperatorCallScoresPage />}
                 {activeView === 'settings' && <SettingsPage />}
                 {activeView === 'mcp-server' && isFullAccessUser && <McpCenterPage />}
@@ -1114,6 +1128,13 @@ const App: React.FC = () => {
                             isRefreshing={isRefreshing}
                             countdown={countdown}
                             variant="sidebar"
+                        />
+
+                        {/* Live Offline / Cache Display (moved from main workspace header) */}
+                        <OfflineStatusBanner
+                            onRetry={triggerManualRefresh}
+                            variant="embedded"
+                            externalState={offlineStatus}
                         />
 
                         {/* Offline Cache Status & Clear Action */}

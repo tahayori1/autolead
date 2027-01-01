@@ -182,6 +182,7 @@ const UsersPage: React.FC<UsersPageProps> = ({ initialFilters, onFiltersCleared,
     const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
     const [surveyLinkUser, setSurveyLinkUser] = useState<User | null>(null);
     const [crmViewMode, setCrmViewMode] = useState<'unified' | 'pipeline'>('unified');
+    const [isSyncPanelOpen, setIsSyncPanelOpen] = useState<boolean>(false);
     const isCrmAdmin = Boolean(
         loggedInUser?.permission_level === 0 ||
         Number(loggedInUser?.permission_level ?? 0) >= 10 ||
@@ -2482,300 +2483,294 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
 
     return (
         <>
-            <main className="container mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full flex flex-col min-h-full">
-                <div className="bg-white dark:bg-slate-800 p-6 rounded-lg shadow-md mb-6 space-y-4 flex-shrink-0">
-                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+            <main className="container mx-auto px-3 sm:px-5 lg:px-6 py-4 w-full flex flex-col min-h-full gap-4">
+                <div className="bg-white dark:bg-slate-900 px-4 py-3.5 sm:px-5 sm:py-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 flex-shrink-0">
+                    {/* Row 1: Title, Mode Switcher, and Primary Actions */}
+                    <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
                         <div className="flex flex-wrap items-center gap-3">
-                            <h2 className="text-xl font-bold text-slate-700 dark:text-slate-100 font-extrabold">مدیریت ارتباط با مشتری (CRM)</h2>
-                            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700">
+                            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                مدیریت مشتریان (CRM)
+                            </h2>
+                            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
                                 <button
                                     type="button"
                                     onClick={() => setCrmViewMode('unified')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                                         crmViewMode === 'unified'
-                                            ? 'bg-sky-600 text-white shadow-sm'
-                                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                                     }`}
                                 >
                                     <List className="w-3.5 h-3.5" />
-                                    مراحل و لیست یکپارچه CRM
+                                    لیست یکپارچه
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setCrmViewMode('pipeline')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                                         crmViewMode === 'pipeline'
-                                            ? 'bg-sky-600 text-white shadow-sm'
-                                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                                     }`}
                                 >
                                     <GitBranch className="w-3.5 h-3.5" />
-                                    پایپ‌لاین گام‌بندی‌شده سفارشی
+                                    پایپ‌لاین سفارشی
                                 </button>
                             </div>
                         </div>
 
                         {crmViewMode === 'unified' && (
-                        <div className="flex flex-wrap gap-2">
-                            <button
-                                onClick={() => setIsImportModalOpen(true)}
-                                className="bg-emerald-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-emerald-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
-                            >
-                                <FileSpreadsheet className="w-4 h-4" />
-                                درون‌ریزی از اکسل
-                            </button>
-                            <button
-                                onClick={handleAddNew}
-                                className="bg-sky-600 text-white font-semibold px-4 py-2 rounded-lg hover:bg-sky-700 transition-colors duration-300 shadow-sm flex items-center gap-2 text-sm"
-                            >
-                                <PlusIcon />
-                                افزودن مشتری جدید
-                            </button>
-                        </div>
+                            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsSyncPanelOpen(v => !v)}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                                        isSyncPanelOpen
+                                            ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white'
+                                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                    }`}
+                                    title="مشاهده وضعیت کش مرورگر و بروزرسانی داده‌ها"
+                                >
+                                    {(isIncrementalSyncing || isBatchAnalyticsLoading) ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
+                                    ) : (
+                                        <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+                                    )}
+                                    <span>بروزرسانی و کش</span>
+                                    {lastSyncedMs && (
+                                        <span className="text-[11px] font-normal text-slate-400 tabular-nums hidden sm:inline">
+                                            ({new Date(lastSyncedMs).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })})
+                                        </span>
+                                    )}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsImportModalOpen(true)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap"
+                                >
+                                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                                    درون‌ریزی اکسل
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleAddNew}
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition-colors whitespace-nowrap shadow-xs"
+                                >
+                                    <PlusIcon />
+                                    مشتری جدید
+                                </button>
+                            </div>
                         )}
                     </div>
 
-                    {/* Visibility Isolation Rule Strip (active across ALL sections) */}
-                    <div className="bg-sky-50/70 dark:bg-sky-900/20 border border-sky-200 dark:border-sky-800/80 rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-extrabold text-sky-800 dark:text-sky-200">
-                                <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                                قانون نمایش سرنخ‌ها:
-                            </span>
-                            <span className="text-slate-700 dark:text-slate-200 font-medium">
-                                {enforceCallVisibility
-                                    ? 'در هر بخش فقط سرنخ‌هایی نمایش داده می‌شوند که با شما تماس موفق داشته‌اند یا هنوز هیچکس با آن‌ها مکالمه نداشته است.'
-                                    : 'حالت مدیر فعال است: تمامی سرنخ‌های تیم (حتی دارای مکالمه با سایر همکاران) نمایش داده می‌شوند.'}
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200 font-bold">
-                                    تماس موفق با من: {visibilitySummary.mine.toLocaleString('fa-IR')}
+                    {/* Collapsible Browser Cache & Delta Sync Controls (hidden by default for clean workspace) */}
+                    {crmViewMode === 'unified' && isSyncPanelOpen && (
+                        <div className="bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
+                                <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
+                                    <Database className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                                    کش محلی CRM
                                 </span>
-                                <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 font-bold">
-                                    بدون مکالمه (آزاد): {visibilitySummary.unclaimed.toLocaleString('fa-IR')}
+                                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                                <span className="tabular-nums">
+                                    {(crmSnapshotRef.current?.users.length ?? users.length).toLocaleString('fa-IR')} سرنخ
+                                    {Object.keys(telephonyLogsByPhone10).length > 0 && ` · ${Object.keys(telephonyLogsByPhone10).length.toLocaleString('fa-IR')} شماره VoIP`}
                                 </span>
-                                {enforceCallVisibility && visibilitySummary.hiddenOther > 0 && (
-                                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200 font-bold">
-                                        فیلترشده (همکار دیگر): {visibilitySummary.hiddenOther.toLocaleString('fa-IR')}
-                                    </span>
+                                {loadedFromCache && (
+                                    <>
+                                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">بارگذاری سریع از کش</span>
+                                    </>
+                                )}
+                                {lastDeltaInfo && (
+                                    <>
+                                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                                        <span className="text-sky-700 dark:text-sky-400">{lastDeltaInfo}</span>
+                                    </>
                                 )}
                             </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={handleCombinedIncrementalUpdate}
+                                    disabled={isIncrementalSyncing || isBatchAnalyticsLoading}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 transition-colors"
+                                >
+                                    {(isIncrementalSyncing || isBatchAnalyticsLoading) ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                        <RefreshCw className="w-3.5 h-3.5" />
+                                    )}
+                                    دریافت تغییرات جدید
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => runCrmIncrementalSync({ forceFull: true, silent: false })}
+                                    disabled={isIncrementalSyncing}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                                >
+                                    بازسازی کامل کش
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleClearCrmCache}
+                                    disabled={isIncrementalSyncing}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 transition-colors"
+                                >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    پاک کردن کش
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Row 2: Slim Visibility Rule Metadata Line */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                                <ShieldCheck className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                                {enforceCallVisibility ? 'نمایش سرنخ‌های مجاز شما' : 'حالت مدیر (همه سرنخ‌های تیم)'}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                            <span className="tabular-nums">
+                                تماس موفق با من: <strong className="text-emerald-700 dark:text-emerald-400">{visibilitySummary.mine.toLocaleString('fa-IR')}</strong>
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                            <span className="tabular-nums">
+                                آزاد (بدون مکالمه): <strong className="text-slate-800 dark:text-slate-200">{visibilitySummary.unclaimed.toLocaleString('fa-IR')}</strong>
+                            </span>
+                            {enforceCallVisibility && visibilitySummary.hiddenOther > 0 && (
+                                <>
+                                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                                    <span className="tabular-nums">
+                                        مربوط به سایر همکاران: <strong className="text-amber-700 dark:text-amber-400">{visibilitySummary.hiddenOther.toLocaleString('fa-IR')}</strong>
+                                    </span>
+                                </>
+                            )}
                         </div>
                         {isCrmAdmin && (
                             <button
                                 type="button"
                                 onClick={() => setShowAllTeamLeads(v => !v)}
-                                className={`shrink-0 px-3 py-1.5 rounded-lg font-bold border transition-colors ${
+                                className={`shrink-0 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors whitespace-nowrap ${
                                     showAllTeamLeads
-                                        ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
-                                        : 'bg-white dark:bg-slate-800 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-700 hover:bg-sky-100 dark:hover:bg-sky-900/40'
+                                        ? 'bg-amber-600 text-white border-amber-600 hover:bg-amber-700'
+                                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                                 }`}
                             >
-                                {showAllTeamLeads ? 'بازگشت به حالت سرنخ‌های مجاز من' : 'نمایش همه سرنخ‌های تیم (ویژه مدیر)'}
+                                {showAllTeamLeads ? 'بازگشت به سرنخ‌های من' : 'نمایش همه سرنخ‌های تیم'}
                             </button>
                         )}
                     </div>
 
                     {crmViewMode === 'unified' && (
-                    <>
-                    {/* Unified 9-Section Existing CRM Stage Bar */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-2">
-                        {[
-                            {
-                                id: 'all',
-                                label: 'همه سرنخ‌ها',
-                                count: sectionCounts.all,
-                                icon: Users,
-                                active: filters.status === 'all' && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
-                                color: 'slate',
-                                onClick: () => setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'all', meetingFilter: 'all' })),
-                            },
-                            {
-                                id: 'new',
-                                label: 'جدید (دست‌نخورده)',
-                                count: sectionCounts.new,
-                                icon: Sparkles,
-                                active: filters.status === LeadStatus.NEW && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
-                                color: 'sky',
-                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.NEW, activityFilter: 'all', meetingFilter: 'all' })),
-                            },
-                            {
-                                id: 'in_progress',
-                                label: 'در جریان پیگیری',
-                                count: sectionCounts.inProgress,
-                                icon: Clock,
-                                active: (filters.status as string) === 'in_progress' && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
-                                color: 'amber',
-                                onClick: () => setFilters(prev => ({ ...prev, status: 'in_progress', activityFilter: 'all', meetingFilter: 'all' })),
-                            },
-                            {
-                                id: 'no_answer',
-                                label: 'پاسخ نداد',
-                                count: sectionCounts.noAnswer,
-                                icon: PhoneOff,
-                                active: filters.status === LeadStatus.NO_ANSWER && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
-                                color: 'orange',
-                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.NO_ANSWER, activityFilter: 'all', meetingFilter: 'all' })),
-                            },
-                            {
-                                id: 'won',
-                                label: 'خرید موفق',
-                                count: sectionCounts.won,
-                                icon: CheckCircle2,
-                                active: filters.status === LeadStatus.WON && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
-                                color: 'emerald',
-                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.WON, activityFilter: 'all', meetingFilter: 'all' })),
-                            },
-                            {
-                                id: 'lost',
-                                label: 'ناموفق',
-                                count: sectionCounts.lost,
-                                icon: XCircle,
-                                active: filters.status === LeadStatus.LOST && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
-                                color: 'rose',
-                                onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.LOST, activityFilter: 'all', meetingFilter: 'all' })),
-                            },
-                            {
-                                id: 'no_activity',
-                                label: 'بدون گزارش تماس',
-                                count: sectionCounts.noActivity,
-                                icon: FileX2,
-                                active: filters.activityFilter === 'no_activity',
-                                color: 'indigo',
-                                onClick: () => {
-                                    loadActivityData();
-                                    setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'no_activity', meetingFilter: 'all' }));
-                                },
-                            },
-                            {
-                                id: 'has_activity',
-                                label: 'دارای گزارش تماس',
-                                count: sectionCounts.hasActivity,
-                                icon: FileCheck2,
-                                active: filters.activityFilter === 'has_activity',
-                                color: 'teal',
-                                onClick: () => {
-                                    loadActivityData();
-                                    setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'has_activity', meetingFilter: 'all' }));
-                                },
-                            },
-                            {
-                                id: 'has_meeting',
-                                label: 'دارای ملاقات حضوری',
-                                count: sectionCounts.hasMeeting,
-                                icon: CalendarCheck,
-                                active: filters.meetingFilter === 'has_meeting',
-                                color: 'violet',
-                                onClick: () => {
-                                    loadMeetingData();
-                                    setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'all', meetingFilter: 'has_meeting' }));
-                                },
-                            },
-                        ].map((sec) => {
-                            const Icon = sec.icon;
-                            const activeStyles: Record<string, string> = {
-                                slate: 'bg-slate-800 text-white border-slate-800 dark:bg-slate-100 dark:text-slate-900',
-                                sky: 'bg-sky-600 text-white border-sky-600',
-                                amber: 'bg-amber-500 text-white border-amber-500',
-                                orange: 'bg-orange-500 text-white border-orange-500',
-                                emerald: 'bg-emerald-600 text-white border-emerald-600',
-                                rose: 'bg-rose-600 text-white border-rose-600',
-                                indigo: 'bg-indigo-600 text-white border-indigo-600',
-                                teal: 'bg-teal-600 text-white border-teal-600',
-                                violet: 'bg-violet-600 text-white border-violet-600',
-                            };
-                            return (
-                                <button
-                                    key={sec.id}
-                                    type="button"
-                                    onClick={sec.onClick}
-                                    className={`text-right p-2.5 rounded-xl border transition-all flex flex-col justify-between gap-1.5 ${
-                                        sec.active
-                                            ? `${activeStyles[sec.color]} shadow-sm`
-                                            : 'bg-slate-50 dark:bg-slate-900/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
-                                    }`}
-                                >
-                                    <div className="flex items-center justify-between gap-1">
-                                        <Icon className={`w-3.5 h-3.5 shrink-0 ${sec.active ? 'text-white dark:text-slate-900' : 'text-slate-400'}`} />
-                                        <span className={`px-1.5 py-0.5 rounded-full text-[11px] font-extrabold ${
-                                            sec.active
-                                                ? 'bg-white/25 text-white dark:bg-slate-900/15 dark:text-slate-900'
-                                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
-                                        }`}>
-                                            {sec.count.toLocaleString('fa-IR')}
-                                        </span>
-                                    </div>
-                                    <span className="text-[11px] font-bold leading-tight truncate">{sec.label}</span>
-                                </button>
-                            );
-                        })}
-                    </div>
-
-                    {/* Browser Cache & Incremental Delta Sync Bar */}
-                    <div className="bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                            <span className="inline-flex items-center gap-1.5 font-extrabold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-900/30 border border-teal-200 dark:border-teal-800 px-2.5 py-1 rounded-lg">
-                                <Database className="w-3.5 h-3.5" />
-                                کش مرورگر CRM فعال (IndexedDB)
-                            </span>
-                            {loadedFromCache && (
-                                <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-md">
-                                    <Zap className="w-3 h-3" />
-                                    بارگذاری فوری از کش
-                                </span>
-                            )}
-                            <span className="text-slate-600 dark:text-slate-300 font-semibold">
-                                {(crmSnapshotRef.current?.users.length ?? users.length).toLocaleString('fa-IR')} سرنخ کش‌شده
-                                {Object.keys(telephonyLogsByPhone10).length > 0 && ` • ${Object.keys(telephonyLogsByPhone10).length.toLocaleString('fa-IR')} شماره VoIP`}
-                            </span>
-                            {lastSyncedMs && (
-                                <span className="text-slate-500 dark:text-slate-400">
-                                    آخرین همگام‌سازی: {new Date(lastSyncedMs).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}
-                                </span>
-                            )}
-                            {lastDeltaInfo && (
-                                <span className="text-sky-700 dark:text-sky-300 font-medium">
-                                    | {lastDeltaInfo}
-                                </span>
-                            )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                            <button
-                                type="button"
-                                onClick={handleCombinedIncrementalUpdate}
-                                disabled={isIncrementalSyncing || isBatchAnalyticsLoading}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-sm disabled:opacity-50 transition-colors"
-                                title="فقط تغییرات جدید سرنخ‌ها و تماس‌ها از سرور دریافت و به کش اضافه می‌شود"
-                            >
-                                {(isIncrementalSyncing || isBatchAnalyticsLoading) ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                    <RefreshCw className="w-3.5 h-3.5" />
-                                )}
-                                بروزرسانی تغییرات جدید
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => runCrmIncrementalSync({ forceFull: true, silent: false })}
-                                disabled={isIncrementalSyncing}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
-                                title="دریافت کامل تمام داده‌ها و بازنویسی کش"
-                            >
-                                بازسازی کامل کش
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleClearCrmCache}
-                                disabled={isIncrementalSyncing}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 disabled:opacity-50 transition-colors"
-                                title="حذف کش مرورگر و بارگذاری تازه"
-                            >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                پاک کردن کش
-                            </button>
-                        </div>
-                    </div>
+                        <>
+                            {/* Row 3: Compact 9-Section Horizontal Interactive Tab Strip */}
+                            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1">
+                                {[
+                                    {
+                                        id: 'all',
+                                        label: 'همه سرنخ‌ها',
+                                        count: sectionCounts.all,
+                                        active: filters.status === 'all' && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                        activeCls: 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900',
+                                        onClick: () => setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'all', meetingFilter: 'all' })),
+                                    },
+                                    {
+                                        id: 'new',
+                                        label: 'جدید (دست‌نخورده)',
+                                        count: sectionCounts.new,
+                                        active: filters.status === LeadStatus.NEW && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                        activeCls: 'bg-sky-600 text-white',
+                                        onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.NEW, activityFilter: 'all', meetingFilter: 'all' })),
+                                    },
+                                    {
+                                        id: 'in_progress',
+                                        label: 'در جریان پیگیری',
+                                        count: sectionCounts.inProgress,
+                                        active: (filters.status as string) === 'in_progress' && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                        activeCls: 'bg-amber-600 text-white',
+                                        onClick: () => setFilters(prev => ({ ...prev, status: 'in_progress', activityFilter: 'all', meetingFilter: 'all' })),
+                                    },
+                                    {
+                                        id: 'no_answer',
+                                        label: 'پاسخ نداد',
+                                        count: sectionCounts.noAnswer,
+                                        active: filters.status === LeadStatus.NO_ANSWER && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                        activeCls: 'bg-orange-600 text-white',
+                                        onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.NO_ANSWER, activityFilter: 'all', meetingFilter: 'all' })),
+                                    },
+                                    {
+                                        id: 'won',
+                                        label: 'خرید موفق',
+                                        count: sectionCounts.won,
+                                        active: filters.status === LeadStatus.WON && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                        activeCls: 'bg-emerald-600 text-white',
+                                        onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.WON, activityFilter: 'all', meetingFilter: 'all' })),
+                                    },
+                                    {
+                                        id: 'lost',
+                                        label: 'ناموفق',
+                                        count: sectionCounts.lost,
+                                        active: filters.status === LeadStatus.LOST && (!filters.activityFilter || filters.activityFilter === 'all') && (!filters.meetingFilter || filters.meetingFilter === 'all'),
+                                        activeCls: 'bg-rose-600 text-white',
+                                        onClick: () => setFilters(prev => ({ ...prev, status: LeadStatus.LOST, activityFilter: 'all', meetingFilter: 'all' })),
+                                    },
+                                    {
+                                        id: 'no_activity',
+                                        label: 'بدون گزارش تماس',
+                                        count: sectionCounts.noActivity,
+                                        active: filters.activityFilter === 'no_activity',
+                                        activeCls: 'bg-indigo-600 text-white',
+                                        onClick: () => {
+                                            loadActivityData();
+                                            setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'no_activity', meetingFilter: 'all' }));
+                                        },
+                                    },
+                                    {
+                                        id: 'has_activity',
+                                        label: 'دارای گزارش تماس',
+                                        count: sectionCounts.hasActivity,
+                                        active: filters.activityFilter === 'has_activity',
+                                        activeCls: 'bg-teal-600 text-white',
+                                        onClick: () => {
+                                            loadActivityData();
+                                            setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'has_activity', meetingFilter: 'all' }));
+                                        },
+                                    },
+                                    {
+                                        id: 'has_meeting',
+                                        label: 'دارای ملاقات حضوری',
+                                        count: sectionCounts.hasMeeting,
+                                        active: filters.meetingFilter === 'has_meeting',
+                                        activeCls: 'bg-violet-600 text-white',
+                                        onClick: () => {
+                                            loadMeetingData();
+                                            setFilters(prev => ({ ...prev, status: 'all', activityFilter: 'all', meetingFilter: 'has_meeting' }));
+                                        },
+                                    },
+                                ].map((sec, idx) => (
+                                    <React.Fragment key={sec.id}>
+                                        {idx === 6 && (
+                                            <span aria-hidden="true" className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={sec.onClick}
+                                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                                                sec.active
+                                                    ? `${sec.activeCls} shadow-xs`
+                                                    : 'bg-slate-100/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                                            }`}
+                                        >
+                                            <span>{sec.label}</span>
+                                            <span className={sec.active ? 'opacity-90' : 'text-slate-500 dark:text-slate-400'}>
+                                                ({sec.count.toLocaleString('fa-IR')})
+                                            </span>
+                                        </button>
+                                    </React.Fragment>
+                                ))}
+                            </div>
                     <UserFilterPanel
                         filters={filters}
                         onFilterChange={(newFilters: any) => setFilters(prev => ({...prev, ...newFilters}))}
@@ -2894,6 +2889,9 @@ ${failExplanation ? `توضیحات تکمیلی: ${failExplanation}` : ''}`,
                             onSendSurveyLink={(u) => setSurveyLinkUser(u)}
                             ticketStatsByUserId={ticketStatsByUserId}
                             onOpenCustomerTickets={(u) => handleViewDetails(u, 'REQUESTS_COMPLAINTS')}
+                            onStatusChange={(userId, newStatus) => {
+                                void handleStatusChange(userId, newStatus);
+                            }}
                         />
                         {totalPages > 1 && (
                             <Pagination
